@@ -283,7 +283,7 @@ object NetCDFRDDWriter {
       if (zonedDates != null) (formatDate(zonedDates.head), formatDate(zonedDates.last))
       else temporalExtent.getOrElse((null, null))
     val asset = Asset(finalPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandsStatsisticsMap,
-      Array(gridBounds.height, gridBounds.width))
+      shape = Array(gridBounds.height, gridBounds.width))
     val item = Item(id = UUID.randomUUID().toString, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
       assets = Collections.singletonMap("openEO", asset),
       startDatetime = startDatetime, endDatetime = endDatetime)

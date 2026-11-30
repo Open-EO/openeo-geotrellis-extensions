@@ -17,6 +17,8 @@ import java.nio.file.{Files, Paths}
 import java.util.{Collections, UUID}
 
 package object png {
+  private final val PngCellType = UByteCellType
+
   private[png] def saveStitchedInternal(srdd: SRDD, path: String, cropBounds: Extent, options: PngOptions): String = {
     val tilesByRow: RDD[(Int, Iterable[(SpatialKey, MultibandTile)])] = Option(cropBounds).foldLeft(srdd)(_ crop _)
         .groupBy(t=> t._1.row, srdd.partitioner.map(_.numPartitions).getOrElse(10))
@@ -79,7 +81,7 @@ package object png {
   def saveStitched(srdd: SRDD, path: String, cropBounds: Extent, options: PngOptions): Item = {
     val finalPath = saveStitchedInternal(srdd, path, cropBounds, options)
     val extent = Option(cropBounds).flatMap(_.intersection(srdd.metadata.extent)).getOrElse(srdd.metadata.extent)
-    val asset = Asset(finalPath, UByteCellType, MediaType.Png)
+    val asset = Asset(finalPath, PngCellType, MediaType.Png)
     Item(id = UUID.randomUUID().toString, datetime = null,
       projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(extent, srdd.metadata.crs), srdd.metadata.crs),
       assets = Collections.singletonMap("openEO", asset),
@@ -92,7 +94,7 @@ package object png {
     val stitched = horizontalTiles
       .toSeq
       .stitch()
-      .convert(UByteCellType)
+      .convert(PngCellType)
 
     val bitsPerChannel = 8
     val alpha = false
