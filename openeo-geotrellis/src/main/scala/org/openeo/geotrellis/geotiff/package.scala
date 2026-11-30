@@ -411,20 +411,20 @@ package object geotiff {
         collection.Map[String, java.util.HashMap[String, Any]]()
       }
 
-      val asset = Asset(null, cellType, MediaType.GeoTiff, fo.getBandNames, bandStatistics, preProcessResult._2, preprocessedRdd.metadata.crs, Array(gridBounds.height, gridBounds.width))
-      (geoTiffResultObject, timestamp, croppedExtent, bandIndices.asJava, asset, cellType)
+      val asset = Asset(href = null, cellType, MediaType.GeoTiff, fo.getBandNames, bandStatistics, bbox = croppedExtent, preprocessedRdd.metadata.crs, shape = Array(gridBounds.height, gridBounds.width))
+      (geoTiffResultObject, timestamp, croppedExtent, bandIndices.asJava, asset)
     }.collect()
     val res = geotiffResults.map {
-      case (geoTiffResultObject, timestamp, croppedExtent, bandIndices, asset, cellType) =>
+      case (geoTiffResultObject, timestamp, croppedExtent, bandIndices, asset) =>
         val destinationPath = moveFromExecutorAttemptDirectory(Path.of(path), geoTiffResultObject)
-        (destinationPath, timestamp, croppedExtent, bandIndices, asset, cellType)
+        (destinationPath, timestamp, croppedExtent, bandIndices, asset)
     }
 
     val items = res
-      .groupBy { case (_, timestamp, _, _, _, _) => timestamp }
+      .groupBy { case (_, timestamp, _, _, _) => timestamp }
       .map { case (timestamp, geotiffs) =>
         val assets = geotiffs
-          .map { case (path, _, _, bandIndices, asset, _) =>
+          .map { case (path, _, _, bandIndices, asset) =>
             val assetKey = if (formatOptions.separateAssetPerBand) f"${bandLabels(bandIndices.get(0))}" else "openEO"
             assetKey -> asset.copy(href = path)
           }
