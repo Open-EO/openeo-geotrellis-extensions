@@ -23,9 +23,9 @@ derive `audience` from the SLF4J marker only, independent of the level:
 ```scala
 private val logger = LoggerFactory.getLogger(classOf[MyClass])
 
-logger.warn(s"Band '$name' not found in collection $collectionId")   // user
-logger.error("Failed to write sample", e)                            // user
-logger.debug(s"Reading ${files.size} files")                         // user (only recorded when debug is enabled)
+logger.warn(s"load_stac/load_collection: Band '$name' not found in collection $collectionId, available band names are: $...")   // user
+logger.error("save_result: Failed to write sample for $name", e)                            // user
+logger.debug(s"load_stac/load_collection: Reading ${files.size} files for $collectionId")                         // user (only recorded when debug is enabled)
 ```
 
 ## Developer-only messages
