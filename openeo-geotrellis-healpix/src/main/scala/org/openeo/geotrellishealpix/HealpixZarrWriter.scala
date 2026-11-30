@@ -1,7 +1,6 @@
 package org.openeo.geotrellishealpix
 
 import com.github.luben.zstd.Zstd
-import org.openeo.logging.JsonLayout
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.{DataFrame, Row}
 import org.slf4j.LoggerFactory
@@ -91,7 +90,7 @@ object HealpixZarrWriter {
     val rows: Array[Row] = scalarDf.collect()
     val nCells = rows.length
 
-    logger.info(JsonLayout.DEVELOPER, s"HealpixZarrWriter: writing $nCells cells, nside=$nside, " +
+    logger.info(s"HealpixZarrWriter: writing $nCells cells, nside=$nside, " +
       s"nside_parent=$nsideParent, parentLevels=$effectiveParentLevels to $location")
 
     // --- 2. Write root zarr.json ---------------------------------------------
@@ -141,7 +140,7 @@ object HealpixZarrWriter {
       writeFloatArray(bandsDir.resolve(name), bandData(bi), nCells)
     }
 
-    logger.info(JsonLayout.DEVELOPER, s"HealpixZarrWriter: done writing to $location")
+    logger.info(s"HealpixZarrWriter: done writing to $location")
   }
 
   // --------------------------------------------------------------------------

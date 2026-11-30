@@ -1,7 +1,6 @@
 package org.openeo.geotrellis
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import org.openeo.logging.JsonLayout
 import geotrellis.layer._
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.raster
@@ -360,7 +359,7 @@ package object geotiff {
       val segmentCount = bandSegmentCount * tiffBands
 
       val overviewTiles = if (formatOptions.overviews.toUpperCase == "ALL" || formatOptions.overviews.toUpperCase == "AUTO") {
-        logger.info(JsonLayout.DEVELOPER, s"Add overviews for ${filename}, with resample method ${getOverviewResampleMethod(formatOptions)}")
+        logger.info(s"Add overviews for ${filename}, with resample method ${getOverviewResampleMethod(formatOptions)}")
         val decimationFactors = overviewReductionsFunction(formatOptions, gridBounds.width, gridBounds.height, tileLayout.tileRows, tileLayout.tileCols)
 
         decimationFactors.indices.toList
@@ -500,7 +499,7 @@ package object geotiff {
                                formatOptions: GTiffOptions = new GTiffOptions
                               ): JList[Item] = {
     formatOptions.assertNoConflicts()
-    logger.info(JsonLayout.DEVELOPER, s"save_result:saveRDDAllowAssetPerBand with bandcount=$bandCount cropBounds=$cropBounds, separateAssetPerBand=${formatOptions.separateAssetPerBand}")
+    logger.info(s"save_result:saveRDDAllowAssetPerBand with bandcount=$bandCount cropBounds=$cropBounds, separateAssetPerBand=${formatOptions.separateAssetPerBand}")
     if (formatOptions.separateAssetPerBand) {
       val bandLabels = formatOptions.getBandNames
       val layout = rdd.metadata.layout
@@ -619,7 +618,7 @@ package object geotiff {
     val gridBounds: GridBounds[Int] = preProcessResult._1
     val croppedExtent: Extent = preProcessResult._2
     val preprocessedRdd: RDD[(K, MultibandTile)] with Metadata[TileLayerMetadata[K]] = preProcessResult._3.persist(StorageLevel.MEMORY_AND_DISK)
-    logger.info(JsonLayout.DEVELOPER, f"saveRDDGeneric with cropBounds:$cropBounds, layout: ${preprocessedRdd.metadata.tileLayout}, filenamePrefix: ${formatOptions.filenamePrefix} ")
+    logger.info(f"saveRDDGeneric with cropBounds:$cropBounds, layout: ${preprocessedRdd.metadata.tileLayout}, filenamePrefix: ${formatOptions.filenamePrefix} ")
     val bandLabels = formatOptions.getBandNames
     try {
       val compression = determineCompression(formatOptions)
@@ -976,7 +975,7 @@ package object geotiff {
 
     val layout = rdd.metadata.layout
     val crs = rdd.metadata.crs
-    logger.info(JsonLayout.DEVELOPER, s"save_result: saveStitchedTileGrid with layout=$layout, crs=$crs, croppedExtent=$croppedExtent, tile grid=$tileGrid")
+    logger.info(s"save_result: saveStitchedTileGrid with layout=$layout, crs=$crs, croppedExtent=$croppedExtent, tile grid=$tileGrid")
     val groupedRDD = rdd.flatMap {
       case (key, tile) => features.filter { case (_, extent) =>
         val tileBounds = layout.mapTransform(extent)
@@ -1062,7 +1061,7 @@ package object geotiff {
       resampled
     }
 
-    logger.info(JsonLayout.DEVELOPER, f"stitchAndWriteToTiff with layout: $layout, croppedExtent: $croppedExtent, geometry: $geometry, cols & rows: ${adjusted.cols} & ${adjusted.rows} ")
+    logger.info(f"stitchAndWriteToTiff with layout: $layout, croppedExtent: $croppedExtent, geometry: $geometry, cols & rows: ${adjusted.cols} & ${adjusted.rows} ")
     val fo = formatOptions
     fo.assertNoConflicts()
 
@@ -1174,7 +1173,7 @@ package object geotiff {
     val layout = rdd.metadata.layout
     val crs = rdd.metadata.crs
 
-    logger.info(JsonLayout.DEVELOPER, f"save_result: groupByFeatureAndWriteToTiff with layout=$layout, crs=$crs croppedExtent= $croppedExtent, features=${featuresBC.value.map(_._1).mkString(",")}")
+    logger.info(f"save_result: groupByFeatureAndWriteToTiff with layout=$layout, crs=$crs croppedExtent= $croppedExtent, features=${featuresBC.value.map(_._1).mkString(",")}")
 
     val filenamePrefix = formatOptions.filenamePrefix
     val ret = rdd
@@ -1217,7 +1216,7 @@ package object geotiff {
 
     val layout = rdd.metadata.layout
     val crs = rdd.metadata.crs
-    logger.info(JsonLayout.DEVELOPER, s"save_result: groupByFeatureAndWriteToTiffSpatial with layout= $layout, crs=$crs, cropped extent=$croppedExtent" )
+    logger.info(s"save_result: groupByFeatureAndWriteToTiffSpatial with layout= $layout, crs=$crs, cropped extent=$croppedExtent" )
 
     val filenamePrefix = formatOptions.filenamePrefix
     val bandTags = formatOptions.getBandNames

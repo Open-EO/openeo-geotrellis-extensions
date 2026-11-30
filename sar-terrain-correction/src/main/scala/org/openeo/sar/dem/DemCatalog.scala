@@ -1,7 +1,6 @@
 package org.openeo.sar.dem
 
 import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
-import org.openeo.logging.JsonLayout
 import geotrellis.proj4.LatLng
 import geotrellis.vector.{Extent, ProjectedExtent}
 import org.openeo.opensearch.backends.STACClient
@@ -44,7 +43,7 @@ final class StacDemCatalog(endpoint: URL, collectionId: String, assetKey: String
     cache.get((endpoint.toString, collectionId, assetKey, searchExtentsWgs84), _ => search(searchExtentsWgs84))
 
   private def search(parts: Seq[Extent]): Seq[DemItem] = {
-    logger.info(JsonLayout.DEVELOPER, s"sar_backscatter: searching DEM items of collection $collectionId at $endpoint for $parts")
+    logger.info(s"sar_backscatter: searching DEM items of collection $collectionId at $endpoint for $parts")
     val client = new STACClient(endpoint, s3URLS = true)
 
     val found = parts.flatMap { part =>

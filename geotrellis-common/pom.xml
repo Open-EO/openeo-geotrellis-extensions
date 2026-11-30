@@ -15,11 +15,6 @@
 
   <dependencies>
     <dependency>
-      <groupId>org.openeo</groupId>
-      <artifactId>openeo-logging</artifactId>
-      <version>${parent.version}</version>
-    </dependency>
-    <dependency>
       <groupId>org.scala-lang.modules</groupId>
       <artifactId>scala-parallel-collections_${scala.binary.version}</artifactId>
       <version>1.0.4</version>

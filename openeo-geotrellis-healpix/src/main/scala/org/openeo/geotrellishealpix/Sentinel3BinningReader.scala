@@ -1,7 +1,6 @@
 package org.openeo.geotrellishealpix
 
 import healpix.{HealpixBase, Pointing, Scheme}
-import org.openeo.logging.JsonLayout
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.{Row, SparkSession}
 import org.openeo.geotrellis.ProjectedPolygons
@@ -141,7 +140,7 @@ object Sentinel3BinningReader {
       polygons, from_date, to_date,
       metadata_properties, correlationId, config)
 
-    logger.info(JsonLayout.DEVELOPER, s"Sentinel3BinningReader.datacube_seq: discovered ${products.size} products " +
+    logger.info(s"Sentinel3BinningReader.datacube_seq: discovered ${products.size} products " +
       s"for collection=$openSearchCollectionId, date range [$from_date, $to_date]")
 
     if (products.isEmpty) {
@@ -254,7 +253,7 @@ object Sentinel3BinningReader {
 
     val df = spark.createDataFrame(rowsRdd, schema)
 
-    logger.info(JsonLayout.DEVELOPER, s"Sentinel3BinningReader: distributed read of ${products.size} " +
+    logger.info(s"Sentinel3BinningReader: distributed read of ${products.size} " +
       s"products into NSIDE=$nside grid.")
 
     ScalarHealpixDatacube(nside, bandDefs, df)

@@ -1,7 +1,6 @@
 package org.openeo.geotrelliscommon
 
 import geotrellis.layer.{Boundable, Bounds, FloatingLayoutScheme, KeyBounds, LayoutDefinition, LayoutLevel, LayoutScheme, Metadata, SpaceTimeKey, SpatialComponent, TileLayerMetadata, ZoomedLayoutScheme}
-import org.openeo.logging.JsonLayout
 import geotrellis.proj4.CRS
 import geotrellis.raster.{CellSize, CellType, MultibandTile, NODATA, doubleNODATA, isData}
 import geotrellis.spark.join.SpatialJoin
@@ -144,7 +143,7 @@ object DatacubeSupport {
     // smaller tiles change which pixels outside the requested geometry and which fully masked dates end up in the result
     if (datacubeParams.isDefined && datacubeParams.get.layoutScheme != "ZoomedLayoutScheme" && criterium && newTileSize >= DatacubeSupport.MIN_OPTIMIZED_TILE_SIZE && newTileSize >= pixelBuffer) {
       //it seems that polygons fit entirely within chunks, so chunks are too large
-      logger.info(JsonLayout.DEVELOPER, s"${metadata} resulted in ${spatialKeyCount} for ${polygons.length} polygons, trying to reduce tile size to $newTileSize.")
+      logger.info(s"${metadata} resulted in ${spatialKeyCount} for ${polygons.length} polygons, trying to reduce tile size to $newTileSize.")
       val newLayout = LayoutDefinition(metadata, newTileSize)
 
       //spatialKeyCount = requiredSpatialKeys.map(_._1).countApproxDistinct()
@@ -190,7 +189,7 @@ object DatacubeSupport {
         } else {
           val spatialCount = cached.map(_.spatialKey).countApproxDistinct()
           val isSparse: Boolean = spatialCount < 0.5 * maxKeys
-          logger.info(JsonLayout.DEVELOPER, s"Datacube is sparse: $isSparse, requiring $spatialCount keys out of $maxKeys. ")
+          logger.info(s"Datacube is sparse: $isSparse, requiring $spatialCount keys out of $maxKeys. ")
           if (isSparse) {
             val keys = cached.distinct().collect()
 
