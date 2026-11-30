@@ -2,7 +2,7 @@ package org.openeo.geotrellis.stac
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import geotrellis.proj4.{CRS, LatLng, Transform}
-import geotrellis.vector.Extent
+import geotrellis.vector.{Extent, ProjectedExtent}
 import org.slf4j.{Logger, LoggerFactory}
 
 import java.util
@@ -12,14 +12,18 @@ import scala.jdk.CollectionConverters._
  * A STAC 1.1 item, as written next to the data.
  *
  * @param datetime      explicit `properties.datetime`; if null it is derived from `startDatetime`/`endDatetime`
- * @param bbox          in `crs`
+ * @param projectedExtent bounding box together with the CRS it is expressed in
  * @param startDatetime start of the temporal extent (ISO instant), can be null
  * @param endDatetime   end of the temporal extent (ISO instant), can be null
  */
-case class Item(id: String, datetime: String, bbox: Extent, assets: util.Map[String, Asset], crs: CRS, // TODO: order assets by key?
+case class Item(id: String, datetime: String, projectedExtent: ProjectedExtent, assets: util.Map[String, Asset], // TODO: order assets by key?
                 startDatetime: String = null, endDatetime: String = null) {
 
   Item.warnIfIncompleteTemporalExtent(this)
+
+  def bbox: Extent = projectedExtent.extent
+
+  def crs: CRS = projectedExtent.crs
 
   def bbox4326: Extent = if (crs == LatLng) bbox else bbox.reproject(crs, LatLng)
 

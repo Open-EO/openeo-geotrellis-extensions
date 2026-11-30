@@ -284,9 +284,9 @@ object NetCDFRDDWriter {
       else temporalExtent.getOrElse((null, null))
     val asset = Asset(finalPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandsStatsisticsMap, extent, rdd.metadata.crs,
       Array(gridBounds.height, gridBounds.width))
-    val item = Item(id = UUID.randomUUID().toString, bbox = croppedBbox, datetime = null,
+    val item = Item(id = UUID.randomUUID().toString, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
       assets = Collections.singletonMap("openEO", asset),
-      crs = rdd.metadata.crs, startDatetime = startDatetime, endDatetime = endDatetime)
+      startDatetime = startDatetime, endDatetime = endDatetime)
 
     Collections.singletonList(item)
   }
@@ -413,9 +413,9 @@ object NetCDFRDDWriter {
         val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics, rasters.head.extent, crs,
           Array(rasters.head.rows, rasters.head.cols))
         val croppedBbox = fixBboxLargerThanWorld(tiles.head._3, crs)
-        Item(id = UUID.randomUUID().toString, datetime = null , bbox = croppedBbox,
+        Item(id = UUID.randomUUID().toString, datetime = null , projectedExtent = ProjectedExtent(croppedBbox, crs),
           assets = Collections.singletonMap("openEO", asset),
-          crs = crs, startDatetime = formatDate(dates.head), endDatetime = formatDate(dates.last))
+          startDatetime = formatDate(dates.head), endDatetime = formatDate(dates.last))
       }.collect()
       .toList.asJava
   }
@@ -511,9 +511,9 @@ object NetCDFRDDWriter {
         val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics, rasters.head.extent, crs,
           Array(rasters.head.rows, rasters.head.cols))
         val bbox = fixBboxLargerThanWorld(extent.extent, crs)
-        Item(id = UUID.randomUUID().toString, datetime = null, bbox = bbox,
+        Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(bbox, crs),
           assets = Collections.singletonMap("openEO", asset),
-          crs = crs, startDatetime = temporalExtent.map(_._1).orNull, endDatetime = temporalExtent.map(_._2).orNull)
+          startDatetime = temporalExtent.map(_._1).orNull, endDatetime = temporalExtent.map(_._2).orNull)
       }.collect()
       .toList.asJava
   }

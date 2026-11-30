@@ -1,7 +1,7 @@
 package org.openeo.geotrellis.stac
 
 import geotrellis.raster._
-import geotrellis.vector.Extent
+import geotrellis.vector.{Extent, ProjectedExtent}
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
@@ -60,8 +60,9 @@ class PackageTest {
 
   @Test
   def itemIsStacFeatureInLatLng(): Unit = {
-    val item = Item("id", datetime = null, bbox = Extent(500000, 5000000, 600000, 5100000),
-      assets = java.util.Collections.singletonMap("openEO", asset(FloatCellType)), crs = geotrellis.proj4.CRS.fromEpsgCode(32631),
+    val item = Item("id", datetime = null,
+      projectedExtent = ProjectedExtent(Extent(500000, 5000000, 600000, 5100000), geotrellis.proj4.CRS.fromEpsgCode(32631)),
+      assets = java.util.Collections.singletonMap("openEO", asset(FloatCellType)),
       startDatetime = "2020-01-01T00:00:00Z", endDatetime = "2020-01-10T00:00:00Z")
     val stac = item.toStacMap
     assertEquals("Feature", stac.get("type"))
@@ -75,8 +76,8 @@ class PackageTest {
   }
 
   private def itemProperties(startDatetime: String, endDatetime: String): java.util.Map[String, Any] =
-    Item("id", datetime = null, bbox = Extent(0, 0, 1, 1),
-      assets = java.util.Collections.singletonMap("openEO", asset(FloatCellType)), crs = geotrellis.proj4.LatLng,
+    Item("id", datetime = null, projectedExtent = ProjectedExtent(Extent(0, 0, 1, 1), geotrellis.proj4.LatLng),
+      assets = java.util.Collections.singletonMap("openEO", asset(FloatCellType)),
       startDatetime = startDatetime, endDatetime = endDatetime).properties
 
   @Test

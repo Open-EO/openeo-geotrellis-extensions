@@ -430,7 +430,7 @@ package object geotiff {
           }
           .toMap
         val croppedBbox = fixBboxLargerThanWorld(croppedExtent, preprocessedRdd.metadata.crs)
-        Item(id = s"${UUID.randomUUID()}_$timestamp", datetime = timestamp, bbox = croppedBbox, assets.asJava, preprocessedRdd.metadata.crs)
+        Item(id = s"${UUID.randomUUID()}_$timestamp", datetime = timestamp, projectedExtent = ProjectedExtent(croppedBbox, preprocessedRdd.metadata.crs), assets.asJava)
       }
 
     cleanupTemporaryResults(geotiffResults.map(_._1), path)
@@ -574,14 +574,14 @@ package object geotiff {
         s"${bandNames mkString "_"}" -> asset.copy(href = path)
       }.toMap.asJava
       val croppedBbox = fixBboxLargerThanWorld(extent, rdd.metadata.crs)
-      Collections.singletonList(Item(id = UUID.randomUUID().toString, datetime = null, bbox = croppedBbox, assets, rdd.metadata.crs,
+      Collections.singletonList(Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), assets,
         formatOptions.startDatetime, formatOptions.endDatetime))
       // TODO: restore asset ordering?
     } else {
       val (tiffPath, extent, asset, _) = saveRDDGeneric(rdd, bandCount, path, zLevel, cropBounds, formatOptions)
       val assets = Collections.singletonMap("openEO", asset.copy(href = tiffPath))
       val croppedBbox = fixBboxLargerThanWorld(extent, rdd.metadata.crs)
-      Collections.singletonList(Item(id = UUID.randomUUID().toString, datetime = null, bbox = croppedBbox, assets, rdd.metadata.crs,
+      Collections.singletonList(Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), assets,
         formatOptions.startDatetime, formatOptions.endDatetime))
     }
   }
@@ -958,9 +958,9 @@ package object geotiff {
     writeGeoTiff(geoTiff, path, formatOptions)
     val asset = Asset(path, adjusted.cellType, MediaType.GeoTiff, bbox = adjusted.extent, crs = contextRDD.metadata.crs, shape = Array(adjusted.rows, adjusted.cols))
     val croppedBbox = fixBboxLargerThanWorld(adjusted.extent, contextRDD.metadata.crs)
-    Item(id = UUID.randomUUID().toString, datetime = null, bbox = croppedBbox,
+    Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, contextRDD.metadata.crs),
       assets = Collections.singletonMap("openEO", asset),
-      crs = contextRDD.metadata.crs, startDatetime = formatOptions.startDatetime, endDatetime = formatOptions.endDatetime)
+      startDatetime = formatOptions.startDatetime, endDatetime = formatOptions.endDatetime)
   }
 
   private def saveStitchedTileGrid(
@@ -1012,9 +1012,9 @@ package object geotiff {
     val items = res.map { case (path, tileId, extent, (bandStatistics,(rows,cols), cellType)) =>
       val asset = Asset(path, cellType, MediaType.GeoTiff, formatOptions.getBandNames, bandStatistics, extent, crs, Array(rows, cols))
       val croppedBbox = fixBboxLargerThanWorld(extent, crs)
-      Item(id = s"${UUID.randomUUID()}_$tileId", datetime = null, bbox = croppedBbox,
+      Item(id = s"${UUID.randomUUID()}_$tileId", datetime = null, projectedExtent = ProjectedExtent(croppedBbox, crs),
         assets = Collections.singletonMap("openEO", asset),
-        crs = crs, startDatetime = formatOptions.startDatetime, endDatetime = formatOptions.endDatetime)
+        startDatetime = formatOptions.startDatetime, endDatetime = formatOptions.endDatetime)
     }
 
     cleanupTemporaryResults(geotiffResults.map(_._1), Path.of(targetDirectory).toString)
@@ -1200,8 +1200,8 @@ package object geotiff {
 
     val items = for {
       (path, timestamp, extent, name, asset) <- ret
-    } yield Item(id = f"${UUID.randomUUID()}_${timestamp}_$name", datetime = timestamp, bbox = extent,
-      assets = Collections.singletonMap("openEO", asset.copy(href = path)), crs = crs)
+    } yield Item(id = f"${UUID.randomUUID()}_${timestamp}_$name", datetime = timestamp, projectedExtent = ProjectedExtent(extent, crs),
+      assets = Collections.singletonMap("openEO", asset.copy(href = path)))
 
     items.toList.asJava
   }
@@ -1242,9 +1242,9 @@ package object geotiff {
 
     val items = for {
       (path, extent, asset) <- ret
-    } yield Item(id = f"${UUID.randomUUID()}", datetime = null, bbox = extent,
+    } yield Item(id = f"${UUID.randomUUID()}", datetime = null, projectedExtent = ProjectedExtent(extent, crs),
       assets = Collections.singletonMap("openEO", asset.copy(href = path)),
-      crs = crs, startDatetime = formatOptions.startDatetime, endDatetime = formatOptions.endDatetime)
+      startDatetime = formatOptions.startDatetime, endDatetime = formatOptions.endDatetime)
 
     items.toList.asJava
   }

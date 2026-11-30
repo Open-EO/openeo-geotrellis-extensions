@@ -80,8 +80,9 @@ package object png {
     val finalPath = saveStitchedInternal(srdd, path, cropBounds, options)
     val extent = Option(cropBounds).flatMap(_.intersection(srdd.metadata.extent)).getOrElse(srdd.metadata.extent)
     val asset = Asset(finalPath, UByteCellType, MediaType.Png)
-    Item(id = UUID.randomUUID().toString, datetime = null, bbox = fixBboxLargerThanWorld(extent, srdd.metadata.crs),
-      assets = Collections.singletonMap("openEO", asset), crs = srdd.metadata.crs,
+    Item(id = UUID.randomUUID().toString, datetime = null,
+      projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(extent, srdd.metadata.crs), srdd.metadata.crs),
+      assets = Collections.singletonMap("openEO", asset),
       startDatetime = Option(options).map(_.startDatetime).orNull, endDatetime = Option(options).map(_.endDatetime).orNull)
   }
 

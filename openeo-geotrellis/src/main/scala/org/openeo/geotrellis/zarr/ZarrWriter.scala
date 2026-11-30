@@ -8,7 +8,7 @@ import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey}
 import geotrellis.raster.{DoubleArrayTile, FloatArrayTile}
 import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType, ByteUserDefinedNoDataCellType, CellType, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatCellType, FloatConstantNoDataCellType, FloatUserDefinedNoDataCellType, IntCellType, IntConstantNoDataCellType, IntUserDefinedNoDataCellType, MultibandTile, NODATA, ShortCellType, ShortConstantNoDataCellType, ShortUserDefinedNoDataCellType, UByteCellType, UByteConstantNoDataCellType, UByteUserDefinedNoDataCellType, UShortCellType, UShortConstantNoDataCellType, UShortUserDefinedNoDataCellType, byteNODATA, doubleNODATA, floatNODATA, shortNODATA, ubyteNODATA, ushortNODATA}
 import geotrellis.spark.{ContextRDD, MultibandTileLayerRDD}
-import geotrellis.vector.Extent
+import geotrellis.vector.{Extent, ProjectedExtent}
 import org.apache.spark.storage.StorageLevel
 import org.openeo.geotrellis.OutputPreprocessing
 import org.slf4j.LoggerFactory
@@ -125,10 +125,10 @@ object ZarrWriter {
           formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(instants.last), ZoneOffset.UTC)))
       } else (zarrOptions.startDatetime, zarrOptions.endDatetime)
     Item(id = UUID.randomUUID().toString, datetime = null,
-      bbox = fixBboxLargerThanWorld(croppedExtent, metadata.crs),
+      projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(croppedExtent, metadata.crs), metadata.crs),
       // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
       assets = Collections.singletonMap("openEO", Asset(path, cellType, MediaType.Zarr)),
-      crs = metadata.crs, startDatetime = startDatetime, endDatetime = endDatetime)
+      startDatetime = startDatetime, endDatetime = endDatetime)
   }
 
   private def toZarrType(cellType: CellType): (DataType, Option[Number])= {
