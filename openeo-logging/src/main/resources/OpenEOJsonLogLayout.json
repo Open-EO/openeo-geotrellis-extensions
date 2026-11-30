@@ -10,7 +10,7 @@
   },
   "audience": {
     "$resolver": "pattern",
-    "pattern": "%replace{%replace{%replace{%marker|%level}{^(?!USER_FACING\\|).*\\|(DEBUG|TRACE)$}{developer}}{^DEVELOPER\\|.*$}{developer}}{^(?!developer$).*$}{user}",
+    "pattern": "%replace{%replace{%marker}{^DEVELOPER$}{developer}}{^(?!developer$).*$}{user}",
     "stackTraceEnabled": false
   },
   "message": {

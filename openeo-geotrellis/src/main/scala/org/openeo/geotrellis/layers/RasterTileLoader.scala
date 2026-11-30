@@ -1,6 +1,7 @@
 package org.openeo.geotrellis.layers
 
 import geotrellis.layer.{LayoutDefinition, LayoutTileSource, Metadata, SpaceTimeKey, SpatialKey, TileLayerMetadata}
+import org.openeo.logging.JsonLayout
 import geotrellis.proj4.CRS
 import geotrellis.raster.RasterRegion.GridBoundsRasterRegion
 import geotrellis.raster.{CellType, FloatConstantNoDataCellType, FloatConstantTile, GridBounds, MultibandTile, NoNoData, PaddedTile, Raster, RasterRegion, RasterSource, SourceName, Tile}
@@ -170,7 +171,7 @@ case class RasterTileLoader() {
                                    collectionRef: Option[String] = None,
                                   ) = {
     val partitioner = partitionerOption.getOrElse(SpacePartitioner(metadata.bounds))
-    logger.debug(s"Cube partitioner index: ${partitioner.index}")
+    logger.info(JsonLayout.DEVELOPER, s"Cube partitioner index: ${partitioner.index}")
     val totalChunksAcc: LongAccumulator = rasterRegionRDD.sparkContext.longAccumulator("ChunkCount_" + rasterRegionRDD.name)
     val tracker = BatchJobMetadataTracker.tracker("")
     // also reached via readMultibandTileLayer, which bypasses loadRasterRegionsToTiles
@@ -240,7 +241,7 @@ case class RasterTileLoader() {
 
     val partitioner = partitionerOption.getOrElse(SpacePartitioner(metadata.bounds))
 
-    logger.debug(s"Cube $collectionRef partitioner index: ${partitioner.index}")
+    logger.info(JsonLayout.DEVELOPER, s"Cube $collectionRef partitioner index: ${partitioner.index}")
     val totalChunksAcc: LongAccumulator = rasterRegionRDD.sparkContext.longAccumulator("ChunkCount_" + rasterRegionRDD.name)
     val tracker = BatchJobMetadataTracker.tracker("")
     val loadingTimeAcc = rasterRegionRDD.sparkContext.doubleAccumulator("SecondsPerChunk_" + rasterRegionRDD.name)

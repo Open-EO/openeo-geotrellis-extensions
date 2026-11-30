@@ -343,8 +343,8 @@ object NetCDFRDDWriter {
     if (options.bandNames.isEmpty) logger.error("Couldn't find bandNames in options. It cannot be empty")
     val reprojected = ProjectedPolygons.reproject(polygons,rdd.metadata.crs)
     val features = sampleNames.asScala.toSeq.zip(reprojected.polygons)
-    logger.debug(s"Using metadata: ${rdd.metadata}.")
-    logger.debug(s"Using features: ${features}.")
+    logger.info(JsonLayout.DEVELOPER, s"Using metadata: ${rdd.metadata}.")
+    logger.info(JsonLayout.DEVELOPER, s"Using features: ${features}.")
     groupByFeatureAndWriteToNetCDF(rdd, features, path, options.bandNames.get, options.dimensionNames.orNull, options.attributes.orNull, options.bandsMetadata.orNull, options.addBandStatistics, filenamePrefix, options.retainNoDataTiles)
   }
 

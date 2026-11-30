@@ -93,12 +93,12 @@ object CroptypeInference {
   ): MultibandTileLayerRDD[SpaceTimeKey] = {
 
     val scalaContext = args.getOrDefault("context", Collections.emptyMap()).asInstanceOf[java.util.Map[String,Any]].asScala
-    logger.debug(s"CroptypeInference: Starting WorldCereal ONNX inference over datacube with ${scalaContext.mkString(",")}" )
+    logger.info(JsonLayout.DEVELOPER, s"CroptypeInference: Starting WorldCereal ONNX inference over datacube with ${scalaContext.mkString(",")}" )
     val onnxModelPath = scalaContext
       .getOrElse("onnx_model_path", "org/openeo/geotrellis/worldcereal/worldcereal_seasonal_eu_bup.onnx")
       .asInstanceOf[String]
     val outputEmbeddingsEnabled = scalaContext.getOrElse("output_embeddings", true)
-    logger.debug(s"CroptypeINference: output_embeddings = $outputEmbeddingsEnabled - ${outputEmbeddingsEnabled.asInstanceOf[Boolean]}")
+    logger.info(JsonLayout.DEVELOPER, s"CroptypeINference: output_embeddings = $outputEmbeddingsEnabled - ${outputEmbeddingsEnabled.asInstanceOf[Boolean]}")
     val outputEmbeddings = outputEmbeddingsEnabled.asInstanceOf[Boolean]
     val outputProbabilities = true//scalaContext.getOrElse("output_probabilities", true).asInstanceOf[Boolean]
     val outputClassification = scalaContext.getOrElse("output_classification", true).asInstanceOf[Boolean]
@@ -183,7 +183,7 @@ object CroptypeInference {
     val input =
       if (scalaContext.contains("tile_size")) {
         val size = scalaContext("tile_size").asInstanceOf[Int]
-        logger.debug("CroptypeInference: Retiling datacube to tile_size = " + size)
+        logger.info(JsonLayout.DEVELOPER, "CroptypeInference: Retiling datacube to tile_size = " + size)
         processes.retileGeneric(datacube, size, size, 0, 0)
       } else {
         datacube
@@ -511,7 +511,7 @@ object CroptypeInference {
     if (outputEmbeddings) {
       val bands = OnnxInferenceUtils.buildQuantizedEmbeddingTile(embeddingsFull, B, cols, rows, targetDatatype).bands
       outputTiles ++= (if (targetDatatype.isFloat) bands.map(_.convert(targetDatatype.cellType)) else bands)
-      logger.debug(s"CroptypeInference: added embeddings ${outputTiles.length} ")
+      logger.info(JsonLayout.DEVELOPER, s"CroptypeInference: added embeddings ${outputTiles.length} ")
     }
 
     if (outputClassification) {
@@ -545,7 +545,7 @@ object CroptypeInference {
       }
       logger.debug(JsonLayout.USER, s"CroptypeInference: added ndvi ${T} monthly bands.")
     }
-    logger.debug(s"CroptypeInference: Finished for tile at extent $tileExtent, output bands: ${outputTiles.length} outputEmbeddings=$outputEmbeddings, outputProbabilities=$outputProbabilities, outputClassification=$outputClassification")
+    logger.info(JsonLayout.DEVELOPER, s"CroptypeInference: Finished for tile at extent $tileExtent, output bands: ${outputTiles.length} outputEmbeddings=$outputEmbeddings, outputProbabilities=$outputProbabilities, outputClassification=$outputClassification")
     Some(MultibandTile(outputTiles.toSeq))
   }
 

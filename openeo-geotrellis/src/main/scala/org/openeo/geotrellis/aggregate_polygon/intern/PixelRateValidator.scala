@@ -1,6 +1,7 @@
 package org.openeo.geotrellis.aggregate_polygon.intern
 
 import geotrellis.layer.{SpaceTimeKey, TileLayerMetadata}
+import org.openeo.logging.JsonLayout
 import geotrellis.vector.{Extent, ProjectedExtent}
 import org.apache.spark.SparkContext
 import org.slf4j.LoggerFactory
@@ -34,7 +35,7 @@ object PixelRateValidator {
       throw new IllegalArgumentException(s"Total of pixels needed for calculations is too large $pixels > ${maxPixels()}. Try to query a smaller area or to use a lower zoom level")
     }
 
-    logger.debug(s"${pixels.toDouble} pixels needed for this request")
+    logger.info(JsonLayout.DEVELOPER, s"${pixels.toDouble} pixels needed for this request")
     
     pixels
   }

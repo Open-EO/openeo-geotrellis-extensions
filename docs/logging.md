@@ -17,8 +17,8 @@ See [#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872).
 
 Records without an `audience` field (e.g. logs written before this feature) stay visible to users.
 
-Note the difference in defaults: in Python every level is `user` unless marked otherwise,
-in Scala `debug`/`trace` are `developer` by default.
+Level and audience are independent: the level controls verbosity (debug logging has to be enabled explicitly),
+the audience controls who gets the record. In both Python and Scala every level is `user` unless marked otherwise.
 
 ## Python (openeo-geopyspark-driver / openeo-python-driver)
 
@@ -81,49 +81,45 @@ rather than building the handlers yourself.
 ### Default behavior
 
 The JSON log layouts (`OpenEOJsonLogLayout.json`, `OpenEOBatchJobJsonLogLayout.json` in `openeo-logging`)
-derive `audience` from the SLF4J marker and the level:
+derive `audience` from the SLF4J marker only, independent of the level:
 
-| Statement                                  | `audience` |
-|--------------------------------------------|------------|
-| `info`, `warn`, `error` (no marker)        | **`user`** (default) |
-| `debug`, `trace` (no marker)               | `developer` |
-| any level with `JsonLayout.DEVELOPER`      | `developer` |
-| any level with `JsonLayout.USER`           | `user` |
+| Statement                                         | `audience` |
+|---------------------------------------------------|------------|
+| any level (`error` ... `trace`), no marker        | **`user`** (default) |
+| any level with `JsonLayout.DEVELOPER`             | `developer` |
+| any level with `JsonLayout.USER`                  | `user` (explicit, same as default) |
 
 ```scala
 private val logger = LoggerFactory.getLogger(classOf[MyClass])
 
-logger.warn(s"Band '$name' not found in collection $collectionId")  // user
-logger.error("Failed to write sample", e)                           // user
-logger.debug(s"Cube partitioner index: ${partitioner.index}")        // developer
+logger.warn(s"Band '$name' not found in collection $collectionId")   // user
+logger.error("Failed to write sample", e)                            // user
+logger.debug(s"Reading ${files.size} files")                         // user (only recorded when debug is enabled)
 ```
 
 ### Developer-only messages
 
-Log technical details at `debug` level, or mark a statement with `JsonLayout.DEVELOPER`:
+Mark technical statements with `JsonLayout.DEVELOPER` and keep the level that fits the message:
+the audience is the preferred way to separate developer-only logs, the level only says
+whether a record is always recorded or only when debug logging is explicitly enabled.
 
 ```scala
 import org.openeo.logging.JsonLayout
 
-logger.debug(s"Merging cubes with partitioners: $left - $right")          // developer
-logger.info(JsonLayout.DEVELOPER, s"Retrying S3 request, attempt $n")      // developer
-logger.warn(JsonLayout.DEVELOPER, "Retry failed, will try again", e)       // developer (exception stays last)
+logger.info(JsonLayout.DEVELOPER, s"Merging cubes with partitioners: $left - $right")   // always recorded, developer only
+logger.warn(JsonLayout.DEVELOPER, "Retry failed, will try again", e)                    // developer only (exception stays last)
+logger.debug(JsonLayout.DEVELOPER, s"Cube partitioner index: ${partitioner.index}")     // only with debug enabled, developer only
 ```
-
-### User-facing debug messages
-
-`logger.debug(JsonLayout.USER, ...)` makes a debug statement visible to users
-(for messages useful to users who request debug-level logs).
 
 ### Guideline
 
-Since `info`/`warn`/`error` are user-facing by default, ask for each statement:
-*would a user understand it and could they act on it?* If not, use `debug` (or `JsonLayout.DEVELOPER`).
+Ask for each statement: *would a user understand it and could they act on it?*
+If not, mark it with `JsonLayout.DEVELOPER`, and don't lower its level just to hide it from users.
 Typical developer-only content: partitioners and layouts, retry/back-off noise, internal state, Spark internals.
 
-Modules that use `JsonLayout` need a dependency on `openeo-logging` (`openeo-geotrellis` has one).
+Modules that use `JsonLayout` need a dependency on `openeo-logging`.
 
 ### Spark executors
 
 MDC context (`mdc.job_id`, `mdc.req_id`, `mdc.user_id`) is already propagated, so
-markers and levels work the same in code running on executors.
+markers work the same in code running on executors.

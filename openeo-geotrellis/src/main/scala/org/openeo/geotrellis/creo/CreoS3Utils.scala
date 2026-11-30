@@ -172,13 +172,13 @@ object CreoS3Utils {
   private def resolveProxySettings(bucketName: String): ProxySettings = {
     val tokenFile = Path.of(sys.env.getOrElse("OPENEO_WEB_IDENTITY_TOKEN_FILE", "/opt/job_config/token"))
     if (!Files.isRegularFile(tokenFile) || !Files.isReadable(tokenFile)) {
-      logger.warn(s"Skip proxy S3 client for bucket $bucketName: web identity token file is not readable: $tokenFile")
+      logger.warn(JsonLayout.DEVELOPER, s"Skip proxy S3 client for bucket $bucketName: web identity token file is not readable: $tokenFile")
       return null
     }
 
     val bucketConfigFile = Path.of(sys.env.getOrElse("OPENEO_BUCKET_CONFIG_FILE", "/opt/job_config/bucket_config.json"))
     if (!Files.isRegularFile(bucketConfigFile) || !Files.isReadable(bucketConfigFile)) {
-      logger.warn(s"Skip proxy S3 client for bucket $bucketName: bucket config file is not readable: $bucketConfigFile")
+      logger.warn(JsonLayout.DEVELOPER, s"Skip proxy S3 client for bucket $bucketName: bucket config file is not readable: $bucketConfigFile")
       return null
     }
 
@@ -517,7 +517,7 @@ object CreoS3Utils {
       if (retry < maxTries) {
         retry += 1
         val seconds = 5
-        logger.debug(f"Waiting for path to be available. Try $retry/$maxTries (sleep:$seconds seconds): $path")
+        logger.info(JsonLayout.DEVELOPER, f"Waiting for path to be available. Try $retry/$maxTries (sleep:$seconds seconds): $path")
         Thread.sleep(seconds * 1000)
       } else {
         logger.warn(f"Path is not available after $maxTries tries: $path")
@@ -598,7 +598,7 @@ object CreoS3Utils {
       // py4j.protocol.Py4JJavaError: An error occurred while calling z:org.openeo.geotrellis.netcdf.NetCDFRDDWriter.writeRasters.
       //: java.util.concurrent.CompletionException: software.amazon.awssdk.services.s3.model.S3Exception: null (Service: S3, Status Code: 400, Request ID: tx0000000000000613fcf8d-00655f6998-84eddc61-default)
       try {
-        logger.debug(f"uploadToS3TryFirstWithStreaming: Try to upload with streaming")
+        logger.info(JsonLayout.DEVELOPER, f"uploadToS3TryFirstWithStreaming: Try to upload with streaming")
         uploadToS3LargeFile(localPath, s3Path)
       } catch {
         case e: Throwable =>

@@ -1,6 +1,7 @@
 package org.openeo.geotrellis.layers
 
 import _root_.io.opentelemetry.api._
+import org.openeo.logging.JsonLayout
 import cats.data.NonEmptyList
 import com.azavea.gdal.GDALWarp
 import com.github.benmanes.caffeine.cache.{CacheLoader, Caffeine}
@@ -563,7 +564,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
           } else {
             clipped.map(_._1).countApproxDistinct()
           }
-        logger.debug(s"Datacube requires approximately ${spatialKeyCount} spatial keys.")
+        logger.info(JsonLayout.DEVELOPER, s"Datacube requires approximately ${spatialKeyCount} spatial keys.")
 
         var retiledMetadata: Option[TileLayerMetadata[SpaceTimeKey]] = Some(metadata)
         var currentSpatialKeyCount = spatialKeyCount

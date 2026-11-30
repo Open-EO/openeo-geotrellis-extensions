@@ -105,6 +105,7 @@ class OpenEOJsonLogLayoutTest {
     logger.debug("default debug")
     logger.info(JsonLayout.DEVELOPER, "developer info")
     logger.debug(JsonLayout.USER, "user debug")
+    logger.debug(JsonLayout.DEVELOPER, "developer debug")
 
     val audiences = Helpers.logEntries(tempLogFile)
       .map(logEntry => logEntry("message").asString.get -> logEntry("audience").asString.get)
@@ -112,9 +113,10 @@ class OpenEOJsonLogLayoutTest {
 
     assertEquals("user", audiences("default info"))
     assertEquals("user", audiences("default error"))
-    assertEquals("developer", audiences("default debug"))
+    assertEquals("user", audiences("default debug"))
     assertEquals("developer", audiences("developer info"))
     assertEquals("user", audiences("user debug"))
+    assertEquals("developer", audiences("developer debug"))
   }
 
   @Test
