@@ -50,6 +50,12 @@ Typical developer-only content: partitioners and layouts, retry/back-off noise, 
 
 Modules that use `JsonLayout` need a dependency on `openeo-logging`.
 
+For ** all** log statements:
+
+- Add the openEO process name if any.
+- Add process graph node id if you have it.
+- Add context that allows to related the log message to what is being processed, such as an asset url, collection id, process parameters like band names.
+- Log arguments that are relevant to the context that triggered the message. 
 ## Spark executors
 
 MDC context (`mdc.job_id`, `mdc.req_id`, `mdc.user_id`) is already propagated, so
