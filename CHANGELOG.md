@@ -11,8 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` and `compute_generic_timeseries_from_spatial_datacube`: added overloads taking a `SparkAggregateScriptBuilder` together with `output_path`, `output_format` and `output_filesystem`. The Python driver's `aggregate_spatial` always passes a process-graph builder, so the parquet/distributed options were unreachable without them ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
+
 ### Added
 
+- `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` (WKT geometries variant) now also accepts `AggregateOutputOptions` (csv/parquet, file/distributed), and there is an in-memory `compute_generic_timeseries_dataframe_from_datacube` variant for WKT geometries returning a DataFrame. Existing signatures are unchanged ([#970](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/970), part of [#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
+- `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_spatial_datacube` (time-less `aggregate_spatial`) now also accepts `AggregateOutputOptions` (csv/parquet, file/distributed), and there is an in-memory `compute_generic_timeseries_dataframe_from_spatial_datacube` variant returning a DataFrame. Existing signatures are unchanged ([#969](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/969), part of [#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
 - `sar_backscatter`: `coefficient="gamma0-terrain"` (radiometric terrain correction) is now available for Sentinel-1 GRD. By default the algorithm is `auto` (`options={"rtc_algorithm": "auto"}`): it uses the fast angle-based correction on flat terrain and switches to the more accurate area-based correction (`bilinear_distribution`) only for tiles or neighbourhoods with steep slopes. Use `rtc_algorithm="angle"` or `"bilinear_distribution"` to force one method. See [sar-terrain-correction/README.md](sar-terrain-correction/README.md) ([#869](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/869)).
 
 
@@ -27,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Upgrade GeoTrellis to 3.8.1+47-304ec619-SNAPSHOT, including the fix for truncated Deflate streams on incompressible GeoTIFF tiles ([#976](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/976)).
 - merge_cubes: the `overlap_resolver` is now evaluated with `OpenEOProcessScriptBuilder` instead of a separate operator mapping, so it behaves exactly like the same process in other callbacks (nodata handling, data types). Notable behaviour changes:
   - `sum` now ignores nodata (default `ignore_nodata=true`): if only one cube has a value, that value is returned instead of nodata. `add` still returns nodata if either input is nodata.
   - `divide` and `mean` now always result in floats (`float32`), also for integer inputs.
