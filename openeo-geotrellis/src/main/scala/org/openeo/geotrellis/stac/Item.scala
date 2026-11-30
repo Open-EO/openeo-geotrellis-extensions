@@ -68,15 +68,7 @@ case class Item(id: String, datetime: String, bbox: Extent, assets: util.Map[Str
     val itemProperties = properties
 
     val stacAssets = new util.LinkedHashMap[String, Any]()
-    assets.forEach { (key, asset) =>
-      val assetMap = asset.toStacMap
-      Seq("datetime", "start_datetime", "end_datetime").foreach { field =>
-        Option(itemProperties.get(field)).foreach(value => assetMap.put(field, value))
-      }
-      assetMap.put("geometry", itemGeometry)
-      assetMap.put("bbox", itemBbox)
-      stacAssets.put(key, assetMap)
-    }
+    assets.forEach { (key, asset) => stacAssets.put(key, asset.toStacMap) }
 
     val result = new util.LinkedHashMap[String, Any]()
     result.put("type", "Feature")
