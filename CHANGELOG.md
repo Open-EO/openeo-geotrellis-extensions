@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` and `compute_generic_timeseries_from_spatial_datacube`: added overloads taking a `SparkAggregateScriptBuilder` together with `output_path`, `output_format` and `output_filesystem`. The Python driver's `aggregate_spatial` always passes a process-graph builder, so the parquet/distributed options were unreachable without them ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
+- ONNX inference (`predict_onnx`): sessions are no longer leaked. They are now release when not used after a default timeout of 30x.
 
 ### Added
 

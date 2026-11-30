@@ -1,18 +1,20 @@
 package org.openeo.geotrellis
 
-import ai.onnxruntime.{OnnxJavaType, OnnxTensor, OrtEnvironment, OrtSession, OrtUtil, TensorInfo}
+import ai.onnxruntime._
 import com.fasterxml.jackson.databind.ObjectMapper
 import geotrellis.layer.{Bounds, SpatialComponent}
 import geotrellis.raster.{ByteArrayTile, ByteCells, DoubleArrayTile, DoubleCells, FloatArrayTile, FloatCells, IntArrayTile, IntCells, MultibandTile, ShortArrayTile, ShortCells}
 import geotrellis.spark.{ContextRDD, MultibandTileLayerRDD}
 import geotrellis.util.Component
 import org.apache.commons.io.{FileUtils, IOUtils}
+import org.openeo.logging.JsonLayout
 import org.slf4j.LoggerFactory
 
-import java.nio.file.{Files, Paths}
 import java.net.URL
+import java.nio.file.{Files, Paths}
 import java.util
 import scala.reflect.ClassTag
+import scala.util.Using
 
 package object onnx {
 
@@ -237,18 +239,19 @@ package object onnx {
     }
   }
 
-  def predictOnnx(tile: MultibandTile, model: String): MultibandTile = {
-    val modelPath = Paths.get(model)
-    val (modelFile, isTemp) = if (Files.exists(modelPath)) {
-      (modelPath,false)
-    } else {
-      val tempFileName = Files.createTempFile(null, ".onnx")
-      FileUtils.copyURLToFile(new URL(model), tempFileName.toFile)
-      (tempFileName,true)
-    }
+  private def runSingleInput(env: OrtEnvironment, session: OrtSession, inputName: String, inputArray: AnyRef): Array[_] =
+    Using.Manager { use =>
+      val tensor = use(OnnxTensor.createTensor(env, inputArray))
+      val onnxResults = use(session.run(java.util.Map.of(inputName, tensor)))
+      onnxResults.get(0).getValue.asInstanceOf[Array[_]]
+    }.get
+
+  def predictOnnx(tile: MultibandTile, model: String): MultibandTile =
+    OnnxSessionCache.withSession(model)(session => predictOnnx(tile, session))
+
+  private def predictOnnx(tile: MultibandTile, session: OrtSession): MultibandTile = {
     val bandCount = tile.bandCount
     val env = OrtEnvironment.getEnvironment()
-    val session = env.createSession(modelFile.toString, new OrtSession.SessionOptions())
     val inputNames = session.getInputNames
     val outputNames = session.getOutputNames
 
@@ -269,30 +272,19 @@ package object onnx {
     if (errorMessageOutput.nonEmpty)
       throw new IllegalArgumentException(s"ONNX: unsupported output shape: $errorMessageOutput.")
     val inputArray = reshape(inputType, Array(tile), inputShape)
-    val tensor = OnnxTensor.createTensor(env, inputArray)
-    val inputs = java.util.Map.of(inputName, tensor)
-    val onnxResults = session.run(inputs)
-    val resultValue = onnxResults.get(0).getValue.asInstanceOf[Array[_]]
-    val flattenedResult = flattenNestedArray(resultValue, outputShape, outputType)
-    if (isTemp) Files.delete(modelFile)
-    flattenedResult
+    val resultValue = runSingleInput(env, session, inputName, inputArray)
+    flattenNestedArray(resultValue, outputShape, outputType)
   }
 
   def predictOnnxBatch(tiles: Seq[MultibandTile], model: String): Seq[MultibandTile] = {
     val parsedModel = StacModelParser.parse(model)
-    val modelPathStr = parsedModel.modelAssetHref
-    val modelPath = Paths.get(modelPathStr)
-    val (modelFile, isTemp) = if (Files.exists(modelPath)) {
-      (modelPath,false)
-    } else {
-      val tempFileName = Files.createTempFile(null, ".onnx")
-      FileUtils.copyURLToFile(new URL(modelPathStr), tempFileName.toFile)
-      (tempFileName,true)
-    }
+    OnnxSessionCache.withSession(parsedModel.modelAssetHref)(session => predictOnnxBatch(tiles, parsedModel, session))
+  }
+
+  private def predictOnnxBatch(tiles: Seq[MultibandTile], parsedModel: MlmModelDescriptor, session: OrtSession): Seq[MultibandTile] = {
     val tile = tiles.head
     val bandCount = tile.bandCount
     val env = OrtEnvironment.getEnvironment()
-    val session = env.createSession(modelFile.toString, new OrtSession.SessionOptions())
     val inputNames = session.getInputNames
     val outputNames = session.getOutputNames
 
@@ -322,70 +314,67 @@ package object onnx {
       throw new IllegalArgumentException(s"ONNX: batch size of output ($batchOutput) does not match batch size of input ($batchInput).")
     val groupedTiles:  Seq[Array[MultibandTile]] = if (batchInput == -1) Seq(tiles.toArray)
       else tiles.toArray.grouped(batchOutput.toInt).toSeq
-    val result = groupedTiles.flatMap(tiles => {
+    if (logger.isDebugEnabled) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: predicting ${tiles.length} tiles (${tile.cols}x${tile.rows}, $bandCount bands, ${tile.cellType}) " +
+      s"in ${groupedTiles.length} batches of size $batchInput, input shape ${inputShape.mkString("[", ",", "]")} ($inputType), " +
+      s"output shape ${outputShape.mkString("[", ",", "]")} ($outputType)")
+    val result = groupedTiles.zipWithIndex.flatMap { case (tiles, batchIndex) =>
       val tilesCorrectSize = if (tiles.length != batchInput.toInt) {
         val differTiles = batchInput.toInt - tiles.length
+        if (logger.isDebugEnabled && differTiles > 0) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: padding batch $batchIndex with $differTiles empty tiles")
         val emptyTile = new EmptyMultibandTile(inputCols.toInt,inputRows.toInt,tile.cellType,bandCount)
         val arrayWithEmptyTiles = Array.fill(differTiles)(emptyTile)
         tiles ++ arrayWithEmptyTiles
       } else tiles
       val inputArray = reshape(inputType, tilesCorrectSize, inputShape)
-      val tensor = OnnxTensor.createTensor(env, inputArray)
-      val inputs = java.util.Map.of(inputName, tensor)
-      val onnxResults = session.run(inputs)
-      val resultValue = onnxResults.get(0).getValue.asInstanceOf[Array[_]]
+      val start = System.nanoTime()
+      val resultValue = runSingleInput(env, session, inputName, inputArray)
+      if (logger.isDebugEnabled) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: batch $batchIndex inference took ${(System.nanoTime() - start) / 1000000}ms")
       val flattenedResult = flattenNestedArray(resultValue, outPutRows.toInt, outputCols.toInt, outputDimOrder, outputType)
+      if (flattenedResult.length < tiles.length)
+        logger.warn(JsonLayout.DEVELOPER, s"predict_onnx: batch $batchIndex returned ${flattenedResult.length} tiles for ${tiles.length} input tiles, missing tiles will be dropped")
       flattenedResult.take(tiles.length)
-    })
-    if (isTemp) Files.delete(modelFile)
+    }
+
     result
 
   }
 
 
   def predictONNXModel[K: SpatialComponent: ClassTag, M: Component[*, Bounds[K]]](datacube: MultibandTileLayerRDD[K], model:String): MultibandTileLayerRDD[K] = {
-    val modelPath = Paths.get(model)
-    val (modelFile, isTemp) = if (Files.exists(modelPath)) {
-      (modelPath,false)
-    } else {
-      val tempFileName = Files.createTempFile(null, ".onnx")
-      FileUtils.copyURLToFile(new URL(model), tempFileName.toFile)
-      (tempFileName,true)
+    val retiled = OnnxSessionCache.withSession(model) { session =>
+      val inputNames = session.getInputNames
+      val outputNames = session.getOutputNames
+
+      if (inputNames.size() > 1)
+        // TODO support the case for multiple inputs
+        throw new IllegalArgumentException(
+          s"ONNX: Only supports one input, but got ${inputNames.size()}: $inputNames.")
+      if (outputNames.size() > 1)
+        // TODO support the case for multiple outputs
+        throw new IllegalArgumentException(
+          s"ONNX: Only supports one output, but got ${outputNames.size()}: $outputNames.")
+
+
+      val inputName = inputNames.toArray()(0).asInstanceOf[String]
+      val inputInfo = session.getInputInfo.get(inputName).getInfo.asInstanceOf[TensorInfo]
+      val outputName = outputNames.toArray()(0).asInstanceOf[String]
+      val outputInfo = session.getOutputInfo.get(outputName).getInfo.asInstanceOf[TensorInfo]
+
+      val inputType = inputInfo.`type`
+      val outputType = outputInfo.`type`
+      if (inputType != outputType)
+        throw new IllegalArgumentException(s"ONNX: only supports models with the same input type as output types, but got input type $inputType and output type $outputType.")
+
+      val inputShape = inputInfo.getShape
+      val tileCols = datacube.metadata.tileLayout.tileCols
+      val tileRows = datacube.metadata.tileLayout.tileRows
+      val retiled = if (tileCols != inputShape(inputShape.length-1) || tileRows != inputShape(inputShape.length-2)) {
+        logger.info(JsonLayout.DEVELOPER, f"predict_onnx: retile datacube for ($tileCols,$tileRows) to (${inputShape(inputShape.length-1)},${inputShape(inputShape.length-2)})")
+        val processes = new OpenEOProcesses()
+        processes.retileGeneric(datacube,inputShape(inputShape.length-2).toInt,inputShape(inputShape.length-1).toInt,0,0)
+      } else datacube
+      retiled
     }
-    val env = OrtEnvironment.getEnvironment()
-    val session = env.createSession(modelFile.toString, new OrtSession.SessionOptions())
-    val inputNames = session.getInputNames
-    val outputNames = session.getOutputNames
-
-    if (inputNames.size() > 1)
-      // TODO support the case for multiple inputs
-      throw new IllegalArgumentException(
-        s"ONNX: Only supports one input, but got ${inputNames.size()}: $inputNames.")
-    if (outputNames.size() > 1)
-      // TODO support the case for multiple outputs
-      throw new IllegalArgumentException(
-        s"ONNX: Only supports one output, but got ${outputNames.size()}: $outputNames.")
-
-
-    val inputName = inputNames.toArray()(0).asInstanceOf[String]
-    val inputInfo = session.getInputInfo.get(inputName).getInfo.asInstanceOf[TensorInfo]
-    val outputName = outputNames.toArray()(0).asInstanceOf[String]
-    val outputInfo = session.getOutputInfo.get(outputName).getInfo.asInstanceOf[TensorInfo]
-
-    val inputType = inputInfo.`type`
-    val outputType = outputInfo.`type`
-    if (inputType != outputType)
-      throw new IllegalArgumentException(s"ONNX: only supports models with the same input type as output types, but got input type $inputType and output type $outputType.")
-
-    val inputShape = inputInfo.getShape
-    val tileCols = datacube.metadata.tileLayout.tileCols
-    val tileRows = datacube.metadata.tileLayout.tileRows
-    val retiled = if (tileCols != inputShape(inputShape.length-1) || tileRows != inputShape(inputShape.length-2)) {
-      logger.info(f"ONNX: retile datacube for ($tileCols,$tileRows) to (${inputShape(inputShape.length-1)},${inputShape(inputShape.length-2)})")
-      val processes = new OpenEOProcesses()
-      processes.retileGeneric(datacube,inputShape(inputShape.length-2).toInt,inputShape(inputShape.length-1).toInt,0,0)
-    } else datacube
-    if (isTemp) Files.delete(modelFile)
     ContextRDD(
       retiled.mapValues(x => onnx.predictOnnx(x,model)),
       retiled.metadata
@@ -427,7 +416,7 @@ package object onnx {
     val tileCols = tileLayout.tileCols
     val tileRows = tileLayout.tileRows
     val retiled = if (tileCols != inputCols || tileRows != inputRows) {
-      logger.info(f"ONNX: retile datacube for ($tileCols,$tileRows) to (${inputCols},${inputRows})")
+      logger.info(JsonLayout.DEVELOPER, f"predict_onnx: retile datacube for ($tileCols,$tileRows) to (${inputCols},${inputRows})")
       val processes = new OpenEOProcesses()
       processes.retileGeneric(datacube, inputRows.toInt, inputCols.toInt, 0, 0)
     } else datacube
