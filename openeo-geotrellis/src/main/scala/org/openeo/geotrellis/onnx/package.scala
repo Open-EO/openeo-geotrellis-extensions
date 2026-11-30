@@ -7,7 +7,6 @@ import geotrellis.raster.{ByteArrayTile, ByteCells, DoubleArrayTile, DoubleCells
 import geotrellis.spark.{ContextRDD, MultibandTileLayerRDD}
 import geotrellis.util.Component
 import org.apache.commons.io.{FileUtils, IOUtils}
-import org.openeo.logging.JsonLayout
 import org.slf4j.LoggerFactory
 
 import java.net.URL
@@ -314,13 +313,13 @@ package object onnx {
       throw new IllegalArgumentException(s"ONNX: batch size of output ($batchOutput) does not match batch size of input ($batchInput).")
     val groupedTiles:  Seq[Array[MultibandTile]] = if (batchInput == -1) Seq(tiles.toArray)
       else tiles.toArray.grouped(batchOutput.toInt).toSeq
-    if (logger.isDebugEnabled) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: predicting ${tiles.length} tiles (${tile.cols}x${tile.rows}, $bandCount bands, ${tile.cellType}) " +
+    if (logger.isDebugEnabled) logger.debug(s"predict_onnx: predicting ${tiles.length} tiles (${tile.cols}x${tile.rows}, $bandCount bands, ${tile.cellType}) " +
       s"in ${groupedTiles.length} batches of size $batchInput, input shape ${inputShape.mkString("[", ",", "]")} ($inputType), " +
       s"output shape ${outputShape.mkString("[", ",", "]")} ($outputType)")
     val result = groupedTiles.zipWithIndex.flatMap { case (tiles, batchIndex) =>
       val tilesCorrectSize = if (tiles.length != batchInput.toInt) {
         val differTiles = batchInput.toInt - tiles.length
-        if (logger.isDebugEnabled && differTiles > 0) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: padding batch $batchIndex with $differTiles empty tiles")
+        if (logger.isDebugEnabled && differTiles > 0) logger.debug(s"predict_onnx: padding batch $batchIndex with $differTiles empty tiles")
         val emptyTile = new EmptyMultibandTile(inputCols.toInt,inputRows.toInt,tile.cellType,bandCount)
         val arrayWithEmptyTiles = Array.fill(differTiles)(emptyTile)
         tiles ++ arrayWithEmptyTiles
@@ -328,10 +327,10 @@ package object onnx {
       val inputArray = reshape(inputType, tilesCorrectSize, inputShape)
       val start = System.nanoTime()
       val resultValue = runSingleInput(env, session, inputName, inputArray)
-      if (logger.isDebugEnabled) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: batch $batchIndex inference took ${(System.nanoTime() - start) / 1000000}ms")
+      if (logger.isDebugEnabled) logger.debug(s"predict_onnx: batch $batchIndex inference took ${(System.nanoTime() - start) / 1000000}ms")
       val flattenedResult = flattenNestedArray(resultValue, outPutRows.toInt, outputCols.toInt, outputDimOrder, outputType)
       if (flattenedResult.length < tiles.length)
-        logger.warn(JsonLayout.DEVELOPER, s"predict_onnx: batch $batchIndex returned ${flattenedResult.length} tiles for ${tiles.length} input tiles, missing tiles will be dropped")
+        logger.warn(s"predict_onnx: batch $batchIndex returned ${flattenedResult.length} tiles for ${tiles.length} input tiles, missing tiles will be dropped")
       flattenedResult.take(tiles.length)
     }
 
@@ -369,7 +368,7 @@ package object onnx {
       val tileCols = datacube.metadata.tileLayout.tileCols
       val tileRows = datacube.metadata.tileLayout.tileRows
       val retiled = if (tileCols != inputShape(inputShape.length-1) || tileRows != inputShape(inputShape.length-2)) {
-        logger.info(JsonLayout.DEVELOPER, f"predict_onnx: retile datacube for ($tileCols,$tileRows) to (${inputShape(inputShape.length-1)},${inputShape(inputShape.length-2)})")
+        logger.info(f"predict_onnx: retile datacube for ($tileCols,$tileRows) to (${inputShape(inputShape.length-1)},${inputShape(inputShape.length-2)})")
         val processes = new OpenEOProcesses()
         processes.retileGeneric(datacube,inputShape(inputShape.length-2).toInt,inputShape(inputShape.length-1).toInt,0,0)
       } else datacube
@@ -416,7 +415,7 @@ package object onnx {
     val tileCols = tileLayout.tileCols
     val tileRows = tileLayout.tileRows
     val retiled = if (tileCols != inputCols || tileRows != inputRows) {
-      logger.info(JsonLayout.DEVELOPER, f"predict_onnx: retile datacube for ($tileCols,$tileRows) to (${inputCols},${inputRows})")
+      logger.info(f"predict_onnx: retile datacube for ($tileCols,$tileRows) to (${inputCols},${inputRows})")
       val processes = new OpenEOProcesses()
       processes.retileGeneric(datacube, inputRows.toInt, inputCols.toInt, 0, 0)
     } else datacube

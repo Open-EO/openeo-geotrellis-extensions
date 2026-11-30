@@ -2,7 +2,6 @@ package org.openeo.geotrellis.onnx
 
 import ai.onnxruntime.{OrtEnvironment, OrtSession}
 import org.apache.commons.io.FileUtils
-import org.openeo.logging.JsonLayout
 import org.slf4j.LoggerFactory
 
 import java.net.URL
@@ -33,8 +32,8 @@ object OnnxSessionCache {
     var pendingClose: Option[ScheduledFuture[_]] = None
 
     def close(): Unit = {
-      try session.close() catch { case NonFatal(e) => logger.warn(JsonLayout.DEVELOPER, s"predict_onnx: failed to close session for $key", e) }
-      try options.close() catch { case NonFatal(e) => logger.warn(JsonLayout.DEVELOPER, s"predict_onnx: failed to close session options for $key", e) }
+      try session.close() catch { case NonFatal(e) => logger.warn(s"predict_onnx: failed to close session for $key", e) }
+      try options.close() catch { case NonFatal(e) => logger.warn(s"predict_onnx: failed to close session options for $key", e) }
       if (isTemp) deleteTempFile(modelFile)
     }
   }
@@ -73,7 +72,7 @@ object OnnxSessionCache {
   def acquire(modelLocation: String): Handle = lock.synchronized {
     val entry = entries.get(modelLocation) match {
       case Some(cached) =>
-        if (cached.pendingClose.isDefined) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: reusing idle session for $modelLocation, cancelling scheduled close")
+        if (cached.pendingClose.isDefined) logger.debug(s"predict_onnx: reusing idle session for $modelLocation, cancelling scheduled close")
         cached
       case None =>
         val created = createEntry(modelLocation)
@@ -83,26 +82,26 @@ object OnnxSessionCache {
     entry.pendingClose.foreach(_.cancel(false))
     entry.pendingClose = None
     entry.refCount += 1
-    if (logger.isDebugEnabled) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: acquired session for $modelLocation, refCount=${entry.refCount}, cachedSessions=${entries.size}")
+    if (logger.isDebugEnabled) logger.debug(s"predict_onnx: acquired session for $modelLocation, refCount=${entry.refCount}, cachedSessions=${entries.size}")
     new Handle(entry)
   }
 
   def release(handle: Handle): Unit = lock.synchronized {
     val entry = handle.entry
     if (handle.released) {
-      logger.warn(JsonLayout.DEVELOPER, s"predict_onnx: handle for session ${entry.key} released twice, refCount=${entry.refCount}")
+      logger.warn(s"predict_onnx: handle for session ${entry.key} released twice, refCount=${entry.refCount}")
       throw new IllegalStateException(s"ONNX: handle for session ${entry.key} was already released.")
     }
     handle.released = true
     if (entry.refCount <= 0) {
-      logger.error(JsonLayout.DEVELOPER, s"predict_onnx: session for ${entry.key} has refCount=${entry.refCount} on release, this indicates a bug in the session cache")
+      logger.error(s"predict_onnx: session for ${entry.key} has refCount=${entry.refCount} on release, this indicates a bug in the session cache")
       throw new IllegalStateException(s"ONNX: session for ${entry.key} released more often than acquired.")
     }
     entry.refCount -= 1
-    if (logger.isDebugEnabled) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: released session for ${entry.key}, refCount=${entry.refCount}")
+    if (logger.isDebugEnabled) logger.debug(s"predict_onnx: released session for ${entry.key}, refCount=${entry.refCount}")
     if (entry.refCount == 0) {
       val timeout = idleTimeoutMillis
-      if (logger.isDebugEnabled) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: session for ${entry.key} is idle, closing in ${timeout}ms unless reused")
+      if (logger.isDebugEnabled) logger.debug(s"predict_onnx: session for ${entry.key} is idle, closing in ${timeout}ms unless reused")
       if (timeout <= 0) evictIfIdle(entry)
       else entry.pendingClose = Some(scheduler.schedule(new Runnable {
         override def run(): Unit = evictIfIdle(entry)
@@ -123,16 +122,16 @@ object OnnxSessionCache {
       entries.remove(entry.key)
       entry.pendingClose.foreach(_.cancel(false))
       entry.pendingClose = None
-      logger.info(JsonLayout.DEVELOPER, s"predict_onnx: closing idle session for ${entry.key}, remaining cached sessions=${entries.size}")
+      logger.info(s"predict_onnx: closing idle session for ${entry.key}, remaining cached sessions=${entries.size}")
       entry.close()
     } else if (logger.isDebugEnabled) {
-      logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: not closing session for ${entry.key}: refCount=${entry.refCount}, stillCached=${entries.get(entry.key).exists(_ eq entry)}")
+      logger.debug(s"predict_onnx: not closing session for ${entry.key}: refCount=${entry.refCount}, stillCached=${entries.get(entry.key).exists(_ eq entry)}")
     }
   }
 
   private def deleteTempFile(file: Path): Unit =
     try Files.deleteIfExists(file)
-    catch { case NonFatal(e) => logger.warn(JsonLayout.DEVELOPER, s"predict_onnx: failed to delete temporary model file $file", e) }
+    catch { case NonFatal(e) => logger.warn(s"predict_onnx: failed to delete temporary model file $file", e) }
 
   private def createEntry(modelLocation: String): Entry = {
     val modelPath = Paths.get(modelLocation)
@@ -140,30 +139,30 @@ object OnnxSessionCache {
       (modelPath, false)
     } else {
       val tempFile = Files.createTempFile(null, ".onnx")
-      logger.info(JsonLayout.DEVELOPER, s"predict_onnx: downloading model $modelLocation to $tempFile")
+      logger.info(s"predict_onnx: downloading model $modelLocation to $tempFile")
       val start = System.nanoTime()
       try FileUtils.copyURLToFile(new URL(modelLocation), tempFile.toFile)
       catch {
         case e: Throwable =>
-          logger.warn(JsonLayout.DEVELOPER, s"predict_onnx: failed to download model $modelLocation after ${elapsedMillis(start)}ms", e)
+          logger.warn(s"predict_onnx: failed to download model $modelLocation after ${elapsedMillis(start)}ms", e)
           deleteTempFile(tempFile)
           throw e
       }
-      logger.info(JsonLayout.DEVELOPER, s"predict_onnx: downloaded model $modelLocation (${Files.size(tempFile)} bytes) in ${elapsedMillis(start)}ms")
+      logger.info(s"predict_onnx: downloaded model $modelLocation (${Files.size(tempFile)} bytes) in ${elapsedMillis(start)}ms")
       tempFile.toFile.deleteOnExit()
       (tempFile, true)
     }
     val options = new OrtSession.SessionOptions()
     try {
-      logger.info(JsonLayout.DEVELOPER, s"predict_onnx: creating session for $modelLocation")
+      logger.info(s"predict_onnx: creating session for $modelLocation")
       val start = System.nanoTime()
       val session = OrtEnvironment.getEnvironment().createSession(modelFile.toString, options)
-      logger.info(JsonLayout.DEVELOPER, s"predict_onnx: created session for $modelLocation in ${elapsedMillis(start)}ms")
-      if (logger.isDebugEnabled) logger.debug(JsonLayout.DEVELOPER, s"predict_onnx: session for $modelLocation has inputs ${session.getInputInfo} and outputs ${session.getOutputInfo}")
+      logger.info(s"predict_onnx: created session for $modelLocation in ${elapsedMillis(start)}ms")
+      if (logger.isDebugEnabled) logger.debug(s"predict_onnx: session for $modelLocation has inputs ${session.getInputInfo} and outputs ${session.getOutputInfo}")
       new Entry(modelLocation, session, options, modelFile, isTemp)
     } catch {
       case e: Throwable =>
-        logger.warn(JsonLayout.DEVELOPER, s"predict_onnx: failed to create session for $modelLocation from $modelFile", e)
+        logger.warn(s"predict_onnx: failed to create session for $modelLocation from $modelFile", e)
         options.close()
         if (isTemp) deleteTempFile(modelFile)
         throw e
