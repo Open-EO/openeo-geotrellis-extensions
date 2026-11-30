@@ -185,7 +185,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val sample = samples.get(0)
       val assets = sample.assets
       assertEquals(1, assets.size())
-      val metadata = assets.get("openEO").toStacMap
+      val metadata = assets.get("openEO").toStacMap(sample.projectedExtent)
       assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
       assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
       val bbox = polygon.extent match {
@@ -383,7 +383,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val sample = samples.get(0)
       val assets = sample.assets
       assertEquals(1, assets.size())
-      val metadata = assets.get("openEO").toStacMap
+      val metadata = assets.get("openEO").toStacMap(sample.projectedExtent)
       assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
       assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
       val bbox = polygon.extent match {
@@ -636,7 +636,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val item = items.get(0)
       assertEquals(1, item.assets.size())
       val asset = item.assets.get("openEO")
-      val metadata = asset.toStacMap
+      val metadata = asset.toStacMap(item.projectedExtent)
       assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
       assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
       val bbox = cropBounds match {

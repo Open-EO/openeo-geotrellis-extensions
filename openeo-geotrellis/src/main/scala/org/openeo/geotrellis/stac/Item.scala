@@ -72,7 +72,7 @@ case class Item(id: String, datetime: String, projectedExtent: ProjectedExtent, 
     val itemProperties = properties
 
     val stacAssets = new util.LinkedHashMap[String, Any]()
-    assets.forEach { (key, asset) => stacAssets.put(key, asset.toStacMap) }
+    assets.forEach { (key, asset) => stacAssets.put(key, asset.toStacMap(projectedExtent)) }
 
     val result = new util.LinkedHashMap[String, Any]()
     result.put("type", "Feature")

@@ -411,7 +411,7 @@ package object geotiff {
         collection.Map[String, java.util.HashMap[String, Any]]()
       }
 
-      val asset = Asset(href = null, cellType, MediaType.GeoTiff, fo.getBandNames, bandStatistics, bbox = croppedExtent, preprocessedRdd.metadata.crs, shape = Array(gridBounds.height, gridBounds.width))
+      val asset = Asset(href = null, cellType, MediaType.GeoTiff, fo.getBandNames, bandStatistics, shape = Array(gridBounds.height, gridBounds.width))
       (geoTiffResultObject, timestamp, bandIndices.asJava, asset)
     }.collect()
     val res = geotiffResults.map {
@@ -550,7 +550,7 @@ package object geotiff {
           ))))
         }
         val (stitchedTiff, (bandStatistics,(rows,cols), cellType)) = stitchAndWriteToTiff(tiles, fixedPath, layout, crs, extent, cropBounds, None, compression, fo)
-        val asset = Asset(null, cellType, MediaType.GeoTiff, fo.getBandNames, bandStatistics, extent, crs, Array(rows, cols))
+        val asset = Asset(null, cellType, MediaType.GeoTiff, fo.getBandNames, bandStatistics, Array(rows, cols))
         (stitchedTiff, Collections.singletonList(bandIndex),asset)
       }.collect()
       val res = geotiffResults.map {
@@ -687,7 +687,7 @@ package object geotiff {
       } else
         collection.Map[String,util.HashMap[String, Any]]()
       val geoTiffResultObject = writeTiff(fixedPath, tiffs, gridBounds, croppedExtent, preprocessedRdd.metadata.crs, preprocessedRdd.metadata.tileLayout, compression, cellType, detectedBandCount, segmentCount, formatOptions = formatOptions, overviews = overviews)
-      val asset = Asset(null, cellType, MediaType.GeoTiff, bandLabels, sortedBandStatistics, croppedExtent, preprocessedRdd.metadata.crs, Array(gridBounds.height, gridBounds.width))
+      val asset = Asset(null, cellType, MediaType.GeoTiff, bandLabels, sortedBandStatistics, Array(gridBounds.height, gridBounds.width))
       geoTiffResultObject.gdalInfoPath match {
         case Some(gdalInfoPath) =>
           updateGdalInfoJsonFile(gdalInfoPath, geoTiffResultObject.correctPath)
@@ -956,7 +956,7 @@ package object geotiff {
       .withCompression(formatOptions)
 
     writeGeoTiff(geoTiff, path, formatOptions)
-    val asset = Asset(path, adjusted.cellType, MediaType.GeoTiff, bbox = adjusted.extent, crs = contextRDD.metadata.crs, shape = Array(adjusted.rows, adjusted.cols))
+    val asset = Asset(path, adjusted.cellType, MediaType.GeoTiff, shape = Array(adjusted.rows, adjusted.cols))
     val croppedBbox = fixBboxLargerThanWorld(adjusted.extent, contextRDD.metadata.crs)
     Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, contextRDD.metadata.crs),
       assets = Collections.singletonMap("openEO", asset),
@@ -1010,7 +1010,7 @@ package object geotiff {
     }
 
     val items = res.map { case (path, tileId, extent, (bandStatistics,(rows,cols), cellType)) =>
-      val asset = Asset(path, cellType, MediaType.GeoTiff, formatOptions.getBandNames, bandStatistics, extent, crs, Array(rows, cols))
+      val asset = Asset(path, cellType, MediaType.GeoTiff, formatOptions.getBandNames, bandStatistics, Array(rows, cols))
       val croppedBbox = fixBboxLargerThanWorld(extent, crs)
       Item(id = s"${UUID.randomUUID()}_$tileId", datetime = null, projectedExtent = ProjectedExtent(croppedBbox, crs),
         assets = Collections.singletonMap("openEO", asset),
@@ -1193,7 +1193,7 @@ package object geotiff {
 
         val croppedBbox = fixBboxLargerThanWorld(croppedExtent.getOrElse(geometry.extent), crs)
         val (stitchedTiff, (bandStatistics,(rows,cols), cellType)) = stitchAndWriteToTiff(tiles, filePath, layout, crs, geometry, croppedExtent, cropDimensions, compression, formatOptions)
-        val asset = Asset(null, cellType, MediaType.GeoTiff, formatOptions.getBandNames, bandStatistics, croppedExtent.getOrElse(geometry.extent), crs, Array(rows, cols))
+        val asset = Asset(null, cellType, MediaType.GeoTiff, formatOptions.getBandNames, bandStatistics, Array(rows, cols))
         (stitchedTiff.correctPath, timestamp, croppedBbox, name, asset)
       }
       .collect()
@@ -1235,7 +1235,7 @@ package object geotiff {
         val filePath = Paths.get(path).resolve(filename).toString
         val croppedBbox = fixBboxLargerThanWorld(geometry.extent, crs)
         val (stitchedTiff, (statistics,(rows,cols), cellType)) = stitchAndWriteToTiff(tiles, filePath, layout, crs, geometry, croppedExtent, cropDimensions, compression, formatOptions)
-        val asset = Asset(null, cellType, MediaType.GeoTiff, bandTags, statistics, croppedExtent.getOrElse(geometry.extent), crs, Array(rows, cols))
+        val asset = Asset(null, cellType, MediaType.GeoTiff, bandTags, statistics, Array(rows, cols))
         (stitchedTiff.correctPath, croppedBbox, asset)
       }
       .collect()

@@ -282,7 +282,7 @@ object NetCDFRDDWriter {
     val (startDatetime, endDatetime) =
       if (zonedDates != null) (formatDate(zonedDates.head), formatDate(zonedDates.last))
       else temporalExtent.getOrElse((null, null))
-    val asset = Asset(finalPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandsStatsisticsMap, extent, rdd.metadata.crs,
+    val asset = Asset(finalPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandsStatsisticsMap,
       Array(gridBounds.height, gridBounds.width))
     val item = Item(id = UUID.randomUUID().toString, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
       assets = Collections.singletonMap("openEO", asset),
@@ -410,7 +410,7 @@ object NetCDFRDDWriter {
 
         }
 
-        val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics, rasters.head.extent, crs,
+        val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics,
           Array(rasters.head.rows, rasters.head.cols))
         val croppedBbox = fixBboxLargerThanWorld(tiles.head._3, crs)
         Item(id = UUID.randomUUID().toString, datetime = null , projectedExtent = ProjectedExtent(croppedBbox, crs),
@@ -508,7 +508,7 @@ object NetCDFRDDWriter {
         } catch {
           case e: IOException => handleSampleWriteError(e, name, outputAsPath)
         }
-        val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics, rasters.head.extent, crs,
+        val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics,
           Array(rasters.head.rows, rasters.head.cols))
         val bbox = fixBboxLargerThanWorld(extent.extent, crs)
         Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(bbox, crs),
