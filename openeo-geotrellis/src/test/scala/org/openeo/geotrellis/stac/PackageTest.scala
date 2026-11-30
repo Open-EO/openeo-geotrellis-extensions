@@ -59,10 +59,17 @@ class PackageTest {
   }
 
   @Test
-  def itemIsStacFeatureInLatLng(): Unit = {
+  def itemIsStacFeatureInLatLngWithAssetInNativeCrs(): Unit = {
+    val b04Statistics = new java.util.HashMap[String, Any]()
+    b04Statistics.put("minimum", 0.0)
+    val fullAsset = Asset("openEO_2020-01-01Z.tif", FloatConstantNoDataCellType, MediaType.GeoTiff,
+      bandNames = Seq("B04", "B08"),
+      bandStatistics = Map("B04" -> b04Statistics),
+      shape = Array(256, 512))
+
     val item = Item("id", datetime = null,
       projectedExtent = ProjectedExtent(Extent(500000, 5000000, 600000, 5100000), geotrellis.proj4.CRS.fromEpsgCode(32631)),
-      assets = java.util.Collections.singletonMap("openEO", asset(FloatCellType)),
+      assets = java.util.Collections.singletonMap("openEO", fullAsset),
       startDatetime = "2020-01-01T00:00:00Z", endDatetime = "2020-01-10T00:00:00Z")
     val stac = item.toStacMap
     assertEquals("Feature", stac.get("type"))
@@ -73,6 +80,28 @@ class PackageTest {
     assertEquals("2020-01-10T00:00:00Z", props.get("end_datetime"))
     val bbox = stac.get("bbox").asInstanceOf[java.util.List[Double]]
     assertTrue(bbox.get(0) > -1.0 && bbox.get(0) < 5.0)
+
+    val assets = stac.get("assets").asInstanceOf[java.util.Map[String, Any]]
+    assertEquals(java.util.Collections.singleton("openEO"), assets.keySet())
+    val stacAsset = assets.get("openEO").asInstanceOf[java.util.Map[String, Any]]
+    assertEquals("openEO_2020-01-01Z.tif", stacAsset.get("href"))
+    assertEquals(MediaType.GeoTiff, stacAsset.get("type"))
+    assertEquals(java.util.Arrays.asList("data"), stacAsset.get("roles"))
+    assertEquals("float32", stacAsset.get("data_type"))
+    assertEquals("nan", stacAsset.get("nodata"))
+
+    val bands = stacAsset.get("bands").asInstanceOf[java.util.List[java.util.Map[String, Any]]]
+    assertEquals(2, bands.size())
+    assertEquals("B04", bands.get(0).get("name"))
+    assertEquals(b04Statistics, bands.get(0).get("statistics"))
+    assertEquals("B08", bands.get(1).get("name"))
+    assertFalse(bands.get(1).containsKey("statistics"))
+    assertEquals(bands, stacAsset.get("raster:bands"))
+
+    // proj:* describe the asset in the native CRS, unlike the item's LatLng bbox
+    assertEquals(32631, stacAsset.get("proj:epsg"))
+    assertArrayEquals(Array(500000.0, 5000000.0, 600000.0, 5100000.0), stacAsset.get("proj:bbox").asInstanceOf[Array[Double]], 0.0)
+    assertArrayEquals(Array(256, 512), stacAsset.get("proj:shape").asInstanceOf[Array[Int]])
   }
 
   private def itemProperties(startDatetime: String, endDatetime: String): java.util.Map[String, Any] =
