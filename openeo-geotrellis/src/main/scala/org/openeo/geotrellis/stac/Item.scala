@@ -1,8 +1,8 @@
 package org.openeo.geotrellis.stac
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import geotrellis.proj4.{CRS, LatLng, Transform}
-import geotrellis.vector.{Extent, ProjectedExtent}
+import geotrellis.proj4.{CRS, LatLng}
+import geotrellis.vector.{Extent, Point, Polygon, ProjectedExtent, ReprojectPolygon}
 import org.slf4j.{Logger, LoggerFactory}
 
 import java.util
@@ -25,7 +25,19 @@ case class Item(id: String, datetime: String, projectedExtent: ProjectedExtent, 
 
   def crs: CRS = projectedExtent.crs
 
-  def bbox4326: Extent = if (crs == LatLng) bbox else bbox.reproject(crs, LatLng)
+  /** Envelope of the EPSG:4326 `geometry`. */
+  private def bbox4326: Extent = {
+    val envelope = polygon4326.getEnvelopeInternal
+    Extent(envelope.getMinX, envelope.getMinY, envelope.getMaxX, envelope.getMaxY)
+  }
+
+  /** `bbox` as a polygon in EPSG:4326, with a counter-clockwise exterior ring as RFC 7946 (GeoJSON) recommends. */
+  private def polygon4326: Polygon = {
+    val polygon = Polygon(
+      Seq((bbox.xmin, bbox.ymin), (bbox.xmax, bbox.ymin), (bbox.xmax, bbox.ymax), (bbox.xmin, bbox.ymax), (bbox.xmin, bbox.ymin))
+        .map { case (x, y) => Point(x, y) })
+    if (crs == LatLng) polygon else polygon.reproject(crs, LatLng)
+  }
 
   private def hasTemporalRange: Boolean =
     startDatetime != null && endDatetime != null && startDatetime != endDatetime
@@ -51,13 +63,8 @@ case class Item(id: String, datetime: String, projectedExtent: ProjectedExtent, 
   }
 
   def geometry: util.Map[String, Any] = {
-    // Reproject the corners rather than taking the envelope: in EPSG:4326 the rectangle is a slightly rotated quadrilateral.
-    val toLatLng = Transform(crs, LatLng)
-    // counter-clockwise exterior ring, as RFC 7946 (GeoJSON) recommends
-    val corners = Seq((bbox.xmin, bbox.ymin), (bbox.xmax, bbox.ymin), (bbox.xmax, bbox.ymax), (bbox.xmin, bbox.ymax))
-      .map { case (x, y) => toLatLng(x, y) }
-    val ring = corners :+ corners.head
-    val coordinates = ring.map { case (lon, lat) => util.Arrays.asList(lon, lat) }.asJava
+    val coordinates = polygon4326.getCoordinates.toSeq
+      .map(c => util.Arrays.asList(c.x, c.y)).asJava
 
     val geometry = new util.LinkedHashMap[String, Any]()
     geometry.put("type", "Polygon")

@@ -67,7 +67,7 @@ object ZarrWriter {
     val keys = rdd.keys.collect()
     val shapeOri = Array[Int](rows, cols)
     val chunkOri = Array[Int](tileRows, tileCols)
-    val (timeValues: Map[Long,Int],shape,chunk,hasTemp) = keys match {
+    val (timeValues: Map[Long,Int],shape,chunk,isTemporal) = keys match {
       case m: Array[SpaceTimeKey] =>
         val tempKey = m.map(_.temporalKey.instant)
         val dist = tempKey.distinct.sorted
@@ -78,10 +78,10 @@ object ZarrWriter {
 
     if (zarrOptions.numberBands > 1) {
       for (bandName <- zarrOptions.bandNames){
-        writeFile(path, bandName,FILENAME_DOT_ZATTRS, new dataAttribute(metadata,croppedExtent,rows,cols,zarrOptions,hasTemp), metadataContent)
+        writeFile(path, bandName,FILENAME_DOT_ZATTRS, new dataAttribute(metadata,croppedExtent,rows,cols,zarrOptions,isTemporal), metadataContent)
       }
     } else{
-      writeFile(path, getGroupName(path),FILENAME_DOT_ZATTRS, new dataAttribute(metadata,croppedExtent,rows,cols,zarrOptions,hasTemp), metadataContent)
+      writeFile(path, getGroupName(path),FILENAME_DOT_ZATTRS, new dataAttribute(metadata,croppedExtent,rows,cols,zarrOptions,isTemporal), metadataContent)
     }
     val zarrHeader = new ZarrHeader(shape, chunk, zarrType.toString, byteOrder, fillValue.getOrElse(0), compressor, ".")
     if (zarrOptions.numberBands > 1) {
@@ -119,7 +119,7 @@ object ZarrWriter {
     }
 
     val (startDatetime, endDatetime) =
-      if (hasTemp) {
+      if (isTemporal) {
         val instants = timeValues.keys.toSeq.sorted
         (formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(instants.head), ZoneOffset.UTC)),
           formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(instants.last), ZoneOffset.UTC)))
