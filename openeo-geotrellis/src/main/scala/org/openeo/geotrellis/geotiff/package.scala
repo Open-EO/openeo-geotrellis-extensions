@@ -412,19 +412,19 @@ package object geotiff {
       }
 
       val asset = Asset(href = null, cellType, MediaType.GeoTiff, fo.getBandNames, bandStatistics, bbox = croppedExtent, preprocessedRdd.metadata.crs, shape = Array(gridBounds.height, gridBounds.width))
-      (geoTiffResultObject, timestamp, croppedExtent, bandIndices.asJava, asset)
+      (geoTiffResultObject, timestamp, bandIndices.asJava, asset)
     }.collect()
     val res = geotiffResults.map {
-      case (geoTiffResultObject, timestamp, croppedExtent, bandIndices, asset) =>
+      case (geoTiffResultObject, timestamp, bandIndices, asset) =>
         val destinationPath = moveFromExecutorAttemptDirectory(Path.of(path), geoTiffResultObject)
-        (destinationPath, timestamp, croppedExtent, bandIndices, asset)
+        (destinationPath, timestamp, bandIndices, asset)
     }
 
     val items = res
-      .groupBy { case (_, timestamp, _, _, _) => timestamp }
+      .groupBy { case (_, timestamp, _, _) => timestamp }
       .map { case (timestamp, geotiffs) =>
         val assets = geotiffs
-          .map { case (path, _, _, bandIndices, asset) =>
+          .map { case (path, _, bandIndices, asset) =>
             val assetKey = if (formatOptions.separateAssetPerBand) f"${bandLabels(bandIndices.get(0))}" else "openEO"
             assetKey -> asset.copy(href = path)
           }
