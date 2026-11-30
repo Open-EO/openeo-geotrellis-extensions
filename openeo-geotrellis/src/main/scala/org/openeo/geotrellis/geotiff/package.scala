@@ -551,16 +551,16 @@ package object geotiff {
         }
         val (stitchedTiff, (bandStatistics,(rows,cols), cellType)) = stitchAndWriteToTiff(tiles, fixedPath, layout, crs, extent, cropBounds, None, compression, fo)
         val asset = Asset(null, cellType, MediaType.GeoTiff, fo.getBandNames, bandStatistics, extent, crs, Array(rows, cols))
-        (stitchedTiff, Collections.singletonList(bandIndex),asset, cellType)
+        (stitchedTiff, Collections.singletonList(bandIndex),asset)
       }.collect()
       val res = geotiffResults.map {
-        case (geoTiffResultObject, bandIndices, asset, cellType) =>
+        case (geoTiffResultObject, bandIndices, asset) =>
           if (path.endsWith("out")) {
             val beforeOut = path.substring(0, path.length - "out".length)
             val destinationPath = moveFromExecutorAttemptDirectory(Path.of(beforeOut), geoTiffResultObject)
-            (destinationPath, extent, bandIndices, asset, cellType)
+            (destinationPath, extent, bandIndices, asset)
           } else {
-            (geoTiffResultObject.correctPath, extent, bandIndices, asset, cellType)
+            (geoTiffResultObject.correctPath, extent, bandIndices, asset)
           }
       }
 
@@ -569,7 +569,7 @@ package object geotiff {
         cleanupTemporaryResults(geotiffResults.map(_._1), beforeOut)
       }
 
-      val assets = res.map { case (path, _, bandIndices, asset, _) =>
+      val assets = res.map { case (path, _, bandIndices, asset) =>
         val bandNames = bandIndices.asScala.map(bandLabels.apply)
         s"${bandNames mkString "_"}" -> asset.copy(href = path)
       }.toMap.asJava
