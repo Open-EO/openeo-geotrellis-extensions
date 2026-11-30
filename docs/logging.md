@@ -37,9 +37,9 @@ whether a record is always recorded or only when debug logging is explicitly ena
 ```scala
 import org.openeo.logging.JsonLayout
 
-logger.info(JsonLayout.DEVELOPER, s"Merging cubes with partitioners: $left - $right")   // always recorded, developer only
-logger.warn(JsonLayout.DEVELOPER, "Retry failed, will try again", e)                    // developer only (exception stays last)
-logger.debug(JsonLayout.DEVELOPER, s"Cube partitioner index: ${partitioner.index}")     // only with debug enabled, developer only
+logger.info(JsonLayout.DEVELOPER, s"merge_cubes: Merging cubes with partitioners: $left - $right")   // always recorded, developer only
+logger.warn(JsonLayout.DEVELOPER, "MyProcess: Retry failed while doing X, will try again", e)                    // developer only (exception stays last)
+logger.debug(JsonLayout.DEVELOPER, s"MyProcess: Cube partitioner index: ${partitioner.index} for process with arguments $X and $Y")     // only with debug enabled, developer only
 ```
 
 ## Guideline
