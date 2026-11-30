@@ -17,7 +17,7 @@ import org.apache.spark.{SparkContext, TaskContext}
 import org.openeo.geotrellis.GeneralUtils.{Stats, cellTypeUnion, combineStats, computeStatsTile, convertStatsToMap, fixBboxLargerThanWorld, safeConvert}
 import org.openeo.geotrellis.creo.CreoS3Utils
 import org.openeo.geotrellis.OutputPreprocessing.{pixelCenterCoordinates, preProcess, safeBitCellType}
-import org.openeo.geotrellis.stac.{Asset, Item, NETCDF_MEDIA_TYPE, formatDate}
+import org.openeo.geotrellis.stac.{Asset, Item, MediaType, formatDate}
 import org.openeo.geotrellis.{OpenEOProcesses, ProjectedPolygons, TemporalResolution}
 import org.openeo.geotrelliscommon.ByKeyPartitioner
 import org.slf4j.LoggerFactory
@@ -282,7 +282,7 @@ object NetCDFRDDWriter {
     val (startDatetime, endDatetime) =
       if (zonedDates != null) (formatDate(zonedDates.head), formatDate(zonedDates.last))
       else temporalExtent.getOrElse((null, null))
-    val asset = Asset(finalPath, cellType, NETCDF_MEDIA_TYPE, bandNames.asScala.toSeq, bandsStatsisticsMap, extent, rdd.metadata.crs,
+    val asset = Asset(finalPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandsStatsisticsMap, extent, rdd.metadata.crs,
       Array(gridBounds.height, gridBounds.width))
     val item = Item(id = UUID.randomUUID().toString, bbox = croppedBbox, datetime = null,
       assets = Collections.singletonMap("openEO", asset),
@@ -410,7 +410,7 @@ object NetCDFRDDWriter {
 
         }
 
-        val asset = Asset(assetPath, cellType, NETCDF_MEDIA_TYPE, bandNames.asScala.toSeq, bandStatistics, rasters.head.extent, crs,
+        val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics, rasters.head.extent, crs,
           Array(rasters.head.rows, rasters.head.cols))
         val croppedBbox = fixBboxLargerThanWorld(tiles.head._3, crs)
         Item(id = UUID.randomUUID().toString, datetime = null , bbox = croppedBbox,
@@ -508,7 +508,7 @@ object NetCDFRDDWriter {
         } catch {
           case e: IOException => handleSampleWriteError(e, name, outputAsPath)
         }
-        val asset = Asset(assetPath, cellType, NETCDF_MEDIA_TYPE, bandNames.asScala.toSeq, bandStatistics, rasters.head.extent, crs,
+        val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics, rasters.head.extent, crs,
           Array(rasters.head.rows, rasters.head.cols))
         val bbox = fixBboxLargerThanWorld(extent.extent, crs)
         Item(id = UUID.randomUUID().toString, datetime = null, bbox = bbox,

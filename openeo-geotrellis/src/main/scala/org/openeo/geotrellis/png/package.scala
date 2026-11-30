@@ -10,7 +10,7 @@ import org.apache.spark.rdd.RDD
 import org.openeo.geotrellis.GeneralUtils.fixBboxLargerThanWorld
 import org.openeo.geotrellis.creo.CreoS3Utils.uploadToS3
 import org.openeo.geotrellis.geotiff.SRDD
-import org.openeo.geotrellis.stac.{Asset, Item, PNG_MEDIA_TYPE}
+import org.openeo.geotrellis.stac.{Asset, Item, MediaType}
 
 import java.io.File
 import java.nio.file.{Files, Paths}
@@ -79,7 +79,7 @@ package object png {
   def saveStitched(srdd: SRDD, path: String, cropBounds: Extent, options: PngOptions): Item = {
     val finalPath = saveStitchedInternal(srdd, path, cropBounds, options)
     val extent = Option(cropBounds).flatMap(_.intersection(srdd.metadata.extent)).getOrElse(srdd.metadata.extent)
-    val asset = Asset(finalPath, UByteCellType, PNG_MEDIA_TYPE)
+    val asset = Asset(finalPath, UByteCellType, MediaType.Png)
     Item(id = UUID.randomUUID().toString, datetime = null, bbox = fixBboxLargerThanWorld(extent, srdd.metadata.crs),
       assets = Collections.singletonMap("openEO", asset), crs = srdd.metadata.crs,
       startDatetime = Option(options).map(_.startDatetime).orNull, endDatetime = Option(options).map(_.endDatetime).orNull)

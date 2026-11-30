@@ -15,7 +15,7 @@ import org.slf4j.LoggerFactory
 import ucar.ma2.Array.factory
 
 import org.openeo.geotrellis.GeneralUtils.fixBboxLargerThanWorld
-import org.openeo.geotrellis.stac.{Asset, Item, ZARR_MEDIA_TYPE, formatDate}
+import org.openeo.geotrellis.stac.{Asset, Item, MediaType, formatDate}
 
 import java.io.OutputStreamWriter
 import java.nio.ByteOrder
@@ -127,7 +127,7 @@ object ZarrWriter {
     Item(id = UUID.randomUUID().toString, datetime = null,
       bbox = fixBboxLargerThanWorld(croppedExtent, metadata.crs),
       // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
-      assets = Collections.singletonMap("openEO", Asset(path, cellType, ZARR_MEDIA_TYPE)),
+      assets = Collections.singletonMap("openEO", Asset(path, cellType, MediaType.Zarr)),
       crs = metadata.crs, startDatetime = startDatetime, endDatetime = endDatetime)
   }
 

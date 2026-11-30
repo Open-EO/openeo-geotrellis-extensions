@@ -44,7 +44,7 @@ class PackageTest {
     assertEquals(expected, asset(cellType).dataType)
   }
 
-  private def asset(cellType: CellType): Asset = Asset("asset", cellType, GTIFF_MEDIA_TYPE)
+  private def asset(cellType: CellType): Asset = Asset("asset", cellType, MediaType.GeoTiff)
 
   @Test
   def exposesNodataOnlyForCellTypesThatDefineIt(): Unit = {

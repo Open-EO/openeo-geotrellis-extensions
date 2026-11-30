@@ -6,10 +6,12 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 package object stac {
-  val GTIFF_MEDIA_TYPE = "image/tiff; application=geotiff; profile=cloud-optimized"
-  val NETCDF_MEDIA_TYPE = "application/x-netcdf"
-  val PNG_MEDIA_TYPE = "image/png"
-  val ZARR_MEDIA_TYPE = "application/vnd+zarr"
+  object MediaType {
+    final val GeoTiff = "image/tiff; application=geotiff; profile=cloud-optimized"
+    final val NetCDF = "application/x-netcdf"
+    final val Png = "image/png"
+    final val Zarr = "application/vnd+zarr"
+  }
 
 
   def formatDate(date: ZonedDateTime): String = DateTimeFormatter.ISO_INSTANT.format(date.toInstant)
