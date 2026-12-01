@@ -7,21 +7,20 @@
     <packaging>pom</packaging>
     <name>openeo-geotrellis-extensions</name>
     <properties>
-        <gt-version>32.0</gt-version>
+        <gt-version>32.2</gt-version>
         <hadoop.version>3.1.1</hadoop.version>
         <avro.version>1.7.7</avro.version>
         <spark.version>4.0.1</spark.version>
         <scala.binary.version>2.13</scala.binary.version>
         <scala.version>2.13.18</scala.version>
-        <geotrellis.version>3.8.1+26-d994e356-SNAPSHOT</geotrellis.version>
+        <geotrellis.version>3.8.1+49-2cd70542-SNAPSHOT</geotrellis.version>
         <gdal-bindings.version>3.12.0</gdal-bindings.version>
         <commons-compress-version>1.10</commons-compress-version>
-        <openeo-opensearch-client.version>2.1.1-SNAPSHOT</openeo-opensearch-client.version>
         <catboost-spark.version>1.2.10</catboost-spark.version>
         <awssdk.version>2.23.19</awssdk.version>
         <jaxb.api.version>2.3.0</jaxb.api.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <revision>2.6.3_2.13-SNAPSHOT</revision>
+        <revision>2.6.4_2.13-SNAPSHOT</revision>
         <junit.version>5.14.1</junit.version>
         <maven-surefire-plugin.version>3.5.4</maven-surefire-plugin.version>
     </properties>
@@ -38,7 +37,7 @@
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-core</artifactId>
-                <version>2.18.2</version>
+                <version>2.18.11</version>
             </dependency>
             <dependency>
                 <groupId>software.amazon.awssdk</groupId>
@@ -71,11 +70,13 @@
                 <activeByDefault>true</activeByDefault>
             </activation>
             <modules>
+                <module>openeo-opensearch-client</module>
+                <module>geotrellis-common</module>
                 <module>geotrellis-s3-extensions</module>
                 <module>geotrellis-sentinelhub</module>
+                <module>snap-integration</module>
                 <module>geotrellis-extensions</module>
                 <module>openeo-geotrellis</module>
-                <module>geotrellis-common</module>
                 <module>openeo-logging</module>
                 <module>geopyspark-geotrellis</module>
                 <module>openeo-dependencies</module>
@@ -189,6 +190,68 @@
                 </executions>
             </plugin>
         </plugins>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.1</version>
+                    <configuration>
+                        <source>21</source>
+                        <target>21</target>
+                        <encoding>UTF-8</encoding>
+                    </configuration>
+                </plugin>
+                <plugin>
+                    <groupId>net.alchim31.maven</groupId>
+                    <artifactId>scala-maven-plugin</artifactId>
+                    <version>3.2.2</version>
+                    <executions>
+                        <execution>
+                            <id>scala-compile-first</id>
+                            <phase>process-resources</phase>
+                            <goals>
+                                <goal>compile</goal>
+                                <goal>testCompile</goal>
+                            </goals>
+                        </execution>
+                    </executions>
+                    <configuration>
+                        <scalaCompatVersion>${scala.binary.version}</scalaCompatVersion>
+                    </configuration>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>2.22.2</version>
+                    <configuration>
+                        <parallel>classes</parallel>
+                        <threadCount>3</threadCount>
+                        <environmentVariables>
+                            <PATH>../venv/bin:${env.PATH}</PATH>
+                            <LD_LIBRARY_PATH>../venv/lib/python3.8/site-packages/jep</LD_LIBRARY_PATH>
+                            <PROJ_LIB>/usr/share/proj</PROJ_LIB>
+                            <SPARK_LOCAL_IP>127.0.0.1</SPARK_LOCAL_IP>
+                        </environmentVariables>
+                        <argLine>--add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED</argLine>
+                        <systemPropertyVariables>
+                            <software.amazon.awssdk.http.service.impl>software.amazon.awssdk.http.apache.ApacheSdkHttpService</software.amazon.awssdk.http.service.impl>
+                        </systemPropertyVariables>
+                        <reuseForks>false</reuseForks>
+                        <includes>
+                            <include>**/Test*.*</include>
+                            <include>**/*Test.*</include>
+                            <include>**/*Tests.*</include>
+                            <include>**/*TestCase.*</include>
+
+                            <include>**/Spec*.*</include>
+                            <include>**/*Spec.*</include>
+                            <include>**/*Specs.*</include>
+                        </includes>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
     </build>
     <organization>
         <name>VITO</name>
@@ -197,14 +260,14 @@
 
       <distributionManagement>
               <repository>
-                      <id>artifactory.vgt.vito.be</id>
-                      <name>artifactory.vgt.vito.be-releases</name>
-                      <url>https://artifactory.vgt.vito.be/artifactory/libs-release-public</url>
+                      <id>repo.vito.be</id>
+                      <name>repo.vito.be-releases</name>
+                      <url>https://repo.vito.be/artifactory/libs-release-public</url>
               </repository>
               <snapshotRepository>
                   <id>snapshots</id>
-                  <name>artifactory.vgt.vito.be-snapshots</name>
-                  <url>https://artifactory.vgt.vito.be/artifactory/libs-snapshot-public</url>
+                  <name>repo.vito.be-snapshots</name>
+                  <url>https://repo.vito.be/artifactory/libs-snapshot-public</url>
               </snapshotRepository>
       </distributionManagement>
 
@@ -214,11 +277,21 @@
                 <enabled>false</enabled>
             </snapshots>
             <id>artifactory-release</id>
-            <url>https://artifactory.vgt.vito.be/artifactory/libs-release-public</url>
+            <url>https://repo.vito.be/artifactory/libs-release-public</url>
         </repository>
         <repository>
             <id>artifactory-snapshot</id>
-            <url>https://artifactory.vgt.vito.be/artifactory/libs-snapshot-public</url>
+            <url>https://repo.vito.be/artifactory/libs-snapshot-public</url>
+        </repository>
+        <repository>
+            <id>geotrellis-snapshots</id>
+            <url>https://central.sonatype.com/repository/maven-snapshots/</url>
+            <releases>
+                <enabled>false</enabled>
+            </releases>
+            <snapshots>
+                <enabled>true</enabled>
+            </snapshots>
         </repository>
         <repository>
             <snapshots>

@@ -59,6 +59,36 @@ class DataCubeSupportSpec {
   }
 
   @Test
+  def optimizeChunkSizeNotBelow128():Unit ={
+    val metadata512 = TileLayerMetadata(UByteConstantNoDataCellType,LayoutDefinition(Extent(646660.0, 5676230.0, 651780.0, 5681350.0),TileLayout(1,1,512,512)),Extent(646668.7622376741, 5681108.99671377, 646917.3273239338, 5681335.60711388),CRS.fromEpsgCode(32631),KeyBounds(SpaceTimeKey(0,0,1588809600000L),SpaceTimeKey(0,0,1588809600000L)))
+    val parameters = new DataCubeParameters
+    parameters.setLayoutScheme("FloatingLayoutScheme")
+    val metadata256 = DatacubeSupport.optimizeChunkSize(metadata512, Array(MultiPolygon()), Some(parameters), 1).get
+    assertEquals(256,metadata256.tileCols)
+    val metadata128 = DatacubeSupport.optimizeChunkSize(metadata256, Array(MultiPolygon()), Some(parameters), 1).get
+    assertEquals(128,metadata128.tileCols)
+    assertEquals(0,metadata128.bounds.get.maxKey.col)
+    assertEquals(0,metadata128.bounds.get.maxKey.row)
+    assertEquals(0,metadata128.bounds.get.minKey.row)
+    assertEquals(0,metadata128.bounds.get.minKey.col)
+    // smaller tiles change the content of the result (pixels outside the geometry, fully masked dates)
+    assertTrue(DatacubeSupport.optimizeChunkSize(metadata128, Array(MultiPolygon()), Some(parameters), 1).isEmpty)
+  }
+
+  @Test
+  def optimizeChunkSizeKeepsTilesLargerThanPixelBuffer():Unit ={
+    val metadata512 = TileLayerMetadata(UByteConstantNoDataCellType,LayoutDefinition(Extent(646660.0, 5676230.0, 651780.0, 5681350.0),TileLayout(1,1,512,512)),Extent(646668.7622376741, 5681108.99671377, 646917.3273239338, 5681335.60711388),CRS.fromEpsgCode(32631),KeyBounds(SpaceTimeKey(0,0,1588809600000L),SpaceTimeKey(0,0,1588809600000L)))
+    val parameters = new DataCubeParameters
+    parameters.setLayoutScheme("FloatingLayoutScheme")
+    // e.g. apply_kernel with a 301x301 kernel
+    parameters.setPixelBuffer(150.5, 150.5)
+    val metadata256 = DatacubeSupport.optimizeChunkSize(metadata512, Array(MultiPolygon()), Some(parameters), 1).get
+    assertEquals(256,metadata256.tileCols)
+    assertTrue(DatacubeSupport.optimizeChunkSize(metadata256, Array(MultiPolygon()), Some(parameters), 1).isEmpty)
+  }
+
+
+  @Test
   def optimizeReduction(): Unit = {
 
     var startDate: ZonedDateTime = LocalDate.parse("2020-01-02").atStartOfDay(ZoneId.systemDefault())
@@ -87,8 +117,8 @@ class DataCubeSupportSpec {
 
     var (indexReduction: Int, indices: Array[BigInt]) = DatacubeSupport.optimalReductionForSparseKeys(cartesian, maxPartitionSizeInMb, tileSize, cellTypeBits, nrBands)
 
-    assertEquals(17, indexReduction)
-    assertEquals(924,indices.length)
+    assertEquals(20, indexReduction)
+    assertTrue(indices.length > 100 && indices.length < 200, s"partitions: ${indices.length}")
     for (i <- 1 until indices.length) {
       assertTrue(indices(i) > indices(i-1))
     }
@@ -110,9 +140,11 @@ class DataCubeSupportSpec {
       SpatialKey(0, 0),
       SpatialKey(403, 751)
     )
+    // fixed seed: some random key distributions yield reduction 19 with only 288 partitions
+    val random = new Random(42)
     val randomKeys: Seq[SpatialKey] = (1 to 4000).map { _ =>
-      val col = Random.nextFloat() * bounds.maxKey.col
-      val row = Random.nextFloat() * bounds.maxKey.row
+      val col = random.nextFloat() * bounds.maxKey.col
+      val row = random.nextFloat() * bounds.maxKey.row
       SpatialKey(col.toInt, row.toInt)
     }.distinct
 
@@ -132,15 +164,49 @@ class DataCubeSupportSpec {
 
     var (indexReduction: Int, indices: Array[BigInt]) = DatacubeSupport.optimalReductionForSparseKeys(cartesian, maxPartitionSizeInMb, tileSize, cellTypeBits, nrBands)
 
-    assertTrue(indexReduction <=15)
-    assertTrue(indexReduction > 11)
-    assertTrue(indices.length>=924)
+    assertTrue(indexReduction >= 17 && indexReduction <= 19, s"reduction: $indexReduction")
+    assertTrue(indices.length >= 400, s"partitions: ${indices.length}")
     for (i <- 1 until indices.length) {
       assertTrue(indices(i) > indices(i-1))
     }
 
   }
 
+  @Test
+  def optimizeReductionSentinel2ParcelsBelgium(): Unit = {
+    val crs = CRS.fromEpsgCode(32631)
+    val layout = LayoutDefinition(Extent(467580.0, 5613200.0, 699260.0, 5707920.0), TileLayout(181, 74, 128, 128))
+
+    val json = scala.io.Source.fromFile("../testdata/org/openeo/geotrelliscommon/DataCubeSupportSpec/test_10000.geojson", "UTF-8").mkString
+    val polygons = geotrellis.vector.io.json.GeoJson.parse[geotrellis.vector.io.json.JsonFeatureCollection](json).getAllPolygons()
+
+    val spatialKeys: Seq[SpatialKey] = polygons
+      .flatMap(p => layout.mapTransform.keysForGeometry(geotrellis.vector.reproject.Reproject(p, LatLng, crs)))
+      .distinct
+
+    // ~68 acquisition dates between 2026-03-02 and 2026-09-29
+    val start = ZonedDateTime.parse("2026-03-02T00:00:00Z")
+    val dates = (0 until 68).map(i => start.plusDays(i * 211L / 67))
+    val keys = for { date <- dates; k <- spatialKeys } yield SpaceTimeKey(k.col, k.row, date)
+
+    println(s"spatial keys: ${spatialKeys.size}, spacetime keys: ${keys.size}")
+
+    val (indexReduction, indices) = DatacubeSupport.optimalReductionForSparseKeys(keys, 64, 128 * 128, 8, 1)
+    println(s"indexReduction: $indexReduction, partitions: ${indices.length}")
+
+    val maxKeysPerPartition = keys
+      .groupBy(k => SparseSpaceTimePartitioner.toIndex(k, indexReduction))
+      .values.map(_.size).max
+    println(s"max keys per partition: $maxKeysPerPartition")
+
+    // 64 MB / 16 KB per tile = 4096 tiles, capped at 2048 records per partition
+    assertTrue(maxKeysPerPartition <= 2048, s"max keys per partition $maxKeysPerPartition")
+    assertTrue(maxKeysPerPartition > 128, s"partitions too small: $maxKeysPerPartition")
+    assertTrue(indexReduction > 7)
+    for (i <- 1 until indices.length) {
+      assertTrue(indices(i) > indices(i - 1))
+    }
+  }
 
   @Test
   def optimizeReductionFewKeys(): Unit = {

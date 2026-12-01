@@ -24,9 +24,8 @@ class variableAttribute(name:String) extends ZarrAttributes {
   }
 }
 
-class dataAttribute[K: SpatialComponent: Boundable : ClassTag](metadata: TileLayerMetadata[K],zarrOptions: ZarrOptions,hasTempDim:Boolean) extends ZarrAttributes {
+class dataAttribute[K: SpatialComponent: Boundable : ClassTag](metadata: TileLayerMetadata[K], bbox: Extent, rows: Int, cols: Int, zarrOptions: ZarrOptions,hasTempDim:Boolean, timeAxis: Option[Array[Long]] = None) extends ZarrAttributes {
   private val crs: CRS = metadata.crs
-  private val bbox: Extent = metadata.extent
   private val dimensions: Array[String] = Array("y","x")
   private val hasTemp: Boolean = hasTempDim
 
@@ -42,7 +41,7 @@ class dataAttribute[K: SpatialComponent: Boundable : ClassTag](metadata: TileLay
     if (crs.toWKT().isDefined) crsMap.put("wkt",crs.toWKT().get)
     crsMap.put("code",crs.proj4jCrs.getName)
     crsMap.put("proj:bbox",Array(bbox.xmin,bbox.ymin,bbox.xmax,bbox.ymax))
-    crsMap.put("proj:shape",Array(metadata.rows.toInt,metadata.cols.toInt))
+    crsMap.put("proj:shape",Array(rows,cols))
     attributes.put("_CRS",crsMap)
     attributes
   }
@@ -57,7 +56,15 @@ class dataAttribute[K: SpatialComponent: Boundable : ClassTag](metadata: TileLay
     val extent = new java.util.HashMap[String,Object]()
     if (hasTemp) {
       val tempExtent =  new java.util.HashMap[String,Object]()
-      if (metadata.bounds.nonEmpty) {
+      if (timeAxis.exists(_.nonEmpty)) {
+        // the metadata of a shard only knows about its own part of the data
+        def format(instant: Long): String = {
+          val time = TemporalKey(instant).time
+          time.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")) + "T" + time.format(DateTimeFormatter.ofPattern("HH:mm:ss")) + "Z"
+        }
+        tempExtent.put("interval", Array(Array(format(timeAxis.get.min), format(timeAxis.get.max))))
+        extent.put("temporal", tempExtent)
+      } else if (metadata.bounds.nonEmpty) {
         val key = metadata.bounds.get.asInstanceOf[KeyBounds[SpaceTimeKey]]
         key.minKey.temporalKey
         val minTemp = key.minKey.temporalKey.time.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")) + "T" + key.minKey.temporalKey.time.format(DateTimeFormatter.ofPattern("HH:mm:ss")) + "Z"

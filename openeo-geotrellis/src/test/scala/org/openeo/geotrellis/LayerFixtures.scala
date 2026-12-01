@@ -10,18 +10,17 @@ import geotrellis.spark.partition.SpacePartitioner
 import geotrellis.spark.testkit.TileLayerRDDBuilders
 import geotrellis.spark.testkit.TileLayerRDDBuilders.defaultCRS
 import geotrellis.vector._
-import org.apache.commons.io.FileUtils
 import org.apache.spark.SparkContext
 import org.apache.spark.rdd.RDD
 import org.openeo.geotrellis.file.{FixedFeaturesOpenSearchClient, PyramidFactory}
 import org.openeo.geotrellis.layers.{FileLayerProvider, MockOpenSearchFeatures, SplitYearMonthDayPathDateExtractor}
 import org.openeo.geotrelliscommon.{DataCubeParameters, SparseSpaceTimePartitioner}
-import org.openeo.opensearch.{OpenSearchClient, OpenSearchResponses}
 import org.openeo.opensearch.OpenSearchResponses.{CreoFeatureCollection, FeatureCollection}
+import org.openeo.opensearch.backends.STACClient
+import org.openeo.opensearch.{OpenSearchClient, OpenSearchResponses}
 import spire.math.UShort
 
 import java.awt.image.DataBufferByte
-import java.io.File
 import java.net.URL
 import java.nio.file.Paths
 import java.time.LocalTime.MIDNIGHT
@@ -233,8 +232,23 @@ object LayerFixtures {
     val parameters = new DataCubeParameters
     parameters.layoutScheme = "FloatingLayoutScheme"
     parameters.globalExtent = Some(ProjectedExtent(polygons.extent, CRS.fromName(crs)))
-    new file.PyramidFactory(OpenSearchClient.apply(new URL(opensearchEndpoint), false, "oscars"), "urn:eop:VITO:TERRASCOPE_S2_FAPAR_V2", NonEmptyList.of("FAPAR_10M").toList.asJava, null, CellSize(10, 10))
-      .datacube_seq(ProjectedPolygons(polygons, crs), from_date, to_date, util.Collections.emptyMap[String, Any](), "", parameters).head._2
+    // STAC features lack a CRS (unlike the former oscars ones); derive it from the MGRS tile so that overlapping
+    // same-day products are all retained by the tile overlap resolution
+    val mgrsTile = """_(\d{2})([C-X])[A-Z]{2}_""".r
+    val stacClient = new STACClient(new URL("https://stac.terrascope.be"), false) {
+      override def getProducts(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)],
+                               bbox: ProjectedExtent, attributeValues: collection.Map[String, Any],
+                               correlationId: String, processingLevel: String): Seq[OpenSearchResponses.Feature] =
+        super.getProducts(collectionId, dateRange, bbox, attributeValues, correlationId, processingLevel).map { feature =>
+          feature.crs = feature.crs.orElse(mgrsTile.findFirstMatchIn(feature.id).map { m =>
+            CRS.fromEpsgCode((if (m.group(2).head >= 'N') 32600 else 32700) + m.group(1).toInt)
+          })
+          feature
+        }
+    }
+
+    new file.PyramidFactory(stacClient, "terrascope-s2-fapar-v2", NonEmptyList.of("FAPAR").toList.asJava, null, CellSize(10, 10))
+      .datacube_seq(ProjectedPolygons(polygons, crs), from_date, to_date, util.Collections.singletonMap[String, Any]("gsd", 10), "", parameters).head._2
   }
 
 
@@ -1435,7 +1449,7 @@ object LayerFixtures {
     )
   }
 
-  lazy val b04RasterSource =GeoTiffRasterSource("https://artifactory.vgt.vito.be/artifactory/testdata-public/S2_B04_timeseries.tiff")
+  lazy val b04RasterSource = GeoTiffRasterSource("../testdata/org/openeo/geotrellis/LayerFixtures/S2_B04_timeseries.tiff")
 
   lazy val b04Raster = {
     b04RasterSource.read().get
@@ -1590,110 +1604,19 @@ object LayerFixtures {
     new ContextRDD(cube.partitionBy(partitioner),cube.metadata)
   }
 
-  def loadFeaturesWithArtifactoryMock(jsonPath: String): OpenSearchClient = {
+  def loadFeaturesWithLocalTestdata(jsonPath: String): OpenSearchClient = {
     val jsonPathFull = getClass.getResource(jsonPath)
     val fileSource = Source.fromURL(jsonPathFull)
     var txt = try fileSource.mkString
     finally fileSource.close()
-    val basePath = new File(jsonPathFull.getFile).getParent
-    // Use artifactory to avoid heavy git repo
-    val basePathArtifactory = "https://artifactory.vgt.vito.be/artifactory/testdata-public"
-
-    /*
-    To upload new files;
-    - mount /eodata
-    - change openeo-opensearch-client to use fs instead of s3
-    - run this Python script, and copy the printed paths here:
-root = Path("/tmp/eodata/")
-l = set(filter(lambda p: p.is_file(), root.rglob("*.*")))
-l = {f for f in l if os.stat(f).st_size > 0}
-l = set(map(lambda p: os.path.relpath(p, root), l))
-for p in l:
-    cmd = f'curl -uUSERNAME:PASS -T {root / p} "https://artifactory.vgt.vito.be/artifactory/testdata-public/eodata/{p}"'
-    print(cmd)
-    code = os.system(cmd)
-    if code != 0:
-        raise Exception("Failed: " + cmd)
-print("\n")
-for p in l:
-    print(f'"/eodata/{p}",')
-     */
-
-    val artifactoryPaths = Set(
-      "/eodata/Sentinel-2/MSI/L2A/2023/01/17/S2B_MSIL2A_20230117T104259_N0509_R008_T31UGS_20230117T120337.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2023/01/17/S2B_MSIL2A_20230117T104259_N0509_R008_T31UGS_20230117T120337.SAFE/MTD_MSIL2A.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2023/01/17/S2B_MSIL2A_20230117T104259_N0509_R008_T31UGS_20230117T120337.SAFE/GRANULE/L2A_T31UGS_A030636_20230117T104258/MTD_TL.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2023/01/17/S2B_MSIL2A_20230117T104259_N0509_R008_T31UGS_20230117T120337.SAFE/GRANULE/L2A_T31UGS_A030636_20230117T104258/IMG_DATA/R10m/T31UGS_20230117T104259_B04_10m.jp2",
-      "/eodata/Sentinel-2/MSI/L2A/2023/04/05/S2A_MSIL2A_20230405T105031_N0509_R051_T31UFS_20230405T162253.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2023/04/05/S2A_MSIL2A_20230405T105031_N0509_R051_T31UFS_20230405T162253.SAFE/MTD_MSIL2A.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2023/04/05/S2A_MSIL2A_20230405T105031_N0509_R051_T31UFS_20230405T162253.SAFE/GRANULE/L2A_T31UFS_A040660_20230405T105026/MTD_TL.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2023/04/05/S2A_MSIL2A_20230405T105031_N0509_R051_T31UFS_20230405T162253.SAFE/GRANULE/L2A_T31UFS_A040660_20230405T105026/IMG_DATA/R10m/T31UFS_20230405T105031_B04_10m.jp2",
-      "/eodata/Sentinel-2/MSI/L2A/2023/04/05/S2A_MSIL2A_20230405T105031_N0509_R051_T31UFS_20230405T162253.SAFE/GRANULE/L2A_T31UFS_A040660_20230405T105026/IMG_DATA/R20m/T31UFS_20230405T105031_SCL_20m.jp2",
-      // for testMissingS2:
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WWT_20240324T234241.SAFE/GRANULE/L2A_T03WWT_A036821_20240324T230529/IMG_DATA/R20m/T03WWT_20240324T230529_SCL_20m.jp2",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WWT_20240324T234241.SAFE/GRANULE/L2A_T03WWT_A036821_20240324T230529/MTD_TL.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WWT_20240324T234241.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WWT_20240324T234241.SAFE/MTD_MSIL2A.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WWU_20240324T234241.SAFE/GRANULE/L2A_T03WWU_A036821_20240324T230529/IMG_DATA/R20m/T03WWU_20240324T230529_SCL_20m.jp2",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WWU_20240324T234241.SAFE/GRANULE/L2A_T03WWU_A036821_20240324T230529/MTD_TL.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WWU_20240324T234241.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WWU_20240324T234241.SAFE/MTD_MSIL2A.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WXT_20240324T234241.SAFE/GRANULE/L2A_T03WXT_A036821_20240324T230529/IMG_DATA/R20m/T03WXT_20240324T230529_SCL_20m.jp2",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WXT_20240324T234241.SAFE/GRANULE/L2A_T03WXT_A036821_20240324T230529/MTD_TL.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WXT_20240324T234241.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WXT_20240324T234241.SAFE/MTD_MSIL2A.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WXU_20240324T234241.SAFE/GRANULE/L2A_T03WXU_A036821_20240324T230529/IMG_DATA/R20m/T03WXU_20240324T230529_SCL_20m.jp2",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WXU_20240324T234241.SAFE/GRANULE/L2A_T03WXU_A036821_20240324T230529/MTD_TL.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WXU_20240324T234241.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T03WXU_20240324T234241.SAFE/MTD_MSIL2A.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T04WDC_20240324T234241.SAFE/GRANULE/L2A_T04WDC_A036821_20240324T230529/IMG_DATA/R20m/T04WDC_20240324T230529_SCL_20m.jp2",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T04WDC_20240324T234241.SAFE/GRANULE/L2A_T04WDC_A036821_20240324T230529/MTD_TL.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T04WDC_20240324T234241.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T04WDC_20240324T234241.SAFE/MTD_MSIL2A.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T04WDD_20240324T234241.SAFE/GRANULE/L2A_T04WDD_A036821_20240324T230529/IMG_DATA/R20m/T04WDD_20240324T230529_SCL_20m.jp2",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T04WDD_20240324T234241.SAFE/GRANULE/L2A_T04WDD_A036821_20240324T230529/MTD_TL.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T04WDD_20240324T234241.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2024/03/24/S2B_MSIL2A_20240324T230529_N0510_R044_T04WDD_20240324T234241.SAFE/MTD_MSIL2A.xml",
-      // testMissingS2DateLine
-      "/eodata/Sentinel-2/MSI/L2A/2024/04/02/S2B_MSIL2A_20240402T000609_N0510_R016_T01WCU_20240402T003652.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2024/04/02/S2B_MSIL2A_20240402T000609_N0510_R016_T01WCU_20240402T003652.SAFE/MTD_MSIL2A.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/04/02/S2B_MSIL2A_20240402T000609_N0510_R016_T60WWD_20240402T003652.SAFE/MTD_MSIL2A.xml",
-      "/eodata/Sentinel-2/MSI/L1C/2024/04/02/S2B_MSIL1C_20240402T000609_N0510_R016_T01WCU_20240402T001958.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L1C/2024/04/02/S2B_MSIL1C_20240402T000609_N0510_R016_T01WCU_20240402T001958.SAFE/MTD_MSIL1C.xml",
-      "/eodata/Sentinel-2/MSI/L2A/2024/04/02/S2B_MSIL2A_20240402T000609_N0510_R016_T60WWD_20240402T003652.SAFE/GRANULE/L2A_T60WWD_A036936_20240402T000609/IMG_DATA/R20m/T60WWD_20240402T000609_SCL_20m.jp2",
-      "/eodata/Sentinel-2/MSI/L1C/2024/04/02/S2B_MSIL1C_20240402T000609_N0510_R016_T60WWD_20240402T001958.SAFE/MTD_MSIL1C.xml",
-      "/eodata/Sentinel-2/MSI/L1C/2024/04/02/S2B_MSIL1C_20240402T000609_N0510_R016_T60WWD_20240402T001958.SAFE/manifest.safe",
-      "/eodata/Sentinel-2/MSI/L2A/2024/04/02/S2B_MSIL2A_20240402T000609_N0510_R016_T01WCU_20240402T003652.SAFE/GRANULE/L2A_T01WCU_A036936_20240402T000609/IMG_DATA/R20m/T01WCU_20240402T000609_SCL_20m.jp2",
-      "/eodata/Sentinel-2/MSI/L2A/2024/04/02/S2B_MSIL2A_20240402T000609_N0510_R016_T60WWD_20240402T003652.SAFE/manifest.safe",
-      // testAntimerideanArtifacts:
-      "/eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2020/08/01/Sentinel-1_IW_mosaic_2020_M08_01WCS_0_0/VV.tif",
-      "/eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2020/08/01/Sentinel-1_IW_mosaic_2020_M08_01WDS_0_0/VV.tif",
-      "/eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2020/08/01/Sentinel-1_IW_mosaic_2020_M08_01WCT_0_0/VV.tif",
-      "/eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2020/08/01/Sentinel-1_IW_mosaic_2020_M08_60WWB_0_0/VV.tif",
-      "/eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2020/08/01/Sentinel-1_IW_mosaic_2020_M08_60WWC_0_0/VV.tif",
-      "/eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2020/08/01/Sentinel-1_IW_mosaic_2020_M08_60WWC_1_0/VV.tif",
-      "/eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2020/08/01/Sentinel-1_IW_mosaic_2020_M08_60WWB_1_0/VV.tif",
-      "/eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2020/08/01/Sentinel-1_IW_mosaic_2020_M08_01WDT_0_0/VV.tif",
-      // testAvoidCroppingAwayNoData:
-      "/eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2020/01/01/Sentinel-1_IW_mosaic_2020_M01_43XDB_0_0/VV.tif",
-    )
+    val testdataPath = Paths.get("../testdata").toAbsolutePath.normalize.toString
 
     val matches = "\"(/eodata/.*?)\"".r.findAllIn(txt).toList
     for (m <- matches) {
       val pathFromJson = m.substring(1, m.length - 1)
-
-      for (artifactoryPath <- artifactoryPaths) {
-        if (artifactoryPath.startsWith(pathFromJson)) {
-          txt = txt.replace('"' + pathFromJson + '"', '"' + basePath + pathFromJson + '"')
-
-          // Only download when needed for current test:
-          val jp2File = new File(basePath, artifactoryPath)
-          if (!jp2File.exists()) {
-            println("Copy from artifactory to: " + jp2File)
-            FileUtils.copyURLToFile(new URL(basePathArtifactory + artifactoryPath), jp2File)
-          }
-
-        }
+      val localPath = Paths.get(testdataPath + pathFromJson).normalize
+      if (java.nio.file.Files.exists(localPath)) {
+        txt = txt.replace('"' + pathFromJson + '"', '"' + localPath.toString + '"')
       }
     }
 
@@ -1725,7 +1648,7 @@ for p in l:
                    bandNames: util.List[String],
                     dataCubeParameters: DataCubeParameters = new DataCubeParameters,
                    ): MultibandTileLayerRDD[SpaceTimeKey] = {
-    val client = loadFeaturesWithArtifactoryMock(jsonPath)
+    val client = loadFeaturesWithLocalTestdata(jsonPath)
     //    val client = CreodiasClient() // More difficult to capture a nodata piece
 
     val localFromDate = localDate
@@ -1765,8 +1688,8 @@ for p in l:
 
   def createLayerWithGaps(layoutCols:Int,layoutRows:Int, extent:Extent = defaultExtent , crs:CRS = LatLng) = {
 
-    val intImage = createTextImage(layoutCols * 256, layoutRows * 256)
-    val imageTile = ByteArrayTile(intImage, layoutCols * 256, layoutRows * 256)
+    val byteImage = createTextImage(layoutCols * 256, layoutRows * 256)
+    val imageTile = ByteArrayTile(byteImage, layoutCols * 256, layoutRows * 256)
 
     val secondBand = imageTile.map { x => if (x >= 5) 10 else 100 }
     val thirdBand = imageTile.map { x => if (x >= 5) 50 else 200 }
@@ -1826,8 +1749,11 @@ for p in l:
     ContextRDD(temporal, temporalMetadata)
   }
 
-  def aSpacetimeTileLayerRddArrayTile(arrayTile: ArrayTile, layoutCols: Int, layoutRows: Int, nbDates:Int = 2, crs:CRS=LatLng): RDD[(SpaceTimeKey, MultibandTile)] with Metadata[TileLayerMetadata[SpaceTimeKey]] = {
-    val filtered: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, MultibandTile(arrayTile, arrayTile, arrayTile), TileLayout(layoutCols, layoutRows, arrayTile.cols/layoutCols, arrayTile.rows/layoutRows), crs)
+  def aSpacetimeTileLayerRddArrayTile(arrayTile: ArrayTile, layoutCols: Int, layoutRows: Int, nbDates:Int = 2, crs:CRS=LatLng, extentOpt: Option[Extent] = None): RDD[(SpaceTimeKey, MultibandTile)] with Metadata[TileLayerMetadata[SpaceTimeKey]] = {
+    val extent =  extentOpt.getOrElse(crs.worldExtent)
+    val layout = TileLayout(layoutCols, layoutRows, arrayTile.cols/layoutCols, arrayTile.rows/layoutRows)
+    val tile = MultibandTile(arrayTile, arrayTile, arrayTile)
+    val filtered: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, Raster(tile, extent), layout, crs)
     val startDate = ZonedDateTime.parse("2017-01-01T00:00:00Z")
     val temporal = filtered.flatMap(tuple => {
       (1 to nbDates).map(index => (SpaceTimeKey(tuple._1, TemporalKey( startDate.plusDays(index) )), tuple._2))
@@ -1927,40 +1853,6 @@ for p in l:
 
   }
 
-  val CGLS1KMResolution = CellSize(0.008928571428584, 0.008928571428584)
-  val cglsFAPARPath = {
-    val uri = Thread.currentThread().getContextClassLoader.getResource("org/openeo/geotrellis/cgls_fapar_2009/c_gls_FAPAR_200907100000_GLOBE_VGT_V2.0.1.nc").toURI
-    uri
-  }
-
-  def cglsFAPAR1km = {
-    val dataGlob = Paths.get(cglsFAPARPath).getParent.resolve( "*.nc" ).toString
-    val netcdfVariables = java.util.Arrays.asList("FAPAR")
-    val dateRegex = raw".+_(\d{4})(\d{2})(\d{2})0000_.+"
-    val openSearchClient = OpenSearchClient(dataGlob, isUTM = false, dateRegex, netcdfVariables, "cgls")
-
-    new org.openeo.geotrellis.file.PyramidFactory(
-      openSearchClient,
-      openSearchCollectionId = "", openSearchLinkTitles = netcdfVariables, "",
-      maxSpatialResolution = CGLS1KMResolution,
-      experimental = false
-    )
-  }
-
-
-  lazy val cglsNDVI300 = {
-    val dataGlob = "/data/MTDA/BIOPAR/BioPar_NDVI300_V1_Global/2019/201906*/*/*.nc"
-    val netcdfVariables = java.util.Arrays.asList("NDVI")
-    val dateRegex = raw".+_(\d{4})(\d{2})(\d{2})0000_.+"
-    val openSearchClient = OpenSearchClient(dataGlob, isUTM = false, dateRegex, netcdfVariables, "cgls")
-    new org.openeo.geotrellis.file.PyramidFactory(
-      openSearchClient,
-      openSearchCollectionId = "", openSearchLinkTitles = netcdfVariables, "",
-      maxSpatialResolution = CellSize(0.002976190476204, 0.002976190476190),
-      experimental = false
-    )
-  }
-
   def STACCOGCollection(resolution:CellSize = CellSize(0.1, 0.1) ,bands: util.List[String] = util.Arrays.asList("temperature-mean","precipitation-flux") )= {
     val client = new FixedFeaturesOpenSearchClient()
     client.addFeature(OpenSearchResponses.featureBuilder().withId("openEO_2020-07-01Z.tif").withNominalDate("2020-07-01T00:00:00Z").withBBox(-180.05,-90.05,180.05,90.05).withResolution(0.1).withRasterExtent(-180.05,-90.05,180.05,90.05).withCRS("EPSG:4326").addLink("https://s3.waw3-1.cloudferro.com/swift/v1/agera/AgERA5_monthly_2017-12-01.tif","openEO_2020-07-01Z.tif",bandNames = util.Arrays.asList("temperature-mean","precipitation-flux")).build)
@@ -1987,7 +1879,7 @@ for p in l:
         .withNominalDate("2020-01-01T00:00:00Z")
         .withBBox(22.4224844035807, 45.950836422259, 22.557151965576, 46.0446922710336)
         .addLink(
-          href = "https://artifactory.vgt.vito.be/artifactory/testdata-public/openeo/geotrellis-extensions/LCFM_LSF-ANNUAL_V100_2020_34TFR_001_L2A-BANDS.tif",
+          href = "../testdata/org/openeo/geotrellis/layers/FileLayerProviderTest/LCFM_LSF-ANNUAL_V100_2020_34TFR_001_L2A-BANDS.tif",
           title = "Sentinel-2_AnnualFeatures",
           bandNames,
         )
@@ -2003,7 +1895,7 @@ for p in l:
         .withNominalDate("2020-01-01T00:00:00Z")
         .withBBox(22.2903879775156, 45.9525572152198, 22.4248477757042, 46.046265455836)
         .addLink(
-          href = "https://artifactory.vgt.vito.be/artifactory/testdata-public/openeo/geotrellis-extensions/LCFM_LSF-ANNUAL_V100_2020_34TFR_000_L2A-BANDS.tif",
+          href = "../testdata/org/openeo/geotrellis/layers/FileLayerProviderTest/LCFM_LSF-ANNUAL_V100_2020_34TFR_000_L2A-BANDS.tif",
           title = "Sentinel-2_AnnualFeatures",
           bandNames,
         )

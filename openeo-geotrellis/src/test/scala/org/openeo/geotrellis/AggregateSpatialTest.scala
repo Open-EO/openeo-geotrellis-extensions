@@ -1,19 +1,25 @@
 package org.openeo.geotrellis
 
-import geotrellis.layer.{LayoutDefinition, Metadata, SpaceTimeKey, TileLayerMetadata}
+import geotrellis.layer.{Bounds, LayoutDefinition, Metadata, SpaceTimeKey, SpatialKey, TileLayerMetadata}
 import geotrellis.proj4.LatLng
 import geotrellis.raster.{ByteCells, ByteConstantTile, MultibandTile}
 import geotrellis.spark._
+import geotrellis.spark.partition.{PartitionerIndex, SpacePartitioner}
 import geotrellis.spark.util.SparkUtils
+import geotrellis.util.withGetComponentMethods
 import geotrellis.vector._
 import org.apache.spark.rdd.RDD
 import org.apache.spark.{SparkConf, SparkContext}
-import org.junit.jupiter.api.Assertions.{assertArrayEquals, assertEquals, assertTrue}
+import org.junit.jupiter.api.Assertions.{assertArrayEquals, assertEquals, assertTrue, fail}
 import org.junit.jupiter.api.condition.EnabledIf
 import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.{Arguments, MethodSource}
 import org.openeo.geotrellis.ComputeStatsGeotrellisAdapterTest.{polygon1, polygon2}
 import org.openeo.geotrellis.aggregate_polygon.SparkAggregateScriptBuilder
+import org.openeo.geotrelliscommon.{SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner, SparseSpatialPartitioner}
 
+import org.apache.spark.sql.SparkSession
 import java.nio.file.{Files, Paths}
 import java.time.ZonedDateTime
 import java.util
@@ -104,6 +110,17 @@ object AggregateSpatialTest {
   def tearDownSpark(): Unit = {
     sc.stop()
   }
+
+  /**
+   * Partitioner index variants used to exercise the single-point timeseries retrieval below,
+   * covering both the default partitioner and SparseSpaceTimePartitioner/SparseSpatialPartitioner
+   * with and without known keys.
+   */
+  def singlePointPartitionerVariants: java.util.stream.Stream[Arguments] = util.Arrays.stream(Array(
+    Arguments.of("default"),
+    Arguments.of("sparseWithKeys"),
+    Arguments.of("sparseNoKeys"),
+  ))
 }
 
 class AggregateSpatialTest {
@@ -124,6 +141,125 @@ class AggregateSpatialTest {
     )
 
     ContextRDD(datacube, updatedMetadata)
+  }
+
+  /**
+   * indexReduction used for the sparse partitioner variants below.
+   */
+  private val sparseIndexReduction = 7
+
+  /**
+   * Wraps a SpaceTimeKey cube with a fresh partitioner using the given index: reused from
+   * org.openeo.geotrellis.MergeCubesSpec#repartitionWithIndex.
+   */
+  private def repartitionSpaceTimeWithIndex(cube: MultibandTileLayerRDD[SpaceTimeKey], index: PartitionerIndex[SpaceTimeKey]): MultibandTileLayerRDD[SpaceTimeKey] = {
+    val kb: Bounds[SpaceTimeKey] = cube.metadata.getComponent[Bounds[SpaceTimeKey]]
+    val partitioner = SpacePartitioner[SpaceTimeKey](kb)(implicitly, implicitly, index)
+    ContextRDD(cube.partitionBy(partitioner), cube.metadata)
+  }
+
+  /** Same as repartitionSpaceTimeWithIndex, but for a pure spatial (SpatialKey) cube. */
+  private def repartitionSpatialWithIndex(cube: MultibandTileLayerRDD[SpatialKey], index: PartitionerIndex[SpatialKey]): MultibandTileLayerRDD[SpatialKey] = {
+    val kb: Bounds[SpatialKey] = cube.metadata.getComponent[Bounds[SpatialKey]]
+    val partitioner = SpacePartitioner[SpatialKey](kb)(implicitly, implicitly, index)
+    ContextRDD(cube.partitionBy(partitioner), cube.metadata)
+  }
+
+  /**
+   * Reuses the partitioner variant approach of org.openeo.geotrellis.MergeCubesSpec#withPartitionerVariant:
+   * "default" leaves the cube's own partitioner untouched, while "sparseWithKeys"/"sparseNoKeys"
+   * repartition it with a SparseSpaceTimePartitioner (indexReduction = sparseIndexReduction),
+   * with and without the known keys respectively.
+   */
+  private def withPartitionerVariantSpaceTime(cube: MultibandTileLayerRDD[SpaceTimeKey], variant: String): MultibandTileLayerRDD[SpaceTimeKey] = {
+    variant match {
+      case "default" => cube
+      case "sparseWithKeys" | "sparseNoKeys" =>
+        val allKeys = cube.map(_._1).distinct().collect()
+        val indices = allKeys.map(SparseSpaceTimePartitioner.toIndex(_, sparseIndexReduction)).distinct.sorted
+        val theKeys = if (variant == "sparseWithKeys") Some(allKeys) else None
+        repartitionSpaceTimeWithIndex(cube, new SparseSpaceTimePartitioner(indices, sparseIndexReduction, theKeys = theKeys))
+      case other =>
+        fail(s"Unknown partitioner variant: $other")
+    }
+  }
+
+  /** Same as withPartitionerVariantSpaceTime, but based on SparseSpatialPartitioner for a pure spatial cube. */
+  private def withPartitionerVariantSpatial(cube: MultibandTileLayerRDD[SpatialKey], variant: String): MultibandTileLayerRDD[SpatialKey] = {
+    variant match {
+      case "default" => cube
+      case "sparseWithKeys" | "sparseNoKeys" =>
+        val allKeys = cube.map(_._1).distinct().collect()
+        val indices = allKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, sparseIndexReduction)).distinct.sorted
+        val theKeys = if (variant == "sparseWithKeys") Some(allKeys) else None
+        repartitionSpatialWithIndex(cube, new SparseSpatialPartitioner(indices, sparseIndexReduction, theKeys = theKeys))
+      case other =>
+        fail(s"Unknown partitioner variant: $other")
+    }
+  }
+
+  /**
+   * Covers retrieving a timeseries for a single point geometry, across the partitioner
+   * variants that can occur on a SpaceTimeKey input datacube: the default partitioner, and
+   * SparseSpaceTimePartitioner (indexReduction = 7) with and without known keys.
+   */
+  @ParameterizedTest
+  @MethodSource(Array("singlePointPartitionerVariants"))
+  def single_point_timeseries_from_spacetime_datacube(variant: String): Unit = {
+    val builder = new SparkAggregateScriptBuilder
+    val countMap = new util.HashMap[String, Object]()
+    countMap.put("condition", true.asInstanceOf[Object])
+    builder.expressionEnd("min", new util.HashMap[String, Object]())
+    builder.expressionEnd("mean", new util.HashMap[String, Object]())
+    builder.expressionEnd("count", countMap)
+
+    val from = ZonedDateTime.parse("2017-01-01T00:00:00Z")
+    val cube = withPartitionerVariantSpaceTime(buildCubeRdd(from, to = ZonedDateTime.now()), variant)
+
+    val pointWkt = polygon1.getCentroid.toWKT()
+    val pointsCrs = LatLng
+
+    val outDir = s"/tmp/single_point_timeseries_from_spacetime_datacube_$variant"
+
+    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube(builder, cube,
+      util.Arrays.asList(pointWkt), s"EPSG:${pointsCrs.epsgCode.get}", outDir)
+
+    val groupedStats = parseCSV(outDir)
+
+    for ((_, stats) <- groupedStats) assertEqualTimeseriesStats(Seq(
+      Seq(10, 10, 1, Double.NaN, Double.NaN, 1)), // single point
+      stats)
+  }
+
+  /**
+   * Same as single_point_timeseries_from_spacetime_datacube, but for a pure spatial (SpatialKey)
+   * input datacube, covering the default partitioner and SparseSpatialPartitioner
+   * (indexReduction = 7) with and without known keys.
+   */
+  @ParameterizedTest
+  @MethodSource(Array("singlePointPartitionerVariants"))
+  def single_point_timeseries_from_spatial_datacube(variant: String): Unit = {
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd("min", new util.HashMap[String, Object]())
+    builder.expressionEnd("mean", new util.HashMap[String, Object]())
+
+    val from = ZonedDateTime.parse("2017-01-01T00:00:00Z")
+    val spatialCubeBase = buildCubeRdd(from, to = ZonedDateTime.now()).toSpatial(from)
+    val spatialCube = withPartitionerVariantSpatial(spatialCubeBase, variant)
+
+    val pointWkt = polygon1.getCentroid.toWKT()
+    val geometriesCrs = LatLng
+
+    val outDir = s"/tmp/single_point_timeseries_from_spatial_datacube_$variant"
+
+    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_spatial_datacube(builder, spatialCube,
+      util.Arrays.asList(pointWkt), s"EPSG:${geometriesCrs.epsgCode.get}", outDir)
+
+    val groupedStats = parseCSV(outDir, spatioTemporal = false)
+
+    for ((_, stats) <- groupedStats) assertEqualTimeseriesStats(Seq(
+      Seq(10, 10.0, Double.NaN, Double.NaN)), // single point
+      stats)
   }
 
   @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasMTDAData")
@@ -288,6 +424,102 @@ class AggregateSpatialTest {
       Seq(10, 10.0, Double.NaN, Double.NaN), // geometry1
       Seq(10, 10.0, Double.NaN, Double.NaN)), // geometry2
       stats)
+  }
+
+  private def spatialCubeAndWkts() = {
+    val from = ZonedDateTime.parse("2017-01-01T00:00:00Z")
+    val spatialCube = buildCubeRdd(from, to = ZonedDateTime.now()).toSpatial(from)
+    val wkts = Seq(polygon1, polygon2.getCentroid).map(_.toWKT()).asJava
+    (spatialCube, wkts)
+  }
+
+  @Test
+  def compute_generic_timeseries_from_spatial_datacube_to_parquet(): Unit = {
+    val (spatialCube, wkts) = spatialCubeAndWkts()
+    val outDir = Files.createTempDirectory("spatial_parquet").resolve("result").toString
+
+    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_spatial_datacube(
+      "mean", spatialCube, wkts, s"EPSG:${LatLng.epsgCode.get}", outDir, "parquet", "file")
+
+    val rows = SparkSession.builder().getOrCreate().read.parquet("file://" + outDir).collect()
+    assertEquals(Set(0, 1), rows.map(_.getAs[Int]("feature_index")).toSet)
+    assertEquals(Set(10.0), rows.map(_.get(1).asInstanceOf[Double]).toSet)
+  }
+
+  @Test
+  def compute_generic_timeseries_from_spatial_datacube_with_process_graph_builder_to_parquet(): Unit = {
+    val (spatialCube, wkts) = spatialCubeAndWkts()
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd("mean", new util.HashMap[String, Object]())
+    val outDir = Files.createTempDirectory("spatial_parquet_builder").resolve("result").toString
+
+    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_spatial_datacube(
+      builder, spatialCube, wkts, s"EPSG:${LatLng.epsgCode.get}", outDir, "parquet", "file")
+
+    val rows = SparkSession.builder().getOrCreate().read.parquet("file://" + outDir).collect()
+    assertEquals(Set(0, 1), rows.map(_.getAs[Int]("feature_index")).toSet)
+    assertEquals(Set(10.0), rows.map(_.get(1).asInstanceOf[Double]).toSet)
+  }
+
+  @Test
+  def compute_generic_timeseries_from_spatial_datacube_in_memory(): Unit = {
+    val (spatialCube, wkts) = spatialCubeAndWkts()
+
+    val df = computeStatsGeotrellisAdapter.compute_generic_timeseries_dataframe_from_spatial_datacube(
+      "mean", spatialCube, wkts, s"EPSG:${LatLng.epsgCode.get}")
+
+    assertEquals("feature_index", df.columns.head)
+    val rows = df.collect()
+    assertEquals(Set(0, 1), rows.map(_.getAs[Int]("feature_index")).toSet)
+    assertEquals(Set(10.0), rows.map(_.get(1).asInstanceOf[Double]).toSet)
+  }
+
+  private def spaceTimeCubeAndPointWkts() = {
+    val cube = buildCubeRdd(ZonedDateTime.parse("2017-01-01T00:00:00Z"), to = ZonedDateTime.now())
+    val wkts = Seq(polygon1, polygon2).map(_.getCentroid.toWKT()).asJava
+    (cube, wkts)
+  }
+
+  @Test
+  def compute_generic_timeseries_from_datacube_wkt_to_parquet(): Unit = {
+    val (cube, wkts) = spaceTimeCubeAndPointWkts()
+    val outDir = Files.createTempDirectory("wkt_parquet").resolve("result").toString
+
+    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube(
+      "mean", cube, wkts, s"EPSG:${LatLng.epsgCode.get}", outDir, "parquet", "file")
+
+    val rows = SparkSession.builder().getOrCreate().read.parquet("file://" + outDir).collect()
+    assertEquals(Set(0, 1), rows.map(_.getAs[Int]("feature_index")).toSet)
+    assertTrue(rows.map(_.getAs[java.sql.Timestamp]("date")).toSet.size > 1)
+    assertEquals(Set(10.0), rows.map(_.get(2).asInstanceOf[Double]).toSet)
+  }
+
+  @Test
+  def compute_generic_timeseries_from_datacube_wkt_with_process_graph_builder_to_parquet(): Unit = {
+    val (cube, wkts) = spaceTimeCubeAndPointWkts()
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd("mean", new util.HashMap[String, Object]())
+    val outDir = Files.createTempDirectory("wkt_parquet_builder").resolve("result").toString
+
+    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube(
+      builder, cube, wkts, s"EPSG:${LatLng.epsgCode.get}", outDir, "parquet", "file")
+
+    val rows = SparkSession.builder().getOrCreate().read.parquet("file://" + outDir).collect()
+    assertEquals(Set(0, 1), rows.map(_.getAs[Int]("feature_index")).toSet)
+    assertEquals(Set(10.0), rows.map(_.get(2).asInstanceOf[Double]).toSet)
+  }
+
+  @Test
+  def compute_generic_timeseries_from_datacube_wkt_in_memory(): Unit = {
+    val (cube, wkts) = spaceTimeCubeAndPointWkts()
+
+    val df = computeStatsGeotrellisAdapter.compute_generic_timeseries_dataframe_from_datacube(
+      "mean", cube, wkts, s"EPSG:${LatLng.epsgCode.get}")
+
+    assertEquals(Seq("date", "feature_index"), df.columns.take(2).toSeq)
+    val rows = df.collect()
+    assertEquals(Set(0, 1), rows.map(_.getAs[Int]("feature_index")).toSet)
+    assertEquals(Set(10.0), rows.map(_.get(2).asInstanceOf[Double]).toSet)
   }
 
   private[geotrellis] def createQuantiles( qValue: Int) = {

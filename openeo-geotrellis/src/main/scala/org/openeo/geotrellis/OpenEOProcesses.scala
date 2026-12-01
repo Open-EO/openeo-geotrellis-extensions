@@ -13,7 +13,6 @@ import geotrellis.raster.crop.Crop.Options
 import geotrellis.raster.io.geotiff.compression.DeflateCompression
 import geotrellis.raster.io.geotiff.{GeoTiffOptions, Tags}
 import geotrellis.raster.mapalgebra.focal.{Convolve, Kernel, TargetCell}
-import geotrellis.raster.mapalgebra.local._
 import geotrellis.raster.rasterize.Rasterizer
 import geotrellis.raster.resample.{NearestNeighbor, ResampleMethod}
 import geotrellis.spark.partition.{PartitionerIndex, SpacePartitioner}
@@ -24,14 +23,17 @@ import geotrellis.vector._
 import org.apache.spark.broadcast.Broadcast
 import org.apache.spark.rdd._
 import org.apache.spark.resource.ResourceProfile
-import org.apache.spark.{Partitioner, SparkContext}
+import org.apache.spark.{Partitioner, SparkContext, SparkEnv, TaskContext}
+import org.locationtech.jts.geom.TopologyException
+import org.locationtech.jts.geom.util.GeometryFixer
+import org.locationtech.jts.operation.union.UnaryUnionOp
 import org.openeo.geotrellis.GeneralUtils.{cellTypeUnionWithNoData, safeConvert}
-import org.openeo.geotrellis.OpenEOProcessScriptBuilder.{MaxIgnoreNoData, MeanIgnoreNoData, MinIgnoreNoData, OpenEOProcess}
+import org.openeo.geotrellis.OpenEOProcessScriptBuilder.OpenEOProcess
 import org.openeo.geotrellis.focal.Implicits.withFocalTileRDDMethods
 import org.openeo.geotrellis.focal._
 import org.openeo.geotrellis.netcdf.NetCDFRDDWriter.ContextSeq
 import org.openeo.geotrelliscommon.DatacubeSupport.maybePartitionerIndex
-import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ByTileSpatialPartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitioner, ConfigurableSpatialPartitionerReduceZ, DatacubeSupport, FFTConvolve, OpenEORasterCube, OpenEORasterCubeMetadata, SCLConvolutionFilter, SpaceTimeByMonthPartitioner, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner, SparseSpatialPartitioner, SpatialKeysProvider}
+import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ByTileSpatialPartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitionerReduceZ, DatacubeSupport, FFTConvolve, LegacySCLConvolutionFilter, OpenEORasterCube, OpenEORasterCubeMetadata, SCLConvolutionFilter, SCLMaskFilter, SpaceTimeByMonthPartitioner, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner, SparseSpatialPartitioner, SpatialKeysProvider}
 import org.slf4j.LoggerFactory
 
 import java.io.File
@@ -52,6 +54,11 @@ object OpenEOProcesses{
   private val DEFAULT_MAX_PARTITION_SIZE_IN_MB = 500.0
   private val DEFAULT_BAND_COUNT = 6
   private val DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT = 10
+  /** Exit code used by [[OpenEOProcesses#failOnce]] to kill an executor. */
+  val FailOnceExitCode = 42
+
+  /** Thrown by [[OpenEOProcesses#failOnce]] when the task runs in the driver JVM (local mode). */
+  class FailOnceException(message: String) extends RuntimeException(message)
 
   /**
     * Convolve a single tile with the given kernel, choosing between a direct spatial
@@ -176,27 +183,44 @@ object OpenEOProcesses{
     }
     keys
   }
+
+  /**
+   * Merges vectorized features: all polygons with the same value are unioned (merging polygons that were split
+   * over tile borders), invalid results are repaired with JTS GeometryFixer, and the result is split
+   * into one feature per polygon again.
+   * Output is sorted by position (top-to-bottom, then left-to-right), with value as tie-breaker, to obtain stable feature ids.
+   */
+  private[geotrellis] def mergeVectorizedFeatures(features: Seq[PolygonFeature[Int]]): Seq[PolygonFeature[Int]] = {
+    val merged: IndexedSeq[PolygonFeature[Int]] = features.groupBy(_.data).toIndexedSeq.flatMap { case (value, feats) =>
+      val geoms: Seq[Geometry] = feats.map(_.geom)
+      val unioned: Geometry =
+        try {
+          UnaryUnionOp.union(geoms.asJava)
+        } catch {
+          case e: TopologyException =>
+            logger.debug(s"Union of vectorized polygons failed, retrying with fixed geometries: ${e.getMessage}")
+            UnaryUnionOp.union(geoms.map(GeometryFixer.fix).asJava)
+        }
+      if (unioned == null || unioned.isEmpty) {
+        Seq.empty
+      } else {
+        val valid = if (unioned.isValid) unioned else GeometryFixer.fix(unioned)
+        val polygons = (0 until valid.getNumGeometries)
+          .map(valid.getGeometryN)
+          .collect { case p: Polygon if !p.isEmpty => p }
+        polygons.map(p => Feature(p, value))
+      }
+    }
+    merged.sortBy(f => {
+      val env = f.geom.getEnvelopeInternal
+      (-env.getMaxY, env.getMinX, f.data)
+    })
+  }
 }
 
 class OpenEOProcesses extends Serializable {
 
   import OpenEOProcesses._
-
-
-  val tileBinaryOp: Map[String, LocalTileBinaryOp] = Map(
-    "or" -> Or,
-    "and" -> And,
-    "divide" -> Divide,
-    "max" -> MaxIgnoreNoData,
-    "min" -> MinIgnoreNoData,
-    "multiply" -> Multiply,
-    "product" -> Multiply,
-    "add" -> Add,
-    "sum" -> Add,
-    "subtract" -> Subtract,
-    "xor" -> Xor,
-    "mean" -> MeanIgnoreNoData
-  )
 
   def wrapCube[K](datacube:MultibandTileLayerRDD[K]): OpenEORasterCube[K] = {
     return new OpenEORasterCube[K](datacube,datacube.metadata,new OpenEORasterCubeMetadata(Seq.empty))
@@ -442,7 +466,7 @@ class OpenEOProcesses extends Serializable {
             // 2. Crop.
             // Take the smallest grid-aligned extent that covers the polygon.
             // Clamp = false: ensures that tiles within the extent that do not exist in the raster show up as NoData.
-            val alignedExtent = raster.rasterExtent.createAlignedGridExtent(polygon.extent).extent
+            val alignedExtent = GeneralUtils.createAlignedGridExtent(raster.rasterExtent, polygon.extent).extent
             val cropOptions = Crop.Options(clamp = false, force = true)
             val croppedRaster: Raster[MultibandTile] = raster.crop(alignedExtent, cropOptions)
             // 3. Finally, mask out the polygon.
@@ -679,6 +703,43 @@ class OpenEOProcesses extends Serializable {
     }),datacube.metadata.copy(cellType = scriptBuilder.getOutputCellType()))
   }
 
+  /**
+   * Fails the first attempt of the Spark stage that evaluates this datacube, to test recovery from failures.
+   *
+   * Only the first attempt of the task for the given partition in stage attempt 0
+   * (see [[org.apache.spark.scheduler.StageInfo#attemptNumber]]) fails: it calls System.exit, which kills a single
+   * executor. Spark then reschedules the lost tasks and recomputes the shuffle output that was stored on that
+   * executor; retried attempts pass the data through unchanged.
+   * Each Spark stage that evaluates the datacube starts again at attempt 0, so it fails once per such stage.
+   *
+   * In local mode the executor runs inside the driver JVM, so exiting would stop the whole application. There, the
+   * task throws a [[FailOnceException]] instead, which makes Spark retry the task. This requires task retries to be
+   * enabled, e.g. with a `local[N,maxFailures]` master; a plain `local[N]` master does not retry failed tasks.
+   *
+   * @param partition index of the partition whose task fails, between 0 and the number of partitions - 1
+   */
+  def failOnce[K: ClassTag](datacube: MultibandTileLayerRDD[K], partition: Int = 0): RDD[(K, MultibandTile)] with Metadata[TileLayerMetadata[K]] = {
+    val numPartitions = datacube.getNumPartitions
+    require(partition >= 0 && partition < numPartitions,
+      s"failOnce: partition $partition is out of range, the datacube has $numPartitions partition(s)")
+
+    datacube.withContext(_.mapPartitionsWithIndex({ (partitionIndex, tiles) =>
+      val taskContext = TaskContext.get()
+      // Only a single task fails, so only one executor is lost; its retry has a higher (stage or task) attempt number.
+      if (partitionIndex == partition && taskContext.stageAttemptNumber() == 0 && taskContext.attemptNumber() == 0) {
+        val executorId = SparkEnv.get.executorId
+        if (executorId == "driver") {
+          logger.warn(s"failOnce: failing attempt 0 of stage ${taskContext.stageId()} (partition $partitionIndex) with an exception, because this executor runs in the driver")
+          throw new FailOnceException(s"failOnce: failing the first attempt of stage ${taskContext.stageId()} (partition $partitionIndex)")
+        } else {
+          logger.warn(s"failOnce: exiting executor $executorId during attempt 0 of stage ${taskContext.stageId()} (partition $partitionIndex)")
+          System.exit(FailOnceExitCode)
+        }
+      }
+      tiles
+    }, preservesPartitioning = true))
+  }
+
   def filterEmptyTile[K:ClassTag](datacube:MultibandTileLayerRDD[K]): RDD[(K, MultibandTile)] with Metadata[TileLayerMetadata[K]]={
     datacube.withContext(_.filter(t => {
       val emptyTile = t._2.isInstanceOf[EmptyMultibandTile]
@@ -689,26 +750,45 @@ class OpenEOProcesses extends Serializable {
     }))
   }
 
+  def vectorize[K: SpatialComponent: ClassTag](datacube: MultibandTileLayerRDD[K]): (Array[(String, Seq[PolygonFeature[Int]])], CRS) = {
+    vectorize(datacube, tileSizeFactor = 4, overlap = 8)
+  }
+
   /**
-   * Simple vectorize implementation
-   * Rasters are combined to a max size of 5120, larger rasters are supported, but resulting features will not be merged
+   * Vectorize implementation.
+   * Rasters are retiled into tiles of (256 * tileSizeFactor) pixels with an overlap of `overlap` pixels on each side.
+   * Each tile is vectorized separately, after which polygons with the same value (per date) are unioned,
+   * so that polygons crossing tile borders are merged. The result is split again into one feature per polygon.
    * Only first band is taken into account, other bands are ignored.
    *
    * @param datacube
+   * @param tileSizeFactor tile size in multiples of 256 pixels, by default 4
+   * @param overlap        overlap in pixels between neighbouring tiles, by default 8
    * @return
    */
-  def vectorize[K: SpatialComponent: ClassTag](datacube: MultibandTileLayerRDD[K]): (Array[(String, Seq[PolygonFeature[Int]])], CRS) = {
+  def vectorize[K: SpatialComponent: ClassTag](datacube: MultibandTileLayerRDD[K], tileSizeFactor: Int = 4, overlap: Int = 8): (Array[(String, Seq[PolygonFeature[Int]])], CRS) = {
     val layout = datacube.metadata.layout
     val maxExtent = datacube.metadata.extent
-    //naive approach: combine tiles and hope that we don't exceed the max size
-    //if we exceed the max, vectorize will run on separate tiles, and we'll need to merge results
-    val newCols = Math.min(256*20,layout.cols)
-    val newRows = Math.min(256*20,layout.rows)
+    val newCols = Math.min(256L * tileSizeFactor, layout.cols).toInt
+    val newRows = Math.min(256L * tileSizeFactor, layout.rows).toInt
 
-    val singleBandLayer: TileLayerRDD[K] = datacube.withContext(_.mapValues(_.band(0)))
-    val retiled = singleBandLayer.regrid(newCols.intValue(),newRows.intValue())
+    // Only keep the first band before retiling, to reduce shuffle size.
+    val singleBandLayer: MultibandTileLayerRDD[K] = datacube.withContext(_.mapValues(t => MultibandTile(t.band(0))))
+    val retiled = retileGeneric(singleBandLayer, newCols, newRows, overlap, overlap)
+    val mapTransform = retiled.metadata.mapTransform
+    val cellSize = retiled.metadata.cellSize
     // Perform the actual vectorization.
-    val vectorizedValues: RDD[(K, Seq[PolygonFeature[Int]])] = retiled.toRasters.mapValues(_.crop(maxExtent,Crop.Options(force=true,clamp=true)).toVector())
+    val vectorizedValues: RDD[(K, Seq[PolygonFeature[Int]])] = retiled.map { case (key, tile) =>
+      // Retiled tiles include the overlap, so the extent has to be expanded accordingly.
+      val overlapExtent = mapTransform.keyToExtent(key.getComponent[SpatialKey])
+        .expandBy(cellSize.width * overlap, cellSize.height * overlap)
+      val polygons: Seq[PolygonFeature[Int]] =
+        if (overlapExtent.intersects(maxExtent))
+          Raster(tile.band(0), overlapExtent).crop(maxExtent, Crop.Options(force = true, clamp = true)).toVector()
+        else
+          Seq.empty
+      (key, polygons)
+    }
     // We don't require spatial partitioning for features, so we can group by (Time, Band) instead.
     // In the meantime we construct the feature ids as they will appear in the geojson file.
     val featuresWithId: RDD[(String, Seq[PolygonFeature[Int]])] = vectorizedValues.map(kv => {
@@ -719,8 +799,10 @@ class OpenEOProcesses extends Serializable {
       }
     })
     val featuresWithIdGrouped: RDD[(String, Iterable[Seq[PolygonFeature[Int]]])] = featuresWithId.groupByKey()
-    val featuresWithIdGroupedFlat: RDD[(String, Seq[PolygonFeature[Int]])] = featuresWithIdGrouped.mapValues(_.flatten.toIndexedSeq)
-    return (featuresWithIdGroupedFlat.collect(), datacube.metadata.crs)
+    // Merge polygons that were split over (overlapping) tiles, this is done on the executors.
+    val featuresWithIdGroupedFlat: RDD[(String, Seq[PolygonFeature[Int]])] = featuresWithIdGrouped.mapValues(features => mergeVectorizedFeatures(features.flatten.toIndexedSeq))
+    val sortedFeaturesWithIdGroupedFlat = featuresWithIdGroupedFlat.collect().sortBy(_._1)
+    return (sortedFeaturesWithIdGroupedFlat, datacube.metadata.crs)
   }
 
   def featuresToGeojson(features: Array[(String, Seq[PolygonFeature[Int]])], crs: CRS): Json = {
@@ -795,7 +877,9 @@ class OpenEOProcesses extends Serializable {
       val leftPart = leftCube.partitioner.get.asInstanceOf[SpacePartitioner[K]]
       val rightPart = rightCube.partitioner.get.asInstanceOf[SpacePartitioner[K]]
       logger.info(s"Merging cubes with spatial indices: ${leftPart.index} - ${rightPart.index}")
-      if(leftPart.index == rightPart.index && leftPart.index.isInstanceOf[SparseSpaceTimePartitioner]) {
+      if(leftPart.index.isInstanceOf[SparseSpaceTimePartitioner] &&
+        rightPart.index.isInstanceOf[SparseSpaceTimePartitioner] &&
+        leftPart.index.asInstanceOf[SparseSpaceTimePartitioner].hasSameIndexReduction(rightPart.index.asInstanceOf[SparseSpaceTimePartitioner])) {
         val newIndices: Array[BigInt] = (leftPart.index.asInstanceOf[SparseSpaceTimePartitioner].indices ++ rightPart.index.asInstanceOf[SparseSpaceTimePartitioner].indices).distinct.sorted
         implicit val newIndex: PartitionerIndex[K] = new SparseSpaceTimePartitioner(newIndices,leftPart.index.asInstanceOf[SparseSpaceTimePartitioner].indexReduction).asInstanceOf[PartitionerIndex[K]]
         SpacePartitioner[K](kb)(implicitly,implicitly,newIndex)
@@ -1093,47 +1177,204 @@ class OpenEOProcesses extends Serializable {
     }
   }
 
+  /**
+   * openEO process resample_cube_temporal: aligns the temporal dimension of `datacube` with the one of `target`, using
+   * the nearest neighbor method. Ties are resolved by choosing the earlier timestamp.
+   *
+   * Without `validWithinDays`, every target timestamp gets the tiles of the nearest source timestamp, regardless of their
+   * values, so a source timestamp can be assigned to multiple target timestamps.
+   * With `validWithinDays`, each pixel (per band) gets the value of the nearest source timestamp within that many days
+   * before or after the target timestamp for which it is valid (not no-data); if there is none, it is no-data. All target
+   * timestamps are present in the result, also those without any source timestamp within `validWithinDays`; if the
+   * cell type has no no-data value, it is then changed to one that has.
+   *
+   * The temporal labels of a cube are taken from the keys of its sparse partitioner if it has one, otherwise they are
+   * collected from the cube's keys (which evaluates it).
+   */
+  def resampleCubeTemporal(datacube: MultibandTileLayerRDD[SpaceTimeKey], target: MultibandTileLayerRDD[SpaceTimeKey], validWithinDays: Option[Double] = None): MultibandTileLayerRDD[SpaceTimeKey] = {
+    validWithinDays.foreach(days =>
+      require(days >= 0 && !days.isInfinite, s"resample_cube_temporal: valid_within should be a non-negative number of days, got: $days"))
+
+    def temporalLabels(cube: MultibandTileLayerRDD[SpaceTimeKey]): Array[Long] =
+      findPartitionerKeys(cube)
+        .map(_.map(_.instant).distinct)
+        .getOrElse(cube.keys.map(_.instant).distinct().collect())
+        .sorted
+
+    val targetInstants = temporalLabels(target)
+    val sourceInstants = if (targetInstants.isEmpty) Array.emptyLongArray else temporalLabels(datacube)
+    if (targetInstants.isEmpty || sourceInstants.isEmpty || datacube.metadata.bounds.isEmpty) {
+      logger.warn(s"resample_cube_temporal: no ${if (targetInstants.isEmpty) "target" else "source"} timestamps, returning an empty cube")
+      return ContextRDD(datacube.sparkContext.emptyRDD[(SpaceTimeKey, MultibandTile)], datacube.metadata.copy(bounds = EmptyBounds: Bounds[SpaceTimeKey]))
+    }
+
+    // Candidates ordered by distance to the target timestamp, ties resolved by choosing the earlier timestamp.
+    def byDistanceTo(t: Long): Ordering[Long] = Ordering.by((s: Long) => (math.abs(s - t), s))
+
+    // both arrays are sorted and distinct: index of the first element >= x (lower) or > x (upper)
+    def lowerBound(instants: Array[Long], x: Long): Int = {
+      val i = java.util.Arrays.binarySearch(instants, x)
+      if (i >= 0) i else -i - 1
+    }
+    def upperBound(instants: Array[Long], x: Long): Int = {
+      val i = java.util.Arrays.binarySearch(instants, x)
+      if (i >= 0) i + 1 else -i - 1
+    }
+
+    val targetsBySource: Map[Long, Array[Long]] = validWithinDays match {
+      case None =>
+        targetInstants
+          .map { t =>
+            val i = lowerBound(sourceInstants, t)
+            val nearest =
+              if (i == 0) sourceInstants(0)
+              else if (i == sourceInstants.length) sourceInstants(i - 1)
+              else byDistanceTo(t).min(sourceInstants(i - 1), sourceInstants(i))
+            (nearest, t)
+          }
+          .groupBy(_._1).map { case (s, pairs) => (s, pairs.map(_._2)) }
+      case Some(days) =>
+        val windowMillis = math.round(days * 24 * 3600 * 1000)
+        def saturatingAdd(a: Long, b: Long): Long = {
+          val sum = a + b
+          if (((a ^ sum) & (b ^ sum)) < 0) (if (a < 0) Long.MinValue else Long.MaxValue) else sum
+        }
+        sourceInstants
+          .map(s => (s, targetInstants.slice(lowerBound(targetInstants, saturatingAdd(s, -windowMillis)), upperBound(targetInstants, saturatingAdd(s, windowMillis)))))
+          .filter(_._2.nonEmpty)
+          .toMap
+    }
+    logger.info(s"resample_cube_temporal: ${sourceInstants.length} source and ${targetInstants.length} target timestamps, valid_within: $validWithinDays")
+
+    val spaceTimeBounds = datacube.metadata.bounds.get
+    val newBounds = KeyBounds(
+      SpaceTimeKey(spaceTimeBounds.minKey.spatialKey, TemporalKey(targetInstants.head)),
+      SpaceTimeKey(spaceTimeBounds.maxKey.spatialKey, TemporalKey(targetInstants.last))
+    )
+    val incomingIndex = maybePartitionerIndex(datacube)
+    val index: PartitionerIndex[SpaceTimeKey] = incomingIndex match {
+      // these don't depend on time, so remain valid
+      case Some(i @ (_: SparseSpaceOnlyPartitioner | _: ByTileSpacetimePartitioner)) => i
+      case _ =>
+        findPartitionerSpatialKeys(datacube).filter(_.nonEmpty) match {
+          case Some(spatialKeys) =>
+            val newKeys = spatialKeys.distinct.flatMap(sk => targetInstants.map(t => SpaceTimeKey(sk, TemporalKey(t))))
+            new SparseSpaceTimePartitioner(newKeys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = 4)).distinct.sorted, 4, Some(newKeys))
+          case None =>
+            maybeBandCount(datacube)
+              .map(bandCount => getPartitionerIndexForMaxPartitionSize[SpaceTimeKey](bandCount, datacube.metadata.tileLayout.tileSize, datacube.metadata.cellType.bits, 100.0))
+              .getOrElse(SpaceTimeByMonthPartitioner)
+        }
+    }
+    val partitioner = SpacePartitioner[SpaceTimeKey](newBounds)(implicitly, implicitly, index)
+
+    // target timestamps without a source timestamp within valid_within are kept, as no-data tiles
+    val coveredTargets = targetsBySource.valuesIterator.flatten.toSet
+    val uncoveredTargets = targetInstants.filterNot(coveredTargets.contains)
+    // no-data tiles require a cell type with no-data: switch to one that can represent all values of the original
+    val cellType = datacube.metadata.cellType match {
+      case ct: NoNoData if uncoveredTargets.nonEmpty => if (ct.isFloatingPoint) ct.withDefaultNoData() else GeneralUtils.upgradeCellTypes(ct)
+      case ct => ct
+    }
+    val source =
+      if (cellType == datacube.metadata.cellType) datacube
+      else datacube.mapValues(tile => if (tile.cellType == cellType) tile else tile.convert(cellType))
+
+    val candidates: RDD[(SpaceTimeKey, (Long, MultibandTile))] = source.flatMap { case (key, tile) =>
+      targetsBySource.getOrElse(key.instant, Array.emptyLongArray)
+        .map(t => (SpaceTimeKey(key.spatialKey, TemporalKey(t)), (key.instant, tile)))
+    }
+    val candidatesWithNoData: RDD[(SpaceTimeKey, (Long, MultibandTile))] =
+      if (uncoveredTargets.isEmpty) candidates
+      else {
+        val noDataTiles = source
+          .map { case (key, tile) => (key.spatialKey, (tile.cols, tile.rows, tile.bandCount)) }
+          .reduceByKey((a, b) => if (b._3 > a._3) b else a)
+          .flatMap { case (spatialKey, (cols, rows, bandCount)) =>
+            uncoveredTargets.map(t => (SpaceTimeKey(spatialKey, TemporalKey(t)), (t, ArrayMultibandTile.empty(cellType, bandCount, cols, rows): MultibandTile)))
+          }
+        candidates.union(noDataTiles)
+      }
+
+    val resampled: RDD[(SpaceTimeKey, MultibandTile)] = validWithinDays match {
+      case None =>
+        // a single source timestamp per target timestamp, so there is at most one tile per key
+        candidates.partitionBy(partitioner).mapValues(_._2)
+      case Some(_) =>
+        candidatesWithNoData.groupByKey(partitioner).map { case (key, sourceTiles) =>
+          val ordered = sourceTiles.toSeq.sortBy(_._1)(byDistanceTo(key.instant)).map(_._2)
+          val nonEmpty = ordered.filterNot(_.isInstanceOf[EmptyMultibandTile])
+          // merge only fills the no-data cells of the left tile, so the nearest valid value per cell and band wins
+          (key, if (nonEmpty.isEmpty) ordered.head else nonEmpty.reduceLeft(_ merge _))
+        }
+    }
+
+    val result = ContextRDD(resampled, datacube.metadata.copy(cellType = cellType, bounds = newBounds: Bounds[SpaceTimeKey]))
+    result.name = s"resample_cube_temporal of ${datacube.name}"
+    result
+  }
+
+  /**
+   * Merges a spacetime cube with a spatial cube.
+   *
+   * The metadata of the result covers the union of both cubes. The grid of the result (crs, cell size, tile size, grid
+   * origin) is determined by the cube that was the left operand of merge_cubes: the spacetime cube (leftCube) if
+   * swapOperands is false, the spatial cube (rightCube) if swapOperands is true. The temporal extent always comes from
+   * the spacetime cube.
+   */
   def mergeCubes_SpaceTime_Spatial(leftCube: MultibandTileLayerRDD[SpaceTimeKey], rightCube: MultibandTileLayerRDD[SpatialKey], operator:String, swapOperands:Boolean): ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = {
-    val resampled = resampleCubeSpatial_spatial(rightCube,leftCube.metadata.crs,leftCube.metadata.layout,ResampleMethods.NearestNeighbor,rightCube.partitioner.orNull)._2
-    checkMetadataCompatible(leftCube.metadata,resampled.metadata)
+    val rightMd = rightCube.metadata
+    val updatedMetadata = GeneralUtils.mergedMetadata(leftCube.metadata, rightMd, rightIsDominant = swapOperands)
+    val targetCrs = updatedMetadata.crs
+    val mergedLayout = updatedMetadata.layout
 
-    // Every spacetime key of the left cube must be preserved in the result: a spatial key that is
-    // missing from the (possibly sparse) right cube simply means there is nothing to merge/combine
-    // for that key, not that the left data should be dropped.
-    val rdd = leftJoinSpacetimeSpatial(leftCube, resampled, leftOuterJoin = true)
-    if(operator == null) {
-      val outputCellType = cellTypeUnionWithNoData(leftCube.metadata.cellType,resampled.metadata.cellType)
-      //TODO: what if extent of joined cube is larger than left cube?
-      val updatedMetadata = leftCube.metadata.copy(cellType = outputCellType)
-      return new ContextRDD(rdd.mapValues({case (l,rOpt) =>
-        rOpt match {
-          case Some(r) =>
-            if(swapOperands) {
-              MultibandTile( r.bands.map(t=>safeConvert(t,updatedMetadata.cellType))  ++ l.bands.map(t=>safeConvert(t,updatedMetadata.cellType)))
-            }else{
-              MultibandTile(l.bands.map(t=>safeConvert(t,updatedMetadata.cellType)) ++ r.bands.map(t=>safeConvert(t,updatedMetadata.cellType)))
-            }
-          case None =>
-            // No matching right-hand tile for this spacetime key: keep the left bands as-is.
-            MultibandTile(l.bands.map(t=>safeConvert(t,updatedMetadata.cellType)))
-        }
-      }), updatedMetadata)
-    }else{
+    val resampledLeft = resampleCubeSpatial(leftCube,updatedMetadata, leftCube.partitioner,NearestNeighbor)._2
+    val rightPartitioner = mergeTargetPartitioner(rightCube.partitioner, rightMd.layout == mergedLayout && rightMd.crs == targetCrs, GeneralUtils.toSpatialBounds(updatedMetadata.bounds))
+    val resampledRight = resampleCubeSpatial_spatial(rightCube,targetCrs,mergedLayout,ResampleMethods.NearestNeighbor,rightPartitioner)._2
+    checkMetadataCompatible(resampledLeft.metadata,resampledRight.metadata)
 
-      val binaryOp = tileBinaryOp.getOrElse(operator, throw new UnsupportedOperationException("The operator: %s is not supported when merging cubes. Supported operators are: %s".format(operator, tileBinaryOp.keys.toString())))
-      return new ContextRDD(rdd.mapValues({case (l,rOpt) =>
-        rOpt match {
-          case Some(r) =>
-            if(l.bandCount != r.bandCount){
-              throw new IllegalArgumentException("Merging cubes with an overlap resolver is only supported when band counts are the same. I got: %d and %d".format(l.bandCount, r.bandCount))
-            }else{
-              MultibandTile(l.bands.zip(r.bands).map(t => binaryOp.apply(if(swapOperands){Seq(t._2, t._1)} else Seq(t._1, t._2))))
-            }
-          case None =>
-            // TODO: wrong interpretation, left should not be kept as-is, but rather the operator should be applied to left and a nodata tile
-            l
-        }
-      }), leftCube.metadata)
+    // Outer join: every spacetime key of the left cube is kept, tiles of the right cube at spatial keys without
+    // left data are replicated over the timestamps of the left cube.
+    val leftJoined = leftJoinSpacetimeSpatial(resampledLeft, resampledRight, leftOuterJoin = true).mapValues { case (l, r) => (Option(l), r) }
+    val joined = withRightOnlyTiles(leftJoined, resampledLeft, resampledRight) 
+    // the left operand of merge_cubes comes first, both for the band order and for the overlap resolver
+    if (swapOperands) mergeCubesGeneric(joined.mapValues(_.swap), operator, updatedMetadata, rightCube, leftCube)
+    else mergeCubesGeneric(joined, operator, updatedMetadata, leftCube, rightCube)
+  }
+
+  /**   
+   * Adds the tiles of the spatial cube `right` at spatial keys where the spacetime cube `left` has no tiles to `joined`,   
+   * replicated over all timestamps of `left`, as (None, Some(right)). Both cubes must be in the same layout.   
+   * Returns `joined` unchanged if there are no such tiles. The partitioner of `joined` is kept.   
+   */
+  private def withRightOnlyTiles(
+                                  joined: RDD[(SpaceTimeKey, (Option[MultibandTile], Option[MultibandTile]))],
+                                  left: MultibandTileLayerRDD[SpaceTimeKey], 
+                                  right: MultibandTileLayerRDD[SpatialKey]
+                                ): RDD[(SpaceTimeKey, (Option[MultibandTile], Option[MultibandTile]))] = {
+    val sc = left.sparkContext
+    sc.setJobDescription(s"Merge cubes: get keys of ${right.name}")
+    val rightKeys = right.keys.collect().toSet
+    if (rightKeys.isEmpty) {
+      sc.clearJobGroup()
+      return joined
+    }
+    sc.setJobDescription(s"Merge cubes: get keys of ${left.name}")
+    val leftKeys = findPartitionerKeys(left).getOrElse(left.keys.collect())
+    sc.clearJobGroup()
+
+    val timestamps = leftKeys.map(_.temporalKey).distinct
+    val rightOnlyKeys = rightKeys -- leftKeys.map(_.spatialKey)
+    if (timestamps.isEmpty || rightOnlyKeys.isEmpty) return joined
+
+    val extra = right
+      .filter { case (key, _) => rightOnlyKeys.contains(key) }
+      .flatMap { case (key, tile) => timestamps.map(t => (SpaceTimeKey(key, t), (Option.empty[MultibandTile], Option(tile)))) }
+
+    joined.partitioner match {
+      // partitioning with the same partitioner lets Spark use a PartitionerAwareUnionRDD, which keeps the partitioner
+      case Some(partitioner) => joined.union(extra.partitionBy(partitioner))
+      case None => joined.union(extra)
     }
   }
 
@@ -1146,23 +1387,48 @@ class OpenEOProcesses extends Serializable {
     }
   }
 
+  /**
+   * Partitioner for a spatial cube that is resampled into the (merged) layout of a merge_cubes result.
+   * An existing partitioner is defined on the old key numbering, so it is rebuilt on the target bounds if the layout changed.
+   */
+  private def mergeTargetPartitioner(partitioner: Option[Partitioner], layoutUnchanged: Boolean, targetBounds: Bounds[SpatialKey]): Partitioner = {
+    if (layoutUnchanged) partitioner.orNull
+    else partitioner match {
+      case Some(sp: SpacePartitioner[SpatialKey]) if !sp.index.isInstanceOf[SparseSpaceOnlyPartitioner] && targetBounds.nonEmpty =>
+        SpacePartitioner[SpatialKey](targetBounds)(implicitly, implicitly, sp.index)
+      case _ if targetBounds.nonEmpty => SpacePartitioner[SpatialKey](targetBounds)
+      case _ => null
+    }
+  }
+
+  /**
+   * Merges two spatial cubes. The metadata of the result covers the union of both cubes, the grid
+   * (crs, cell size, tile size, grid origin) is determined by the left cube.
+   */
   def mergeSpatialCubes(leftCube: MultibandTileLayerRDD[SpatialKey], rightCube: MultibandTileLayerRDD[SpatialKey], operator:String): ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] = {
-    leftCube.sparkContext.setCallSite("merge_cubes - (x,y,bands)")
-    val resampled = resampleCubeSpatial_spatial(rightCube,leftCube.metadata.crs,leftCube.metadata.layout,NearestNeighbor,leftCube.partitioner.orNull)._2
-    checkMetadataCompatible(leftCube.metadata,resampled.metadata)
-    val joined = outerJoin(leftCube,resampled)
-    val outputCellType = cellTypeUnionWithNoData(leftCube.metadata.cellType, resampled.metadata.cellType)
-    val updatedMetadata = leftCube.metadata.copy(bounds = joined.metadata,extent = leftCube.metadata.extent.combine(resampled.metadata.extent),cellType = outputCellType)
+    val mergedMd = GeneralUtils.mergedMetadata(leftCube.metadata, rightCube.metadata)
+    // the partitioner of the left cube is defined on the old key numbering, rebuild it on the merged bounds if needed
+    val targetPartitioner = mergeTargetPartitioner(leftCube.partitioner, mergedMd.layout == leftCube.metadata.layout, mergedMd.bounds)
+    val resampledRight = resampleCubeSpatial_spatial(rightCube,mergedMd.crs,mergedMd.layout,NearestNeighbor,targetPartitioner)._2
+    val resampledLeft = resampleCubeSpatial_spatial(leftCube,mergedMd.crs,mergedMd.layout,NearestNeighbor,targetPartitioner)._2
+    checkMetadataCompatible(resampledLeft.metadata,resampledRight.metadata)
+    val joined = outerJoin(resampledLeft,resampledRight)
+    val updatedMetadata = mergedMd.copy(bounds = joined.metadata)
     mergeCubesGeneric(joined,operator,updatedMetadata,leftCube,rightCube)
   }
 
+  /**
+   * Merges two spacetime cubes. The metadata of the result covers the union of both cubes, the grid
+   * (crs, cell size, tile size, grid origin) is determined by the left cube.
+   */
   def mergeCubes(leftCube: MultibandTileLayerRDD[SpaceTimeKey], rightCube: MultibandTileLayerRDD[SpaceTimeKey], operator:String): ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = {
-    val resampled = resampleCubeSpatial(rightCube,leftCube,NearestNeighbor)._2
-    checkMetadataCompatible(leftCube.metadata,resampled.metadata)
-    val joined = outerJoin(leftCube,resampled)
-    val outputCellType = cellTypeUnionWithNoData(leftCube.metadata.cellType, resampled.metadata.cellType)
-
-    val updatedMetadata = leftCube.metadata.copy(bounds = joined.metadata,extent = leftCube.metadata.extent.combine(resampled.metadata.extent),cellType = outputCellType)
+    // bounds are expressed in the key numbering of the merged layout, the target partitioner is built on these
+    val mergedMd = GeneralUtils.mergedMetadata(leftCube.metadata, rightCube.metadata)
+    val resampledRight = resampleCubeSpatial(rightCube,mergedMd, leftCube.partitioner,NearestNeighbor)._2
+    val resampledLeft = resampleCubeSpatial(leftCube,mergedMd, leftCube.partitioner,NearestNeighbor)._2
+    checkMetadataCompatible(resampledLeft.metadata, resampledRight.metadata)
+    val joined = outerJoin(resampledLeft,resampledRight)
+    val updatedMetadata = mergedMd.copy(bounds = joined.metadata)
     mergeCubesGeneric(joined,operator,updatedMetadata,leftCube,rightCube)
   }
 
@@ -1320,18 +1586,23 @@ class OpenEOProcesses extends Serializable {
   }
 
 
-  private def mergeCubesGeneric[K: Boundable: PartitionerIndex: ClassTag
-  ](joined: RDD[(K, (Option[MultibandTile], Option[MultibandTile]))] with Metadata[Bounds[K]], operator:String, metadata:TileLayerMetadata[K],leftCube: MultibandTileLayerRDD[K], rightCube: MultibandTileLayerRDD[K]): ContextRDD[K, MultibandTile, TileLayerMetadata[K]] = {
-    val converted = joined.mapValues{t=> (t._1.map(_.mapBands( (i,x) => safeConvert(x,metadata.cellType))),t._2.map( _.mapBands( (i,x) => safeConvert(x,metadata.cellType))))}
-    if(operator==null) {
+  private def mergeCubesGeneric[K: ClassTag
+  ](joined: RDD[(K, (Option[MultibandTile], Option[MultibandTile]))], operator: String, metadata: TileLayerMetadata[K], leftCube: MultibandTileLayerRDD[_], rightCube: MultibandTileLayerRDD[_]): ContextRDD[K, MultibandTile, TileLayerMetadata[K]] = {
+    def convert(tile: MultibandTile): MultibandTile =
+      if (tile.bandCount == 0) tile else tile.mapBands((_, t) => safeConvert(t, metadata.cellType))
+    val converted = joined.mapValues { case (l, r) => (l.map(convert), r.map(convert)) }
+    if (operator == null) {
       combine_bands(converted, leftCube, rightCube, metadata)
-    }else{
+    } else {
       resolve_merge_overlap(converted, operator, metadata)
     }
-
   }
 
-  private def combine_bands[K](joined: RDD[(K, (Option[MultibandTile], Option[MultibandTile]))], leftCube: MultibandTileLayerRDD[K], rightCube: MultibandTileLayerRDD[K], updatedMetadata: TileLayerMetadata[K])(implicit kt: ClassTag[K], ord: Ordering[K] = null) = {
+
+  /**
+   * Band counts of the two cubes of a merge_cubes, the cubes can have different key types.
+   */
+  private def combine_bands[K](joined: RDD[(K, (Option[MultibandTile], Option[MultibandTile]))], leftCube: MultibandTileLayerRDD[_], rightCube: MultibandTileLayerRDD[_], updatedMetadata: TileLayerMetadata[K])(implicit kt: ClassTag[K], ord: Ordering[K] = null) = {
     leftCube.sparkContext.setJobDescription(s"Merge cubes: get bandcount ${leftCube.name}")
     val leftBandCount = RDDBandCount(leftCube)
     leftCube.sparkContext.setJobDescription(s"Merge cubes: get bandcount ${rightCube.name}")
@@ -1352,22 +1623,69 @@ class OpenEOProcesses extends Serializable {
   }
 
   private def resolve_merge_overlap[K](joinedRDD: RDD[(K, (Option[MultibandTile], Option[MultibandTile]))], operator: String, updatedMetadata: TileLayerMetadata[K])(implicit kt: ClassTag[K], ord: Ordering[K] = null) = {
-    // Pairwise merging of bands.
-    //in theory we should be able to reuse the OpenEOProcessScriptBuilder instead of using a string.
-    //val binaryOp: Seq[Tile] => Seq[Tile] = operator.generateFunction()
-    val binaryOp = tileBinaryOp.getOrElse(operator, throw new UnsupportedOperationException("The operator: %s is not supported when merging cubes. Supported operators are: %s".format(operator, tileBinaryOp.keys.toString())))
+    // Pairwise merging of bands, evaluated with the OpenEOProcessScriptBuilder so that the overlap resolver
+    // behaves exactly the same as the same process in other callbacks (nodata handling, data types).
+    val overlapResolver = operatorToScriptBuilder(operator)
+    def binaryOp(left: Tile, right: Tile): Tile =
+      overlapResolver.generateFunction(Map("x" -> Seq(left), "y" -> Seq(right)))(Seq(left, right)).head
+
+    // The resolver can change the cell type (e.g. divide on integers gives floats), so the output cell type is
+    // determined by evaluating it on a 1x1 tile, combined with the input cell type for the non-overlapping tiles.
+    // This relies on the output cell type of the supported operators only depending on the input cell types, not on
+    // the pixel values. OpenEOProcessScriptBuilder.getOutputCellType can't be used instead: it only knows the input
+    // types of the default "data" parameter, not of "x" and "y", and would fall back to float32.
+    val probe = ArrayTile.empty(updatedMetadata.cellType, 1, 1)
+    val outputCellType = cellTypeUnionWithNoData(updatedMetadata.cellType, binaryOp(probe, probe).cellType)
+
+    def toOutputCellType(tile: MultibandTile): MultibandTile =
+      if (tile.cellType == outputCellType) tile else tile.mapBands((_, t) => safeConvert(t, outputCellType))
 
     new ContextRDD(joinedRDD.mapValues({ case (l, r) =>
-      if (r.isEmpty || r.get.bandCount==0) l.get
-      else if (l.isEmpty || l.get.bandCount==0) r.get
+      if (r.isEmpty || r.get.bandCount==0) toOutputCellType(l.get)
+      else if (l.isEmpty || l.get.bandCount==0) toOutputCellType(r.get)
       else {
         if (l.get.bandCount != r.get.bandCount) {
           throw new IllegalArgumentException("Merging cubes with an overlap resolver is only supported when band counts are the same. I got: %d and %d".format(l.get.bandCount, r.get.bandCount))
         }
-        val tile = MultibandTile(l.get.bands.zip(r.get.bands).map(t => binaryOp.apply(Seq(t._1, t._2))))
-        tile
+        MultibandTile(l.get.bands.zip(r.get.bands).map { case (left, right) => safeConvert(binaryOp(left, right), outputCellType) })
       }
-    }), updatedMetadata)
+    }), updatedMetadata.copy(cellType = outputCellType))
+  }
+
+  /**
+   * Builds the overlap resolver of merge_cubes with the [[OpenEOProcessScriptBuilder]], as `operator(x, y)` or
+   * `operator(data = [x, y])` depending on the signature of the process. `x` is the left cube, `y` the right cube.
+   */
+  private def operatorToScriptBuilder(operator: String): OpenEOProcessScriptBuilder = {
+    val xyOperators = Set("add", "subtract", "multiply", "divide", "and", "or", "xor")
+    val dataOperators = Set("sum", "product", "max", "min", "mean")
+    val builder = new OpenEOProcessScriptBuilder
+    val xParam: Object = Map("from_parameter" -> "x").asJava
+    val yParam: Object = Map("from_parameter" -> "y").asJava
+    if (xyOperators.contains(operator)) {
+      val args = Map[String, Object]("x" -> xParam, "y" -> yParam).asJava
+      builder.expressionStart(operator, args)
+      builder.argumentStart("x")
+      builder.fromParameter("x")
+      builder.argumentEnd()
+      builder.argumentStart("y")
+      builder.fromParameter("y")
+      builder.argumentEnd()
+      builder.expressionEnd(operator, args)
+    } else if (dataOperators.contains(operator)) {
+      val args = Map[String, Object]("data" -> Seq(xParam, yParam).asJava).asJava
+      builder.expressionStart(operator, args)
+      builder.arrayStart("data")
+      builder.fromParameter("x")
+      builder.arrayElementDone()
+      builder.fromParameter("y")
+      builder.arrayElementDone()
+      builder.arrayEnd()
+      builder.expressionEnd(operator, args)
+    } else {
+      throw new UnsupportedOperationException("The operator: %s is not supported when merging cubes. Supported operators are: %s".format(operator, (xyOperators ++ dataOperators).mkString(", ")))
+    }
+    builder
   }
 
   def remove_overlap(datacube: MultibandTileLayerRDD[SpaceTimeKey], sizeX:Int, sizeY:Int, overlapX:Int, overlapY:Int): MultibandTileLayerRDD[SpaceTimeKey] = {
@@ -1378,19 +1696,25 @@ class OpenEOProcesses extends Serializable {
   private def computeRegridPartitioner[K: SpatialComponent: ClassTag](
       datacube: MultibandTileLayerRDD[K], targetCols: Int, targetRows: Int,
       overlapX: Int = 0, overlapY: Int = 0): Option[Partitioner] = {
-    val bandCount = DatacubeSupport.maybeBandLabels(datacube).map(_.size).getOrElse(DEFAULT_BAND_COUNT)
-    // Use the full buffered tile size (including overlap) for memory estimation
-    val effectiveCols = targetCols + 2 * overlapX
-    val effectiveRows = targetRows + 2 * overlapY
-    val indexReduction = DatacubeSupport.computeReductionForTileSize(
-      effectiveCols, effectiveRows, datacube.metadata.cellType.bits, bandCount)
-
     val md = datacube.metadata
     val ld = md.getComponent[LayoutDefinition]
     val oldW = ld.tileLayout.tileCols
     val oldH = ld.tileLayout.tileRows
 
     val newBounds = RegridFixed.computeNewBounds(md.bounds, oldW, oldH, targetCols, targetRows)
+    // Use the full buffered tile size (including overlap) for memory estimation
+    computePartitionerForBounds(datacube, newBounds, targetCols + 2 * overlapX, targetRows + 2 * overlapY)
+  }
+
+  /**
+   * Creates a SpacePartitioner for the given target key bounds, with an index reduction based on the
+   * (target) tile size, cell type and band count of the datacube.
+   */
+  private[geotrellis] def computePartitionerForBounds[K: SpatialComponent: ClassTag](
+      datacube: MultibandTileLayerRDD[K], newBounds: Bounds[K], tileCols: Int, tileRows: Int): Option[Partitioner] = {
+    val bandCount = DatacubeSupport.maybeBandLabels(datacube).map(_.size).getOrElse(DEFAULT_BAND_COUNT)
+    val indexReduction = DatacubeSupport.computeReductionForTileSize(
+      tileCols, tileRows, datacube.metadata.cellType.bits, bandCount)
 
     newBounds match {
       case KeyBounds(newMinKey, newMaxKey) =>
@@ -1402,7 +1726,7 @@ class OpenEOProcesses extends Serializable {
             Some(SpacePartitioner[SpaceTimeKey](stBounds)(SpaceTimeKey.Boundable, ClassTag(classOf[SpaceTimeKey]), index))
           case _ =>
             val spatialBounds = KeyBounds(newMinKey.asInstanceOf[SpatialKey], newMaxKey.asInstanceOf[SpatialKey])
-            val index = new ConfigurableSpatialPartitioner(indexReduction)
+            val index = new ConfigurableSpatialPartitionerReduceZ(indexReduction)
             logger.debug(f"RegridFixed: using SpatialKey partitioner with indexReduction=$indexReduction")
             Some(SpacePartitioner[SpatialKey](spatialBounds)(implicitly, implicitly, index))
         }
@@ -1492,21 +1816,20 @@ class OpenEOProcesses extends Serializable {
       }
     } else {
       val maybeKeys = findPartitionerKeys(left)
+      logger.info(s"leftJoinSpacetimeSpatial: Found ${maybeKeys.map(_.size).getOrElse(0)} keys in left cube for partitioner ${maybePartitioner.getOrElse("None")}")
       if (maybeKeys.isDefined) {
-        val spatialKeys = maybeKeys.get.map(_.spatialKey).toSet
         val timestamps = maybeKeys.get.map(_.temporalKey).toSet
-        val spatialKeysBC = sc.broadcast(spatialKeys)
         val rightAsSpacetime = right
-          .filter { case (spatialKey, _) => spatialKeysBC.value.contains(spatialKey) }
           .flatMap { case (spatialKey, tile) =>
             timestamps.map { temporalKey =>
               (SpaceTimeKey(spatialKey.col, spatialKey.row, temporalKey), tile)
             }
           }
+        val rightWithMetadata: RDD[(SpaceTimeKey, T)] with Metadata[TileLayerMetadata[SpaceTimeKey]] = ContextRDD(rightAsSpacetime, left.metadata)
         if (leftOuterJoin) {
-          left.leftOuterJoin(rightAsSpacetime, left.partitioner.get)
+          left.leftOuterJoin(maybePartitioner.get(rightWithMetadata), left.partitioner.get)
         } else {
-          left.join(rightAsSpacetime, left.partitioner.get).mapValues { case (l, r) => (l, Some(r)) }
+          left.join(maybePartitioner.get(rightWithMetadata), maybePartitioner.get).mapValues { case (l, r) => (l, Some(r)) }
         }
       } else {
         new SpatialToSpacetimeJoinRdd[T](left, right, leftOuterJoin)
@@ -1696,15 +2019,26 @@ class OpenEOProcesses extends Serializable {
     ContextRDD(resultRDD, newMetadata)
   }
 
-  def toSclDilationMask(datacube: MultibandTileLayerRDD[SpaceTimeKey], erosionKernelSize: Int, mask1Values: util.List[Int], mask2Values: util.List[Int], kernel1Size: Int, kernel2Size: Int): MultibandTileLayerRDD[SpaceTimeKey] = {
-    val filter = new SCLConvolutionFilter(erosionKernelSize, mask1Values, mask2Values, kernel1Size, kernel2Size)
+  // Real overload, not a default parameter: Py4J callers must supply every argument, so a default
+  // value alone wouldn't keep them on the legacy path.
+  def toSclDilationMask(datacube: MultibandTileLayerRDD[SpaceTimeKey], erosionKernelSize: Int, mask1Values: util.List[Int], mask2Values: util.List[Int], kernel1Size: Int, kernel2Size: Int): MultibandTileLayerRDD[SpaceTimeKey] =
+    toSclDilationMask(datacube, erosionKernelSize, mask1Values, mask2Values, kernel1Size, kernel2Size, useSeparableConvolution = true)
+
+  /**
+   * @param useSeparableConvolution use the faster separable convolution instead of the original
+   *                                 FFT-based dilation. Not bit-identical on real data (rare
+   *                                 boundary-pixel flips near the mask thresholds).
+   */
+  def toSclDilationMask(datacube: MultibandTileLayerRDD[SpaceTimeKey], erosionKernelSize: Int, mask1Values: util.List[Int], mask2Values: util.List[Int], kernel1Size: Int, kernel2Size: Int, useSeparableConvolution: Boolean): MultibandTileLayerRDD[SpaceTimeKey] = {
+    val filter: SCLMaskFilter =
+      if (useSeparableConvolution) new SCLConvolutionFilter(erosionKernelSize, mask1Values, mask2Values, kernel1Size, kernel2Size)
+      else new LegacySCLConvolutionFilter(erosionKernelSize, mask1Values, mask2Values, kernel1Size, kernel2Size)
     // Buffer each input tile so that the dilation is consistent across tile boundaries.
     val bufferInPixels: Int = filter.bufferInPixels
     val bufferedRDD: RDD[(SpaceTimeKey, BufferedTile[MultibandTile])] = datacube.bufferTiles(bufferInPixels)
     // Create mask.
     val mask: RDD[(SpaceTimeKey, MultibandTile)] = bufferedRDD.mapValues((tile: BufferedTile[MultibandTile]) => {
-      val originalBounds = tile.targetArea
-      MultibandTile(filter.createMask(tile.tile).crop(originalBounds))
+      MultibandTile(filter.createMask(tile.tile, tile.targetArea))
     })
     val updatedMetadata = datacube.metadata.copy(cellType = BitCellType)
     ContextRDD(new ShuffledRDD[SpaceTimeKey, MultibandTile,MultibandTile](mask,mask.partitioner.get), updatedMetadata)

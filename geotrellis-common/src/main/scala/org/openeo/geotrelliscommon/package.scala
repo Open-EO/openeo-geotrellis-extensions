@@ -8,9 +8,12 @@ import org.locationtech.sfcurve.IndexRange
 import org.locationtech.sfcurve.zorder.{Z2, ZRange}
 import org.openeo.geotrelliscommon.zcurve.SfCurveZSpaceTimeKeyIndex
 
+import java.net.URI
+import java.nio.file.{Files, StandardCopyOption}
 import java.time.ZoneOffset.UTC
 import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
-import java.time.{Duration, Instant, LocalTime, OffsetTime, ZonedDateTime}
+import java.time.{Instant, LocalTime, OffsetTime, ZonedDateTime}
+import java.util.concurrent.ConcurrentHashMap
 
 package object geotrelliscommon {
 
@@ -99,23 +102,19 @@ package object geotrelliscommon {
 
     def canEqual(other: Any): Boolean = other.isInstanceOf[SparseSpaceTimePartitioner]
 
-    /**
-     * This equals method does not compare the indices, so makes the decision of equality only depend on the region indices it generates.
-     * The merge operation and use of geotrellis.spark.partition.ReorderedSpaceRDD depends on this
-     * @param other
-     * @return
-     */
+    def hasSameIndexReduction(other: SparseSpaceTimePartitioner): Boolean =
+      indexReduction == other.indexReduction
+
     override def equals(other: Any): Boolean = other match {
       case that: SparseSpaceTimePartitioner =>
         (that canEqual this) &&
-          indexReduction == that.indexReduction
+          hasSameIndexReduction(that) &&
+          indices.sameElements(that.indices)
       case _ => false
     }
 
-    override def hashCode(): Int = {
-      val state = Seq(indexReduction)
-      state.map(_.hashCode()).foldLeft(0)((a, b) => 31 * a + b)
-    }
+    override def hashCode(): Int =
+      31 * indexReduction + indices.foldLeft(1)((hash, index) => 31 * hash + index.hashCode())
 
     override def spatialKeys: Option[Array[SpatialKey]] = {
       theKeys.map(_.map(_.spatialKey).distinct)
@@ -338,6 +337,31 @@ package object geotrelliscommon {
     val end = Instant.now()
 
     (result, Duration.between(start, end))
+  }
+
+  private val extractedResources = new ConcurrentHashMap[URI, URI]()
+
+  /** Resolve a classpath resource to a file URI for readers requiring random access.
+   *  JAR resources are extracted once and retained until JVM exit. */
+  def resolveClasspathResource(resourcePath: String,
+                               classLoader: ClassLoader = Thread.currentThread().getContextClassLoader): URI = {
+    val url = Option(classLoader.getResource(resourcePath))
+      .getOrElse(throw new IllegalArgumentException(s"classpath resource not found: $resourcePath"))
+    if (url.getProtocol == "file") url.toURI
+    else extractedResources.computeIfAbsent(url.toURI, _ => {
+      val fileName = resourcePath.substring(resourcePath.lastIndexOf('/') + 1)
+      val dotIndex = fileName.lastIndexOf('.')
+      val (stem, suffix) =
+        if (dotIndex > 0) (fileName.substring(0, dotIndex), fileName.substring(dotIndex))
+        else (fileName, "")
+      val in = url.openStream()
+      try {
+        val tmp = Files.createTempFile(stem + "-", suffix)
+        tmp.toFile.deleteOnExit()
+        Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING)
+        tmp.toUri
+      } finally in.close()
+    })
   }
 
   object UdfLanguage extends Enumeration {

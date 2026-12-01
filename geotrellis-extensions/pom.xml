@@ -17,13 +17,6 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 
-    <repositories>
-        <repository>
-            <id>geotrellis-snapshots</id>
-            <url>https://repo.locationtech.org/content/groups/snapshots</url>
-        </repository>
-    </repositories>
-
     <dependencies>
         <dependency>
             <groupId>org.openeo</groupId>
@@ -56,6 +49,21 @@
             <artifactId>geotrellis-sentinelhub</artifactId>
             <version>${project.version}</version>
             <exclusions>
+                <exclusion>
+                    <groupId>org.scala-lang</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.openeo</groupId>
+            <artifactId>snap-integration</artifactId>
+            <version>${project.version}</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.locationtech.geotrellis</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
                 <exclusion>
                     <groupId>org.scala-lang</groupId>
                     <artifactId>*</artifactId>
@@ -141,7 +149,7 @@
                 <dependency>
                     <groupId>org.openeo</groupId>
                     <artifactId>openeo-opensearch-client_2.13</artifactId>
-                    <version>${openeo-opensearch-client.version}</version>
+                    <version>${project.version}</version>
                 </dependency>
             </dependencies>
         </profile>
@@ -191,6 +199,9 @@
                             <createDependencyReducedPom>false</createDependencyReducedPom>
                             <artifactSet>
                                 <includes>
+                                    <include>org.esa.snap:*</include>
+                                    <include>org.geotools:*</include>
+                                    <include>Jama:*</include>
                                     <include>org.openeo:*</include>
                                 </includes>
                             </artifactSet>

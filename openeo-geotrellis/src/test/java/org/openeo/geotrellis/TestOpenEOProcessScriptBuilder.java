@@ -19,6 +19,7 @@ import scala.collection.Seq;
 import scala.collection.mutable.Buffer;
 import scala.jdk.javaapi.CollectionConverters;
 
+import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -179,6 +180,49 @@ public class TestOpenEOProcessScriptBuilder {
         Seq<Tile> result = transformation.apply(CollectionConverters.asScala(Arrays.asList(tile1, tile2)).toSeq());
         Tile res = result.apply(0);
         assertTileEquals(fillIntArrayTile(3, 3, 30, 30, 30, 30, 30, 30, 30, 30, 30), res);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T javaSerializationRoundTrip(T value) {
+        try {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(bytes)) {
+                out.writeObject(value);
+            }
+            try (java.io.ObjectInputStream in = new java.io.ObjectInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray()))) {
+                return (T) in.readObject();
+            }
+        } catch (java.io.IOException | ClassNotFoundException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    @DisplayName("Test sum of boolean tiles gives the count, not xor (openeo-geopyspark-driver#1923)")
+    @Test
+    public void testSumBitTiles() {
+        for (boolean ignoreNoData : Arrays.asList(true, false)) {
+            OpenEOProcessScriptBuilder builder = new OpenEOProcessScriptBuilder();
+            Map<String, Object> arguments = new HashMap<>();
+            arguments.put("data", Collections.singletonMap("from_parameter", "data"));
+            arguments.put("ignore_nodata", ignoreNoData);
+            builder.expressionStart("sum", arguments);
+            builder.argumentStart("data");
+            builder.fromParameter("data");
+            builder.argumentEnd();
+            builder.expressionEnd("sum", arguments);
+
+            // Spark ships the generated function to executors via Java serialization: make sure that round-trips.
+            Function1<scala.collection.immutable.Seq<Tile>, scala.collection.immutable.Seq<Tile>> transformation = javaSerializationRoundTrip(builder.generateFunction(new HashMap<>()));
+            Tile tile1 = fillBitArrayTile(2, 2, 1, 1, 0, 1);
+            Tile tile2 = fillBitArrayTile(2, 2, 1, 0, 0, 1);
+            Tile tile3 = fillBitArrayTile(2, 2, 1, 1, 0, 0);
+            Seq<Tile> result = transformation.apply(CollectionConverters.asScala(Arrays.asList(tile1, tile2, tile3)).toSeq());
+            Tile res = result.apply(0);
+            assertEquals(3, res.get(0, 0));
+            assertEquals(2, res.get(1, 0));
+            assertEquals(0, res.get(0, 1));
+            assertEquals(2, res.get(1, 1));
+        }
     }
 
     @DisplayName("Test multiband XY constant")
@@ -1165,6 +1209,56 @@ public class TestOpenEOProcessScriptBuilder {
         Seq<Tile> result2 = isNanBuilder.generateFunction().apply(CollectionConverters.asScala(Arrays.asList((Tile)tile0, (Tile)tile0)).toSeq());
 
         assertTileEquals(fillBitArrayTile(3, 3, expected_values), result2.head());
+    }
+
+    @DisplayName("Test is_valid with finite numbers, NoData and infinities")
+    @Test
+    public void testIsValid() {
+        OpenEOProcessScriptBuilder builder = new OpenEOProcessScriptBuilder();
+        builder.expressionStart("is_valid", dummyMap("x"));
+        builder.argumentStart("x");
+        builder.argumentEnd();
+        builder.expressionEnd("is_valid", dummyMap("x"));
+        assertEquals(BitCellType$.MODULE$, builder.getOutputCellType());
+
+        List<Tile> tiles = Arrays.asList(
+                fillFloatArrayTile(3, 2, 0, -3.5, 4, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY),
+                fillDoubleArrayTile(3, 2, 0, -Double.MAX_VALUE, Double.MAX_VALUE, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY),
+                fillIntArrayTile(3, 2, 0, -3, Integer.MAX_VALUE, IntConstantNoDataCellType.noDataValue(), 4, 5),
+                fillIntArrayTile(3, 2, 0, -3, 4, 1, 5, 6).withNoData(scala.Option.apply(1.0)));
+        Seq<Tile> result = builder.generateFunction().apply(CollectionConverters.asScala(tiles).toSeq());
+
+        assertEquals(tiles.size(), result.size());
+        assertTileEquals(fillBitArrayTile(3, 2, 1, 1, 1, 0, 0, 0), result.apply(0));
+        assertTileEquals(fillBitArrayTile(3, 2, 1, 1, 1, 0, 0, 0), result.apply(1));
+        assertTileEquals(fillBitArrayTile(3, 2, 1, 1, 1, 0, 1, 1), result.apply(2));
+        assertTileEquals(fillBitArrayTile(3, 2, 1, 1, 1, 0, 1, 1), result.apply(3));
+    }
+
+    @DisplayName("Test is_valid composed with array_element in a callback")
+    @Test
+    public void testIsValidArrayElement() {
+        OpenEOProcessScriptBuilder builder = new OpenEOProcessScriptBuilder();
+        builder.expressionStart("is_valid", dummyMap("x"));
+        builder.argumentStart("x");
+        Map<String, Object> arguments = Collections.singletonMap("index", 3);
+        builder.expressionStart("array_element", arguments);
+        builder.argumentStart("data");
+        builder.fromParameter("data");
+        builder.argumentEnd();
+        builder.constantArgument("index", 3);
+        builder.expressionEnd("array_element", arguments);
+        builder.argumentEnd();
+        builder.expressionEnd("is_valid", dummyMap("x"));
+
+        Tile finite = fillFloatArrayTile(3, 1, 1, 2, 3);
+        Tile selected = fillFloatArrayTile(3, 1, 5, Double.NaN, Double.POSITIVE_INFINITY);
+        Seq<Tile> result = builder.generateFunction().apply(
+                CollectionConverters.asScala(Arrays.asList(finite, finite, finite, selected)).toSeq());
+
+        assertEquals(BitCellType$.MODULE$, builder.getOutputCellType());
+        assertEquals(1, result.size());
+        assertTileEquals(fillBitArrayTile(3, 1, 1, 0, 0), result.head());
     }
 
     @DisplayName("Test array_element process")
@@ -2282,6 +2376,70 @@ public class TestOpenEOProcessScriptBuilder {
         Object transformation2 = builder.generateAnyFunction(Collections.singletonMap("value","2022-03-02T00:00:00Z")).apply("2022-03-02T00:00:00Z");
         assertEquals(transformation2,false);
 
+    }
+
+    /**
+     * https://github.com/Open-EO/openeo-geotrellis-extensions/issues/286
+     */
+    @Test
+    public void testAllNotDateBetween() {
+        OpenEOProcessScriptBuilder builder = new OpenEOProcessScriptBuilder();
+
+        builder.expressionStart("all", map1("data", null));
+        builder.arrayStart("data");
+        for (String date : Arrays.asList("2020-01-04", "2020-01-06")) {
+            Map<String, Object> notArgs = map1("x", null);
+            builder.expressionStart("not", notArgs);
+            builder.argumentStart("x");
+                Map<String, Object> args = map3("x", null, "min", date + "T00:00:00Z", "max", null);
+                builder.expressionStart("date_between", args);
+                builder.argumentStart("x");
+                builder.fromParameter("value");
+                builder.argumentEnd();
+                builder.argumentStart("max");
+                    Map<String, Object> dateShiftArgs = map3("unit", "day", "value", 1, "date", date + "T00:00:00Z");
+                    builder.expressionStart("date_shift", dateShiftArgs);
+                    builder.constantArgument("value", 1);
+                    builder.expressionEnd("date_shift", dateShiftArgs);
+                builder.argumentEnd();
+                builder.expressionEnd("date_between", args);
+            builder.argumentEnd();
+            builder.expressionEnd("not", notArgs);
+            builder.arrayElementDone();
+        }
+        builder.arrayEnd();
+        assertEquals("array[boolean,boolean]", builder.typeStack().head().get("data").get());
+        builder.expressionEnd("all", map1("data", null));
+
+        assertAllNotDateBetween(builder, "2020-01-03T00:00:00Z", true);
+        assertAllNotDateBetween(builder, "2020-01-04T10:00:00Z", false);
+        assertAllNotDateBetween(builder, "2020-01-05T12:00:00Z", true);
+        assertAllNotDateBetween(builder, "2020-01-06T00:00:00Z", false);
+    }
+
+    private static void assertAllNotDateBetween(OpenEOProcessScriptBuilder builder, String dateString, boolean expected) {
+        ZonedDateTime date = ZonedDateTime.parse(dateString);
+        Object result = builder.generateAnyFunction(Collections.singletonMap("value", date)).apply(date);
+        assertEquals(expected, result, dateString);
+    }
+
+    @Test
+    public void testNotDateBetween() {
+        OpenEOProcessScriptBuilder builder = new OpenEOProcessScriptBuilder();
+        Map<String, Object> notArgs = map1("x", null);
+        builder.expressionStart("not", notArgs);
+        builder.argumentStart("x");
+            Map<String, Object> args = map3("x", null, "min", "2022-01-01T00:00:00Z", "max", "2022-01-03T00:00:00Z");
+            builder.expressionStart("date_between", args);
+            builder.argumentStart("x");
+            builder.fromParameter("value");
+            builder.argumentEnd();
+            builder.expressionEnd("date_between", args);
+        builder.argumentEnd();
+        builder.expressionEnd("not", notArgs);
+
+        assertEquals(false, builder.generateAnyFunction(Collections.singletonMap("value", "2022-01-02T00:00:00Z")).apply("2022-01-02T00:00:00Z"));
+        assertEquals(true, builder.generateAnyFunction(Collections.singletonMap("value", "2022-03-02T00:00:00Z")).apply("2022-03-02T00:00:00Z"));
     }
 
     static OpenEOProcessScriptBuilder createMedian(Boolean ignoreNoData,DataType inputType) {

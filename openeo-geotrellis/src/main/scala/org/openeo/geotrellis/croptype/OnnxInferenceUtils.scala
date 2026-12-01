@@ -5,15 +5,20 @@ import ai.onnxruntime.{OrtEnvironment, OrtSession}
 import geotrellis.layer.SpaceTimeKey
 import geotrellis.raster._
 import org.openeo.geotrellis.croptype.CroptypeInference.TargetDatatype
+import org.slf4j.LoggerFactory
 
 import java.net.URL
 import java.nio.file.{Files, Paths}
+import scala.jdk.CollectionConverters._
 
 object OnnxInferenceUtils {
+
+  private val logger = LoggerFactory.getLogger(getClass)
 
   val NODATA: Float = 65535f
   val NOCROP_VALUE: Float = 254f
   val ubyteCellType = UByteCellType
+  val ubyteWithNodataCellType = UByteUserDefinedNoDataCellType(255.byteValue)
 
   val sessionCache =
     new java.util.concurrent.ConcurrentHashMap[String, OrtSession]()
@@ -58,9 +63,18 @@ object OnnxInferenceUtils {
       options.setInterOpNumThreads(3)
       options.setIntraOpNumThreads(1)
       options.setExecutionMode(ExecutionMode.PARALLEL)
-      env.createSession(bytes, options)
+      val session = env.createSession(bytes, options)
+      // Log input/output names once per model, right after the session is created (and cached).
+      logger.info(
+        s"CroptypeInference: loaded ONNX model '$mp' with inputs=[${session.getInputNames.asScala.mkString(", ")}], " +
+          s"outputs=[${session.getOutputNames.asScala.mkString(", ")}]"
+      )
+      session
     })
   }
+
+  /** Whether the given ONNX session declares a "latlons" input, so we know whether to compute and feed it. */
+  def hasLatLonsInput(session: OrtSession): Boolean = session.getInputNames.contains("latlons")
 
   def loadModelBytes(model: String): Array[Byte] = {
     val stream = Thread.currentThread().getContextClassLoader.getResourceAsStream(model)
@@ -159,7 +173,10 @@ object OnnxInferenceUtils {
     while (p < B) {
       var d = 0
       while (d < D) { absValues(d) = math.abs(embeddings(p * D + d)); d += 1 }
-      val scale = math.max(percentile99(absValues) / 127.0f, 1e-6f)
+      // D == 0 can occur if the model's embedding dimension could not be determined (e.g. a
+      // spatial tile with no valid pixels at all, so inference never ran); percentile99 requires
+      // a non-empty array, so fall back to a harmless default scale in that degenerate case.
+      val scale = if (D == 0) 1e-6f else math.max(percentile99(absValues) / 127.0f, 1e-6f)
       if (useFloat) scaleBandF(p) = scale else scaleBandS(p) = (1000.0 * scale).toShort
 
       d = 0

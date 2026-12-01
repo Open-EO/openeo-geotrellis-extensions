@@ -1,14 +1,13 @@
 package org.openeo.geotrellis.layers
 
+import _root_.io.opentelemetry.api._
 import cats.data.NonEmptyList
 import com.azavea.gdal.GDALWarp
 import com.github.benmanes.caffeine.cache.{CacheLoader, Caffeine}
 import geotrellis.layer._
 import geotrellis.proj4.{CRS, LatLng, WebMercator}
-import geotrellis.raster.RasterRegion.GridBoundsRasterRegion
 import geotrellis.raster.ResampleMethods.NearestNeighbor
-import geotrellis.raster.rasterize.Rasterizer
-import geotrellis.raster.{BitCellType, CellSize, CellType, ConvertTargetCellType, FloatConstantNoDataCellType, FloatConstantTile, GridBounds, GridExtent, MultibandTile, NoNoData, PaddedTile, Raster, RasterExtent, RasterMetadata, RasterRegion, RasterSource, ShortConstantNoDataCellType, SourceName, SourcePath, TargetCellType, UByteUserDefinedNoDataCellType, UShortConstantNoDataCellType}
+import geotrellis.raster.{CellSize, CellType, ConvertTargetCellType, FloatConstantNoDataCellType, GridExtent, MultibandTile, RasterExtent, RasterRegion, RasterSource, ShortConstantNoDataCellType, SourceName, SourcePath, TargetCellType, UByteUserDefinedNoDataCellType, UShortConstantNoDataCellType}
 import geotrellis.spark._
 import geotrellis.spark.clip.ClipToGrid
 import geotrellis.spark.clip.ClipToGrid.clipFeatureToExtent
@@ -17,19 +16,17 @@ import geotrellis.spark.partition.SpacePartitioner
 import geotrellis.vector
 import geotrellis.vector.Extent.toPolygon
 import geotrellis.vector._
-import _root_.io.opentelemetry.api._
-import _root_.io.opentelemetry.api.trace.Tracer
 import org.apache.spark.rdd.RDD
-import org.apache.spark.util.{LongAccumulator, SizeEstimator}
-import org.apache.spark.{HashPartitioner, Partitioner, SparkContext, SparkEnv, TaskContext}
+import org.apache.spark.util.SizeEstimator
+import org.apache.spark.{HashPartitioner, Partitioner, SparkContext}
 import org.locationtech.jts.geom.Geometry
 import org.openeo.geotrellis.OpenEOProcessScriptBuilder.AnyProcess
 import org.openeo.geotrellis._
 import org.openeo.geotrellis.file.{AbstractPyramidFactory, FixedFeaturesOpenSearchClient}
 import org.openeo.geotrellis.layers.provider._
-import org.openeo.geotrellis.layers.raster_source.{GDALCloudRasterSource, IndexedRasterSource, NoDataRasterSource, ValueOffsetRasterSource}
+import org.openeo.geotrellis.layers.raster_source.{BandSelectionRasterSource, IndexedRasterSource, NoDataRasterSource, ValueOffsetRasterSource}
 import org.openeo.geotrelliscommon.DatacubeSupport.prepareMask
-import org.openeo.geotrelliscommon.{BatchJobMetadataTracker, CloudFilterStrategy, ConfigurableSpatialPartitioner, DataCubeParameters, DatacubeSupport, L1CCloudFilterStrategy, MaskTileLoader, NoCloudFilterStrategy, SCLConvolutionFilterStrategy, SpaceTimeByMonthPartitioner, SparseSpaceTimePartitioner, autoUtmEpsg}
+import org.openeo.geotrelliscommon.{BatchJobMetadataTracker, CloudFilterStrategy, ConfigurableSpatialPartitioner, DataCubeParameters, DatacubeSupport, SCLConvolutionFilterStrategy, SpaceTimeByMonthPartitioner, SparseSpaceTimePartitioner, autoUtmEpsg}
 import org.openeo.opensearch.OpenSearchClient
 import org.openeo.opensearch.OpenSearchResponses.{Feature, Link}
 import org.slf4j.{Logger, LoggerFactory}
@@ -38,11 +35,11 @@ import java.io.{IOException, Serializable}
 import java.net.URI
 import java.nio.file.{Files, Path, Paths}
 import java.time._
-import java.time.temporal.ChronoUnit.DAYS
 import java.util.concurrent.TimeUnit
-import scala.collection.parallel.CollectionsHaveToParArray
+import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 import scala.reflect.ClassTag
+import scala.util.Try
 import scala.util.matching.Regex
 
 /**
@@ -66,10 +63,14 @@ final case class RasterRegionContext(
   metadata: TileLayerMetadata[SpaceTimeKey],
   maskStrategy: Option[CloudFilterStrategy],
   partitioner: Option[SpacePartitioner[SpaceTimeKey]],
-  sources: Seq[(RasterSource, Feature)]
+  sources: Seq[(RasterSource, Feature)],
+  // keys that were dropped by a masking cube but should be retained as nodata tiles (retainNoDataTiles)
+  maskedOutKeys: Option[RDD[SpaceTimeKey]] = None
 ) {
-  def unpersist(): Unit =
+  def unpersist(): Unit = {
     requiredKeys.unpersist(false)
+    maskedOutKeys.foreach(_.unpersist(false))
+  }
 
   // Py4J-friendly getters.
   def hasMaskStrategy: Boolean = maskStrategy.isDefined
@@ -88,9 +89,8 @@ object FileLayerProvider {
 
 
   private lazy val openTelemetry: OpenTelemetry = GlobalOpenTelemetry.get()
-  private[layers] lazy val megapixelPerSecondMeter = openTelemetry.meterBuilder("load_collection_read").build().gaugeBuilder("openeo_megapixel_per_second").build()
-  private[layers] lazy val assetReadMeter = openTelemetry.meterBuilder("asset_read").build().histogramBuilder("the_asset_read").build()
-  private val tracer: Tracer = openTelemetry.tracerBuilder("openeo").build()
+  private[layers] lazy val megapixelMeter = openTelemetry.meterBuilder("openeo.otel.scala").build().counterBuilder("openeo_load_megapixel").ofDoubles().build()
+  private[layers] lazy val megapixelPerSecondMeter = openTelemetry.meterBuilder("openeo.otel.scala").build().gaugeBuilder("openeo_load_megapixel_per_second").build()
 
   private val rasterSourceProviderChain: Seq[RasterSourceProvider] = {
     import java.util.ServiceLoader
@@ -129,6 +129,11 @@ object FileLayerProvider {
   private case class CacheKey(openSearch: OpenSearchClient, openSearchCollectionId: String, rootPath: Path,
                               pathDateExtractor: PathDateExtractor)
 
+  /** All-metadata requests can have no source grid; prefer the item grid and otherwise use the target layout. */
+  private[layers] def metadataFallbackGrid(featureGrid: Option[GridExtent[Long]],
+                                            targetGrid: => GridExtent[Long]): GridExtent[Long] =
+    featureGrid.getOrElse(targetGrid)
+
   def apply(openSearch: OpenSearchClient, openSearchCollectionId: String, openSearchLinkTitles: NonEmptyList[String], rootPath: String,
             maxSpatialResolution: CellSize, pathDateExtractor: PathDateExtractor, attributeValues: Map[String, Any] = Map(), layoutScheme: LayoutScheme = ZoomedLayoutScheme(WebMercator, 256),
             bandIndices: Seq[Int] = Seq(), correlationId: String = "", experimental: Boolean = false,
@@ -146,35 +151,6 @@ object FileLayerProvider {
     ProjectedExtent(collection.bbox.reproject(LatLng, WebMercator), WebMercator)
   }
 
-  def rasterSourceRDD(rasterSources: Seq[RasterSource], metadata: TileLayerMetadata[SpaceTimeKey], maxSpatialResolution: CellSize, collection: String)(implicit sc: SparkContext): RDD[LayoutTileSource[SpaceTimeKey]] = {
-
-    val keyExtractor = new TemporalKeyExtractor {
-      def getMetadata(rs: RasterMetadata): ZonedDateTime = ZonedDateTime.parse(rs.attributes("date")).truncatedTo(DAYS)
-    }
-    val sources = sc.parallelize(rasterSources, rasterSources.size)
-
-    val noResampling = metadata.crs.proj4jCrs.getProjection.getName == "utm" && math.abs(metadata.layout.cellSize.resolution - maxSpatialResolution.resolution) < 0.0000001 * metadata.layout.cellSize.resolution
-    sc.setJobDescription("Load tiles: " + collection + ", rs: " + noResampling)
-    val tiledLayoutSourceRDD =
-      sources.map { rs =>
-        val m = keyExtractor.getMetadata(rs)
-        val tileKeyTransform: SpatialKey => SpaceTimeKey = { sk => keyExtractor.getKey(m, sk) }
-        //The first form 'rs.tileToLayout' will check if rastersources are aligned, requiring reading of metadata, which has a serious performance impact!
-        try {
-          if (noResampling)
-            LayoutTileSource(rs, metadata.layout, tileKeyTransform)
-          else
-            rs.tileToLayout(metadata.layout, tileKeyTransform)
-        } catch {
-          case e: IllegalArgumentException => {
-            logger.error(s"Error tiling rastersource ${rs.name} to layout: ${metadata.layout}, ${rs.gridExtent}, ${rs.cellSize}")
-            throw e
-          }
-        }
-      }
-
-    tiledLayoutSourceRDD
-  }
 
   private def checkLatLon(extent: Extent): Boolean = {
     if (extent.xmin < -360 || extent.xmax > 360 || extent.ymin < -92 || extent.ymax > 92) {
@@ -191,7 +167,14 @@ object FileLayerProvider {
    * @param metadata
    * @return
    */
-  def applySpaceTimeMask(datacubeParams: Option[DataCubeParameters], requiredSpacetimeKeys: RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])], metadata: TileLayerMetadata[SpaceTimeKey]): RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])] = {
+  def applySpaceTimeMask(datacubeParams: Option[DataCubeParameters], requiredSpacetimeKeys: RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])], metadata: TileLayerMetadata[SpaceTimeKey]): RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])] =
+    applySpaceTimeMaskWithMaskedOutKeys(datacubeParams, requiredSpacetimeKeys, metadata)._1
+
+  /**
+   * Like applySpaceTimeMask, but if retainNoDataTiles is enabled, also returns the keys that were removed because
+   * they are fully masked (or have no mask), so that they can be added back as nodata tiles.
+   */
+  private[layers] def applySpaceTimeMaskWithMaskedOutKeys(datacubeParams: Option[DataCubeParameters], requiredSpacetimeKeys: RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])], metadata: TileLayerMetadata[SpaceTimeKey]): (RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])], Option[RDD[SpaceTimeKey]]) = {
     if (datacubeParams.exists(_.maskingCube.isDefined)) {
       val maskObject = datacubeParams.get.maskingCube.get
       requiredSpacetimeKeys.sparkContext.setCallSite("load_collection: filter mask keys")
@@ -212,13 +195,30 @@ object FileLayerProvider {
 
             datacubeParams.get.maskingCube = Some(filtered)
             val result = requiredSpacetimeKeys.join(filtered).map(tuple => (tuple._1, tuple._2._1))
+            val maskedOutKeys =
+              if (datacubeParams.get.retainNoDataTiles) {
+                val validMaskKeys = filtered.mapValues(_ => ())
+                Some(requiredSpacetimeKeys.keys.distinct().map((_, ())).subtractByKey(validMaskKeys).keys)
+              } else None
             requiredSpacetimeKeys.sparkContext.clearCallSite()
-            return result
+            return (result, maskedOutKeys)
           }
         case _ =>
       }
     }
-    return requiredSpacetimeKeys
+    (requiredSpacetimeKeys, None)
+  }
+
+  private[layers] def addNoDataTiles(cube: MultibandTileLayerRDD[SpaceTimeKey], keys: RDD[SpaceTimeKey], bandCount: Int): MultibandTileLayerRDD[SpaceTimeKey] = {
+    val metadata = cube.metadata
+    val (cols, rows, cellType) = (metadata.tileCols, metadata.tileRows, metadata.cellType)
+    val noDataTiles: RDD[(SpaceTimeKey, MultibandTile)] = keys.map(key => (key, new EmptyMultibandTile(cols, rows, cellType, bandCount)))
+    // partitioning both sides identically preserves the partitioner of the union
+    val partitioner = cube.partitioner.getOrElse(SpacePartitioner(metadata.bounds))
+    val partitionedCube = if (cube.partitioner.isDefined) cube else cube.partitionBy(partitioner)
+    val result = ContextRDD(partitionedCube.union(noDataTiles.partitionBy(partitioner)), metadata)
+    result.name = cube.name
+    result
   }
 
   def applySpatialMask[M](datacubeParams: Option[DataCubeParameters], requiredSpatialKeys: RDD[(SpatialKey, M)], metadata: TileLayerMetadata[SpaceTimeKey])(implicit vt: ClassTag[M]): RDD[(SpatialKey, M)] = {
@@ -292,7 +292,7 @@ object FileLayerProvider {
 
     val inputNumberOfPartitions = if(maybeKeys.isDefined) {
       //spatial keys are already known and will determine partitioning?
-      10
+      10//Quickwin: better heuristic to reduce task count in typical spark job??
     }else{
       //cliptogrid generates a lot of keys, so requires more memory
       math.max(1, geometricFeatures.size)
@@ -457,11 +457,8 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       val commonCellType = arbitraryRasterSource.cellType
 
       logger.debug(s"Determined common cell type of rasterSources is $commonCellType.")
-      commonCellType match {
-        case integralNoNoData: NoNoData if !integralNoNoData.isFloatingPoint => commonCellType.withNoData(Some(0))
-        case _: NoNoData => commonCellType.withDefaultNoData()
-        case _ => commonCellType
-      }
+      // overlapping tiles can only be merged if they have a NODATA value
+      GeneralUtils.widenedCellTypeWithNoData(commonCellType)
     } catch {
       case e: Exception => {
         // Geotrellis GDALException errors are not descriptive enough. Attempt to add some more useful information.
@@ -490,6 +487,12 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
   }
 
   def readKeysToRasterSources(from: ZonedDateTime, to: ZonedDateTime, boundingBox: ProjectedExtent, polygons: Array[MultiPolygon], polygons_crs: CRS, zoom: Int, sc: SparkContext, datacubeParams : Option[DataCubeParameters]): (RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])], TileLayerMetadata[SpaceTimeKey], Option[CloudFilterStrategy], Seq[(RasterSource, Feature)]) = {
+    val (requiredSpacetimeKeys, metadata, maskStrategy, sources, _) =
+      readKeysToRasterSourcesWithMaskedOutKeys(from, to, boundingBox, polygons, polygons_crs, zoom, sc, datacubeParams)
+    (requiredSpacetimeKeys, metadata, maskStrategy, sources)
+  }
+
+  private def readKeysToRasterSourcesWithMaskedOutKeys(from: ZonedDateTime, to: ZonedDateTime, boundingBox: ProjectedExtent, polygons: Array[MultiPolygon], polygons_crs: CRS, zoom: Int, sc: SparkContext, datacubeParams : Option[DataCubeParameters]): (RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])], TileLayerMetadata[SpaceTimeKey], Option[CloudFilterStrategy], Seq[(RasterSource, Feature)], Option[RDD[SpaceTimeKey]]) = {
     val multiple_polygons_flag = polygons.length > 1
 
     val buffer = math.max(datacubeParams.map(_.pixelBufferX).getOrElse(0.0), datacubeParams.map(_.pixelBufferY).getOrElse(0.0))
@@ -537,10 +540,6 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
           }
         } yield new SCLConvolutionFilterStrategy(sclBandIndex, datacubeParams.get.maskingStrategyParameters)
       }
-      else if (maskMethod == "mask_l1c") {
-        overlappingRasterSources = L1CFunctions.filterRasterSources(overlappingRasterSources, maskParams)
-        maskStrategy = Some(new L1CCloudFilterStrategy(L1CFunctions.getDilationDistance(maskParams.asScala.toMap)))
-      }
     }
 
     sc.setCallSite(s"load_collection: $openSearchCollectionId resolution $maxSpatialResolution construct input product metadata" )
@@ -566,11 +565,34 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
           }
         logger.info(s"Datacube requires approximately ${spatialKeyCount} spatial keys.")
 
+        var retiledMetadata: Option[TileLayerMetadata[SpaceTimeKey]] = Some(metadata)
+        var currentSpatialKeyCount = spatialKeyCount
+        var currentClipped = clipped
+
+        do {
+          retiledMetadata = DatacubeSupport.optimizeChunkSize(retiledMetadata.get, bufferedPolygons, datacubeParams, currentSpatialKeyCount)
+          if (retiledMetadata.isDefined) {
+            metadata = retiledMetadata.get
+            currentClipped = clipToGridWithErrorHandling(polygonsRDD, retiledMetadata.get)
+            // the key count is only taken into account by optimizeChunkSize for multiple polygons; avoid a Spark job otherwise
+            currentSpatialKeyCount =
+              if (bufferedPolygons.length > 1) currentClipped.map(_._1).countApproxDistinct()
+              else currentSpatialKeyCount
+          }
+        }
+        while (retiledMetadata.isDefined)
+
+        val finalSpatialBounds = metadata.bounds.get.toSpatial
+        val finalMaxSpatialKeyCount = (finalSpatialBounds.maxKey.col - finalSpatialBounds.minKey.col + 1).toLong * (finalSpatialBounds.maxKey.row - finalSpatialBounds.minKey.row + 1)
+        val finalSpatialKeyCount: Long =
+          if (bufferedPolygons.length > 1) currentSpatialKeyCount
+          else spatialKeyCount * finalMaxSpatialKeyCount / maxSpatialKeyCount
+
         val metadataCubePartitioner: Partitioner = {
-          if(spatialKeyCount.floatValue() / maxSpatialKeyCount.floatValue() < 0.5) {
+          if(finalSpatialKeyCount.floatValue() / finalMaxSpatialKeyCount.floatValue() < 0.5) {
             // here we attempt to avoid creating a partitioner with a large amount of empty partitions, in case we are
             // processing a low number of spatial keys. This can happen with sparse data loading.
-            new HashPartitioner(math.max((spatialKeyCount / 100).intValue(),1))
+            new HashPartitioner(math.max((finalSpatialKeyCount / 100).intValue(),1))
           }else{
 
             /**
@@ -585,22 +607,12 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
             val estimatedSizePerKey = averageItemSizeInBytes * dates.length
             val maxSpatialKeysPerPartition = maxPartitionSizeBytes / estimatedSizePerKey
             val indexReduction = math.max(math.ceil(math.log(maxSpatialKeysPerPartition) / math.log(2)).toInt - 1, 1)
-            SpacePartitioner(metadata.bounds.get.toSpatial)(implicitly,implicitly,new ConfigurableSpatialPartitioner(indexReduction))
+            SpacePartitioner(finalSpatialBounds)(implicitly,implicitly,new ConfigurableSpatialPartitioner(indexReduction))
           }
         }
 
-        var requiredSpatialKeysLocal: RDD[(SpatialKey, Iterable[Geometry])] = clipped.groupByKey(metadataCubePartitioner)
-
-
-        val retiledMetadata: Option[TileLayerMetadata[SpaceTimeKey]] = DatacubeSupport.optimizeChunkSize(metadata, bufferedPolygons, datacubeParams, spatialKeyCount)
-        metadata = retiledMetadata.getOrElse(metadata)
-
-        if (retiledMetadata.isDefined) {
-          requiredSpatialKeysLocal = clipToGridWithErrorHandling(polygonsRDD, retiledMetadata.get).groupByKey(metadataCubePartitioner)
-        }
-        requiredSpatialKeysLocal
+        currentClipped.groupByKey(metadataCubePartitioner)
       }
-
 
     overlappingRasterSources.map(_._2).foreach(f => {
       val extent = f.geometry.getOrElse(f.bbox.toPolygon()).extent
@@ -634,7 +646,8 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
 
     var requiredSpacetimeKeys: RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])] = filteredSources.map(t => (SpaceTimeKey(t._1, TemporalKey(t._2.data._2.nominalDate.toLocalDate.atStartOfDay(ZoneId.of("UTC")))), t._2))
 
-    requiredSpacetimeKeys = applySpaceTimeMask(datacubeParams, requiredSpacetimeKeys,metadata)
+    val (maskedSpacetimeKeys, maskedOutKeys) = applySpaceTimeMaskWithMaskedOutKeys(datacubeParams, requiredSpacetimeKeys, metadata)
+    requiredSpacetimeKeys = maskedSpacetimeKeys
 
     if (isUTM && datacubeParams.forall(_.resolveTileOverlap)) {
       //only for utm is just a safeguard to limit to Sentinel-1/2 for now
@@ -706,7 +719,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
         }
     }
 
-    (requiredSpacetimeKeys, metadata, maskStrategy, overlappingRasterSources)
+    (requiredSpacetimeKeys, metadata, maskStrategy, overlappingRasterSources, maskedOutKeys)
   }
 
 
@@ -775,7 +788,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       from, to, boundingBox, polygons, polygons_crs, zoom, sc, datacubeParams
     )
     try {
-      val cube = RasterTileLoader.loadRasterRegionsToTiles(
+      val loaded = RasterTileLoader.loadRasterRegionsToTiles(
         rasterRegionContext.regions,
         rasterRegionContext.metadata,
         rasterRegionContext.maskStrategy,
@@ -783,8 +796,12 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
         datacubeParams,
         rasterRegionContext.sources,
         openSearchLinkTitlesWithBandId,
-        softErrors
+        softErrors,
+        openSearchCollectionId
       )
+      val cube = rasterRegionContext.maskedOutKeys
+        .map(addNoDataTiles(loaded, _, openSearchLinkTitlesWithBandId.size))
+        .getOrElse(loaded)
       logger.info(
         s"Created cube for $openSearchCollectionId with metadata ${cube.metadata} " +
           s"and partitioner ${cube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index}"
@@ -806,8 +823,8 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     datacubeParams: Option[DataCubeParameters]
   ): RasterRegionContext = {
 
-    val (keys, metadata, maskStrategy, sources) =
-      readKeysToRasterSources(
+    val (keys, metadata, maskStrategy, sources, maskedOutKeysOption) =
+      readKeysToRasterSourcesWithMaskedOutKeys(
         from, to, boundingBox, polygons, polygons_crs, zoom, sc, datacubeParams
       )
 
@@ -815,13 +832,16 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     requiredKeys.setName(
       s"FileLayerProvider_keys_${openSearchCollectionId}_${from}_${to}"
     )
+    val maskedOutKeys = maskedOutKeysOption.map { k =>
+      k.persist().setName(s"FileLayerProvider_masked_out_keys_${openSearchCollectionId}_${from}_${to}")
+    }
 
     try {
       val partitioner =
         createSpaceTimePartitioner(
           metadata.bounds.get.toSpatial,
           datacubeParams,
-          requiredKeys.keys,
+          maskedOutKeys.map(requiredKeys.keys.union(_)).getOrElse(requiredKeys.keys),
           metadata,
           sources
         )
@@ -841,11 +861,13 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
         metadata = metadata,
         maskStrategy = maskStrategy,
         partitioner = partitioner,
-        sources = sources
+        sources = sources,
+        maskedOutKeys = maskedOutKeys
       )
     } catch {
       case e: Throwable =>
         requiredKeys.unpersist(false)
+        maskedOutKeys.foreach(_.unpersist(false))
         throw e
     }
   }
@@ -862,8 +884,15 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
 
     requiredSpacetimeKeys.sparkContext.setCallSite(s"load_collection: determine raster regions to read resample: ${resample}")
 
+    // Partition on the SpaceTimeKey and group within partitions: a shuffle on the raster source (identity hashCode)
+    // routes records differently when map tasks are recomputed (e.g. after executor loss), while a shuffle on the source
+    // name sends all keys of a product to a single task. Grouping on the name first keeps hash collisions cheap.
     requiredSpacetimeKeys
-      .groupBy { case (_, vector.Feature(_, (rasterSource, _))) => rasterSource }
+      .partitionBy(Partitioner.defaultPartitioner(requiredSpacetimeKeys))
+      .mapPartitions(_.toSeq
+        .groupBy { case (_, vector.Feature(_, (rasterSource, _))) => rasterSource.name }
+        .valuesIterator
+        .flatMap(_.groupBy(_._2.data._1)))
       .flatMap { case (rasterSource, keyedFeatures) =>
         val source = if (resample) {
           //slow path
@@ -900,7 +929,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       //for low number of spatial keys, we can construct sparse partitioner in a cheaper way
       val reduction: Int = datacubeParams.map(_.partitionerIndexReduction).getOrElse(Option.empty).getOrElse(SpaceTimeByMonthPartitioner.DEFAULT_INDEX_REDUCTION)
       val keys = metadata.keysForGeometry(toPolygon(metadata.extent))
-      val dates = sources.map(_._2.nominalDate).distinct
+      val dates = sources.map(_._2.nominalDate.toLocalDate.atStartOfDay(ZoneId.of("UTC"))).distinct
       val allKeys: Set[SpaceTimeKey] = for {x <- keys; y <- dates} yield SpaceTimeKey(x, TemporalKey(y))
       val indices = allKeys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = reduction)).toArray.sorted
       Some(SpacePartitioner(metadata.bounds)(SpaceTimeKey.Boundable, ClassTag(classOf[SpaceTimeKey]), new SparseSpaceTimePartitioner(indices, reduction, theKeys = Some(allKeys.toArray))))
@@ -942,105 +971,208 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
 
     val theResolution = targetResolution.getOrElse(maxSpatialResolution)
     val re = RasterExtent(expandToCellSize(targetExtent.extent,theResolution), theResolution)
-
-    val featureExtentInLayout: Option[GridExtent[Long]] = computeItemExtentInTargetLayout(feature, re, targetExtent, datacubeParams)
-    var predefinedExtent: Option[GridExtent[Long]] = None
     val bandNames = openSearchLinkTitles.toList
-
+    val allBandsMetadata = bandNames.nonEmpty && bandNames.forall(name =>
+      SentinelXmlMetadataRasterSourceProvider.metadataBandNames.contains(name))
+    val featureExtentInLayout: Option[GridExtent[Long]] =
+      computeItemExtentInTargetLayout(feature, re, targetExtent, datacubeParams)
     val byLinkTitle = !fromLoadStac
 
     val expectedNumberOfBands = openSearchLinkTitlesWithBandId.size
 
-    val rasterSources: Seq[Option[(RasterSource, Int)]] =
-      resolver.getBandAssets(feature).map {
-        case Some((link, bandIndex, bandName)) =>
-          val pixelValueScale: Double = link.pixelValueScale.getOrElse(1)
-          val pixelValueOffset: Double = link.pixelValueOffset.getOrElse(0)
+    // Per-band metadata (scale/offset/cell type overrides) plus the RasterSourceDefinition, computed once
+    // per requested band, independently of whether the default per-band strategy or a provider's
+    // whole-feature `multibandRasterSource` strategy (see below) ends up being used to open the source(s).
+    // `readerTargetCellType` converts the asset while it is read; `outputTargetCellType` is the type after
+    // applying the pixel value scale/offset.
+    case class BandContext(definition: RasterSourceDefinition, pixelValueScale: Double, pixelValueOffset: Double,
+                           outputTargetCellType: Option[TargetCellType])
 
-          val dataType = link.datatype
-          val nodata =
-            if(link.nodata.isEmpty && (link.title.contains("SCENECLASSIFICATION") || link.title.contains("SCL"))) Some(0.0)
-            else link.nodata
+    def buildBandContext(link: Link, bandIndex: Int, bandName: String): BandContext = {
+      val pixelValueScale: Double = link.pixelValueScale.getOrElse(1)
+      val pixelValueOffset: Double = link.pixelValueOffset.getOrElse(0)
 
-          val cellTypeSTAC = if (dataType.isDefined){
-            Some(ConvertTargetCellType(dataType.get.withNoData(nodata)))
-          }
-          else None
+      val dataType = link.datatype
+      val nodata =
+        if(link.nodata.isEmpty && (link.title.contains("SCENECLASSIFICATION") || link.title.contains("SCL"))) Some(0.0)
+        else link.nodata
 
-          //special case handling for data that does not declare nodata properly
-          val targetCellType = link.title match {
-            // An un-used band called "IMG_DATA_Band_SCL_60m_Tile1_Unit" exists, so not specifying the resulution in the if-check.
-            case Some(title) if title.contains("SCENECLASSIFICATION_20M") || title.contains("Band_SCL_") => Some(ConvertTargetCellType(UByteUserDefinedNoDataCellType(0)))
-            case Some(title) if title.startsWith("IMG_DATA_") => Some(ConvertTargetCellType(UShortConstantNoDataCellType))
-            case Some(title) if fromLoadStac && title.endsWith("0m") && pixelValueOffset < 0 => Some(ConvertTargetCellType(UShortConstantNoDataCellType)) // TODO: get info from Link object
-            case Some(title) if fromLoadStac && Seq("SCL_20m", "SCL_60m").contains(title) => Some(ConvertTargetCellType(UByteUserDefinedNoDataCellType(0))) // TODO: get info from Link object
-            case _ => cellTypeSTAC
-          }
-
-          val targetTargetCellType: Option[TargetCellType] = link.title match {
-            // Sentinel 2 bands can have negative values now.
-            case Some(title) if title.contains("SCENECLASSIFICATION_20M") || title.contains("Band_SCL_") => None
-            case Some(title) if title.startsWith("IMG_DATA_") => Some(ConvertTargetCellType(ShortConstantNoDataCellType))
-            case Some(title) if fromLoadStac && title.endsWith("0m") && pixelValueOffset < 0 => Some(ConvertTargetCellType(ShortConstantNoDataCellType)) // TODO: get info from Link object
-            case _ => cellTypeSTAC
-          }
-          val definition = RasterSourceDefinition(link, bandIndex, feature, rootPath, targetCellType, targetExtent, featureExtentInLayout, targetResolution, maxSpatialResolution, datacubeParams, experimental, bandName, softErrors)
-          val maybeSource: Option[RasterSource] = rasterSourceProviderChain.find(
-              _.canProcess(definition)
-            ).flatMap(
-              p => {
-                if (p.usePredefinedExtent(definition)) {
-                  predefinedExtent = featureExtentInLayout
-                }
-                Option(p.rasterSource(definition))
-              }
-            )
-            .map(ValueOffsetRasterSource.wrapRasterSource(_, pixelValueScale, pixelValueOffset, targetTargetCellType))
-          if (maybeSource.isDefined) {
-            if (bandIndex > 0) {
-              Some((IndexedRasterSource(maybeSource.get, bandIndex), 0))
-            } else {
-              Some(maybeSource.get, 0)
-            }
-          } else {
-            None
-          }
+      val cellTypeSTAC = (dataType, nodata) match {
+        case (Some(dt), Some(nd)) =>
+          // explicit "nodata": null means no nodata (https://github.com/radiantearth/stac-spec/issues/1401)
+          Some(ConvertTargetCellType(dt.withNoData(Option(nd))))
+        case (Some(dt), None) =>
+          logger.warn(s"STAC item ${feature.id} asset ${link.href} specifies data_type $dt but no nodata value; retaining file data type")
+          None
         case _ => None
       }
+
+      //special case handling for data that does not declare nodata properly
+      val readerTargetCellType = link.title match {
+        // An un-used band called "IMG_DATA_Band_SCL_60m_Tile1_Unit" exists, so not specifying the resulution in the if-check.
+        case Some(title) if title.contains("SCENECLASSIFICATION_20M") || title.contains("Band_SCL_") => Some(ConvertTargetCellType(UByteUserDefinedNoDataCellType(0)))
+        case Some(title) if title.startsWith("IMG_DATA_") => Some(ConvertTargetCellType(UShortConstantNoDataCellType))
+        case Some(title) if fromLoadStac && title.endsWith("0m") && pixelValueOffset < 0 => Some(ConvertTargetCellType(UShortConstantNoDataCellType)) // TODO: get info from Link object
+        case Some(title) if fromLoadStac && Seq("SCL_20m", "SCL_60m").contains(title) => Some(ConvertTargetCellType(UByteUserDefinedNoDataCellType(0))) // TODO: get info from Link object
+        case _ => cellTypeSTAC
+      }
+
+      val outputTargetCellType: Option[TargetCellType] = link.title match {
+        // Sentinel 2 bands can have negative values now.
+        case Some(title) if title.contains("SCENECLASSIFICATION_20M") || title.contains("Band_SCL_") => None
+        case Some(title) if title.startsWith("IMG_DATA_") => Some(ConvertTargetCellType(ShortConstantNoDataCellType))
+        case Some(title) if fromLoadStac && title.endsWith("0m") && pixelValueOffset < 0 => Some(ConvertTargetCellType(ShortConstantNoDataCellType)) // TODO: get info from Link object
+        case _ => cellTypeSTAC
+      }
+      val definition = RasterSourceDefinition(link, bandIndex, feature, rootPath, readerTargetCellType, targetExtent, featureExtentInLayout, targetResolution, maxSpatialResolution, datacubeParams, experimental, bandName, softErrors)
+      BandContext(definition, pixelValueScale, pixelValueOffset, outputTargetCellType)
+    }
+
+    val bandContexts: Seq[Option[BandContext]] = resolver.getBandAssets(feature).map {
+      case Some((link, bandIndex, bandName)) => Some(buildBandContext(link, bandIndex, bandName))
+      case _ => None
+    }
+
+    // Pixel bounds are shared across bands, including after per-product grouping. GeoTIFF providers normally
+    // use targetExtent instead of the buffered feature grid used by Sentinel angles and JP2 sources.
+    val perPixelAngleGrid = featureExtentInLayout.filter(_ => bandContexts.flatten.exists { context =>
+      SentinelXmlMetadataRasterSourceProvider.canProcess(context.definition) &&
+        SentinelXmlMetadataRasterSourceProvider.perPixelOutputs.contains(context.definition.bandIndex)
+    })
+
+    // Whole-feature strategy: if a single provider in the chain claims *all* present bands, give it a
+    // chance to serve them together from one physical source (e.g. all SAR polarisations produced by one
+    // terrain-correction pass), instead of opening/processing per band. Falls back to the default
+    // per-band strategy below when no provider implements `multibandRasterSource` for this feature.
+    val multibandResult: Option[(RasterSourceProvider, RasterSource, Seq[Int])] = {
+      val presentDefinitions = bandContexts.flatten.map(_.definition)
+      NonEmptyList.fromList(presentDefinitions.toList).flatMap { defs =>
+        rasterSourceProviderChain.find(p => defs.toList.forall(p.canProcess)).flatMap { p =>
+          p.multibandRasterSource(defs).map { case (source, bandIndicesInSource) => (p, source, bandIndicesInSource) }
+        }
+      }
+    }
+
+    // Each run of consecutive present bands becomes a single selection of the shared source, so that
+    // BandCompositeRasterSource reads (and transforms) those bands together; missing bands break a run.
+    def bandRuns(bandIndicesInSource: Seq[Int]): Seq[Option[Seq[Int]]] = {
+      val remainingBands = bandIndicesInSource.iterator
+      val runs = mutable.ArrayBuffer[Option[mutable.ArrayBuffer[Int]]]()
+      bandContexts.foreach {
+        case None => runs += None
+        case Some(_) => runs.lastOption match {
+          case Some(Some(run)) => run += remainingBands.next()
+          case _ => runs += Some(mutable.ArrayBuffer(remainingBands.next()))
+        }
+      }
+      runs.toSeq.map(_.map(_.toSeq))
+    }
+
+    /**
+     * Opens one band through the first provider that claims it, returning the source and whether that provider
+     * needs the feature grid as its predefined extent.
+     */
+    def perBandSource(context: BandContext): (Option[RasterSource], Boolean) = {
+      val definition = context.definition
+      val provider = rasterSourceProviderChain.find(_.canProcess(definition))
+      val usesPredefinedExtent = provider.exists(_.usePredefinedExtent(definition))
+      val providedSource = provider.flatMap { p =>
+        val source =
+          if (p == DefaultRasterSourceProvider)
+            DefaultRasterSourceProvider.rasterSource(definition, perPixelAngleGrid)
+          else p.rasterSource(definition)
+        Option(source)
+      }
+      // A provider returning an IndexedRasterSource has already selected the band for this definition.
+      val bandAlreadySelected = providedSource.exists(_.isInstanceOf[IndexedRasterSource])
+      val sourceWithValues = providedSource.map(
+        ValueOffsetRasterSource.wrapRasterSource(_, context.pixelValueScale, context.pixelValueOffset, context.outputTargetCellType))
+      val source = sourceWithValues.map { s =>
+        if (definition.bandIndex > 0 && !bandAlreadySelected) IndexedRasterSource(s, definition.bandIndex) else s
+      }
+      (source, usesPredefinedExtent)
+    }
+
+    val sourcesWithExtentPolicy: Seq[(Option[RasterSource], Boolean)] = multibandResult match {
+      case Some((provider, source, bandIndicesInSource)) =>
+        val usesPredefinedExtent = provider.usePredefinedExtent(bandContexts.flatten.head.definition)
+        bandRuns(bandIndicesInSource).map { run =>
+          (run.map(bands => BandSelectionRasterSource(source, bands): RasterSource), usesPredefinedExtent)
+        }
+      case None => bandContexts.map {
+        case Some(context) => perBandSource(context)
+        case None => (None, false)
+      }
+    }
+
+    val rasterSources: Seq[Option[RasterSource]] = sourcesWithExtentPolicy.map(_._1)
+    // Some providers cannot align to the target grid and ask for the feature grid instead (e.g. NetCDF
+    // without UCAR or JPEG without a cloud mask).
+    val predefinedExtent: Option[GridExtent[Long]] =
+      featureExtentInLayout.filter(_ => sourcesWithExtentPolicy.exists(_._2))
 
     if (rasterSources.isEmpty) {
       logger.warn(s"Excluding item ${feature.id} with available assets ${feature.links.map(_.title).mkString("(", ", ", ")")}")
       None
     } else {
-      lazy val gridExtent = predefinedExtent
+      // A metadata-only request without an item grid and without any usable source has no feature grid to fall
+      // back to; the target layout is the only grid available for its placeholders.
+      val placeholderFeatureGrid =
+        if (allBandsMetadata &&
+          (feature.rasterExtent.isEmpty || feature.crs.isEmpty) &&
+          rasterSources.forall(_.isEmpty))
+          None
+        else featureExtentInLayout
+
+      def placeholderGridExtent: Option[GridExtent[Long]] = predefinedExtent
         .orElse {
           rasterSources.collectFirst {
-            case Some((rasterSource, _)) => rasterSource.gridExtent
+            case Some(rasterSource) => rasterSource.gridExtent
           }
-        }.getOrElse(return None)
+        }
+        .orElse(if (allBandsMetadata)
+          Some(metadataFallbackGrid(placeholderFeatureGrid, re.toGridType[Long]))
+        else None)
+      // Lazy: a fully available feature needs no placeholder grid and must not open an imagery header for it.
+      lazy val gridExtent: GridExtent[Long] = placeholderGridExtent.getOrElse(return None)
 
-      val sources = NonEmptyList.fromListUnsafe(rasterSources.toList)
+      def isMetadataBand(context: Option[BandContext], bandName: String): Boolean =
+        context.exists(c => SentinelXmlMetadataRasterSourceProvider.canProcess(c.definition)) ||
+          SentinelXmlMetadataRasterSourceProvider.metadataBandNames.contains(bandName)
+
+      // Band names come from the request rather than from the resolved asset: a requested metadata band
+      // "granule_metadata##N" resolves to an asset whose band name omits the "##N" suffix.
+      val sources = NonEmptyList.fromListUnsafe(rasterSources.zip(bandContexts).zip(bandNames).toList)
         .map {
-          case Some(rasterSource) => rasterSource
-          case _ => (NoDataRasterSource.instance(gridExtent, targetExtent.crs), 0)
+          case ((Some(rasterSource), _), _) => rasterSource
+          case ((None, context), bandName) if isMetadataBand(context, bandName) =>
+            // A missing metadata asset or soft error must not turn an angle band's placeholder into integer NoData.
+            new NoDataRasterSource(FloatConstantNoDataCellType, gridExtent, targetExtent.crs)
+          case _ => NoDataRasterSource.instance(gridExtent, targetExtent.crs)
         }
 
       val attributes = Predef.Map("date" -> feature.nominalDate.toString)
+      val tracker = BatchJobMetadataTracker.tracker("")
+
+      def composite(sources: NonEmptyList[RasterSource], readFullTile: Boolean): RasterSource =
+        new BandCompositeRasterSource(sources, targetExtent.crs, attributes, readFullTile = readFullTile,
+          predefinedExtent = predefinedExtent, softErrors = softErrors, metadataTracker = Some(tracker))
 
       if (byLinkTitle && bandIndices.isEmpty) {
-        val actualNumberOfBands = rasterSources.size
+        val actualNumberOfBands = bandContexts.size
 
         if (actualNumberOfBands != expectedNumberOfBands) {
           logger.warn(s"Did not find expected number of bands $expectedNumberOfBands (actual: $actualNumberOfBands) for feature ${feature.id} with links ${feature.links.mkString("Array(", ", ", ")")}")
           return None
         }
 
-        Some((new BandCompositeRasterSource(sources.map { case (rasterSource, _) => rasterSource}, targetExtent.crs, attributes, predefinedExtent = predefinedExtent, softErrors = softErrors), feature))
-      } else if (sources.forall { case(_, idx) => idx == 0}) {
-        Some((new BandCompositeRasterSource(sources.map { case (rasterSource, _) => rasterSource}, targetExtent.crs, attributes, readFullTile = datacubeParams.exists(_.loadPerProduct), predefinedExtent = predefinedExtent), feature))
+        Some((composite(sources, readFullTile = false), feature))
       } else {
-        logger.warn("Unexpected use of MultibandCompositeRasterSource")
-        Some((new MultibandCompositeRasterSource(sources.map { case (rasterSource, bandIndex) => (rasterSource, Seq(bandIndex))}, targetExtent.crs, attributes, readFullTile = datacubeParams.exists(_.loadPerProduct), predefinedExtent = predefinedExtent), feature))
+        // Non-zero band indices (output bands sourced from a physical multi-band file, e.g. PROBA-V) are already
+        // represented via an IndexedRasterSource or BandSelectionRasterSource wrapper (see above).
+        // BandCompositeRasterSource.groupedBySource still regroups such wrapped bands by their (delegated)
+        // physical source name for the "load per product" read optimization.
+        Some((composite(sources, readFullTile = datacubeParams.exists(_.loadPerProduct)), feature))
       }
     }
   }
@@ -1154,25 +1286,31 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
           case Some(geom) =>
             var pp = ProjectedPolygons(geom, LatLng)
             val fileIdPattern: Regex = "^.*_(\\d\\d)[^\\d]+_[^_]+_[^_]+$".r
-            f.id match {
-              case fileIdPattern(zone) => {
-                val crs = CRS.fromName("EPSG:326" + zone)
+            val utmEpsgZone = (code: Int) => if ((code >= 32601 && code <= 32660) || (code >= 32701 && code <= 32760)) Some(f"${code % 100}%02d") else None
+            // Prefer the CRS provided by the feature, fall back to guessing the UTM zone from the id.
+            val crsAndZone: Option[(CRS, Option[String])] = f.crs.map(c => (c, c.epsgCode.flatMap(utmEpsgZone)))
+              .orElse(f.id match {
+                case fileIdPattern(zone) =>
+                  Try(CRS.fromName("EPSG:326" + zone)).toOption.map(c => (c, Some(zone)))
+                case _ =>
+                  logger.debug(s"${f.id} has no CRS and does not match UTM zone regex")
+                  None
+              })
+            crsAndZone.foreach { case (crs, zone) =>
+              // The geom in the catalog does not take into account curvature.
+              // Doing a basic projection and a refined projection back fixes this.
+              pp = pp
+                .safeReproject(crs, refine = false)
+                .safeReproject(LatLng, refine = true)
+                .splitPolygonsOnWrapPoint()
 
-                // The geom in the catalog does not take into account curvature.
-                // Doing a basic projection and a refined projection back fixes this.
-                pp = pp
-                  .safeReproject(crs, refine = false)
-                  .safeReproject(LatLng, refine = true)
-                  .splitPolygonsOnWrapPoint()
-
-                var ps = pp.getFlatMultiPolygon.polygons
-                // This collection has huge chunks of nodata in tiles around the antimeridian, causing artifacts.
-                // Remove the polygons that cross the line to mitigate this
-                if (zone == "60") ps = ps.filter(p => p.getCoordinate.x > 0)
-                if (zone == "01") ps = ps.filter(p => p.getCoordinate.x < 0)
-                pp = ProjectedPolygons(MultiPolygon(ps), LatLng)
-              }
-              case _ => logger.debug(s"${f.id} does not match UTM zone regex")
+              var ps = pp.getFlatMultiPolygon.polygons
+              // TODO: the antimeridian workaround below is UTM specific; find a more future proof way that also works for other CRSs
+              // This collection has huge chunks of nodata in tiles around the antimeridian, causing artifacts.
+              // Remove the polygons that cross the line to mitigate this
+              if (zone.contains("60")) ps = ps.filter(p => p.getCoordinate.x > 0)
+              if (zone.contains("01")) ps = ps.filter(p => p.getCoordinate.x < 0)
+              pp = ProjectedPolygons(MultiPolygon(ps), LatLng)
             }
             f.copy(geometry = Some(pp.getFlatMultiPolygon))
         }
@@ -1188,11 +1326,6 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     tracker.addInputProducts(
       openSearchCollectionId,
       overlappingRasterSources.map { case (_, feature) => feature.id }.asJava
-    )
-
-    tracker.addAuxiliaryFile(
-      new DerivedFromDocumentWriter(inputFeatures = overlappingRasterSources.map { case (_, feature) => feature }),
-      "application/geo+json",
     )
 
     // TODO: these geotiffs overlap a bit so for a bbox near the edge, not one but two or even four geotiffs are taken

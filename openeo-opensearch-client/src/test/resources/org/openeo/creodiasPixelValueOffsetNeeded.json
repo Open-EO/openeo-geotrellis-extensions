@@ -1,0 +1,1020 @@
+{
+  "type": "FeatureCollection",
+  "properties": {
+    "id": "668caec0-a723-5a3d-baff-f9b9022c6d1e",
+    "totalResults": null,
+    "exactCount": 0,
+    "startIndex": 1,
+    "itemsPerPage": 100,
+    "query": {
+      "originalFilters": {
+        "box": "2.688081576665092,50.71625006623287,5.838282906674661,51.42339628212806",
+        "status": "ONLINE",
+        "dataset": "ESA-DATASET",
+        "cloudCover": "[0,90]",
+        "processingLevel": "S2MSI2A",
+        "startDate": "2023-03-01T00:00:00Z",
+        "completionDate": "2023-03-05T23:59:59.999999999Z",
+        "collection": "SENTINEL-2"
+      },
+      "appliedFilters": {
+        "box": "2.688081576665092,50.71625006623287,5.838282906674661,51.42339628212806",
+        "status": "ONLINE",
+        "dataset": "ESA-DATASET",
+        "cloudCover": "[0,90]",
+        "processingLevel": "S2MSI2A",
+        "startDate": "2023-03-01T00:00:00Z",
+        "completionDate": "2023-03-05T23:59:59.999999999Z",
+        "collection": "SENTINEL-2"
+      },
+      "processingTime": 1.068385261
+    },
+    "links": [
+      {
+        "rel": "self",
+        "type": "application/json",
+        "title": "self",
+        "href": "https://catalogue.dataspace.copernicus.eu/resto/api/collections/Sentinel2/search.json?box=2.688081576665092%2C50.71625006623287%2C5.838282906674661%2C51.42339628212806&sortParam=startDate&sortOrder=ascending&page=1&maxRecords=100&status=0%7C34%7C37&dataset=ESA-DATASET&cloudCover=%5B0%2C90%5D&processingLevel=S2MSI2A&startDate=2023-03-01T00%3A00%3A00Z&completionDate=2023-03-05T23%3A59%3A59.999999999Z&status=ONLINE"
+      },
+      {
+        "rel": "search",
+        "type": "application/opensearchdescription+xml",
+        "title": "OpenSearch Description Document",
+        "href": "https://catalogue.dataspace.copernicus.eu/resto/api/collections/Sentinel2/describe.xml"
+      }
+    ]
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "id": "037bf571-7184-4293-830d-bb835f928139",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [1.92246790159155, 51.3564197320954],
+            [3.14018879864438, 51.3631578430335],
+            [3.14329076675621, 52.3503862837333],
+            [2.33829160994934, 52.345871988136],
+            [2.28920512802629, 52.2304573118493],
+            [2.22734454297987, 52.0847399387246],
+            [2.16560578231474, 51.9389940088274],
+            [2.10426040930489, 51.7932407569823],
+            [2.04321734583459, 51.6474453847795],
+            [1.98252082989147, 51.5016048585669],
+            [1.92246790159155, 51.3564197320954]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230301T104859_N0510_R051_T31UDT_20240824T133550.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-01T10:48:59.025000Z",
+        "completionDate": "2023-03-01T10:48:59.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31251,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UDT_20240824T133550.SAFE/S2B_MSIL2A_20230301T104859_N0510_R051_T31UDT_20240824T133550-ql.jpg",
+        "updated": "2025-01-23T22:44:21.959208Z",
+        "published": "2025-01-23T22:44:02.603905Z",
+        "snowCover": 0,
+        "cloudCover": 29.73235,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E1.92246790159155,51.3564197320954 3.14018879864438,51.3631578430335 3.14329076675621,52.3503862837333 2.33829160994934,52.345871988136 2.28920512802629,52.2304573118493 2.22734454297987,52.0847399387246 2.16560578231474,51.9389940088274 2.10426040930489,51.7932407569823 2.04321734583459,51.6474453847795 1.98252082989147,51.5016048585669 1.92246790159155,51.3564197320954\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [2.62837215278214, 51.8203623527217]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UDT_20240824T133550.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 51,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230301T104859_031251_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/037bf571-7184-4293-830d-bb835f928139",
+            "mimeType": "application/octet-stream",
+            "size": 578339544
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for 037bf571-7184-4293-830d-bb835f928139",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/037bf571-7184-4293-830d-bb835f928139.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "08c1761d-5af0-429c-ab3d-806be2757e40",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [6.36484970929819, 51.4005871753501],
+            [5.87571728860333, 51.4158976963983],
+            [5.81551011356698, 50.4297266140863],
+            [5.87045118372175, 50.4280306056116],
+            [5.89387490122935, 50.4751450087537],
+            [5.96652983227471, 50.6193155663868],
+            [6.0393408935599, 50.7634990475595],
+            [6.11249455387426, 50.9076308424259],
+            [6.18608429597896, 51.0517465224299],
+            [6.25964548154442, 51.1958786291857],
+            [6.33361271680208, 51.3399100221337],
+            [6.36484970929819, 51.4005871753501]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230301T104859_N0510_R051_T31UGS_20240824T133550.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-01T10:48:59.025000Z",
+        "completionDate": "2023-03-01T10:48:59.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31251,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UGS_20240824T133550.SAFE/S2B_MSIL2A_20230301T104859_N0510_R051_T31UGS_20240824T133550-ql.jpg",
+        "updated": "2025-01-21T18:15:36.449177Z",
+        "published": "2025-01-21T17:52:06.738821Z",
+        "snowCover": 0,
+        "cloudCover": 11.417768,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E6.36484970929819,51.4005871753501 5.87571728860333,51.4158976963983 5.81551011356698,50.4297266140863 5.87045118372175,50.4280306056116 5.89387490122935,50.4751450087537 5.96652983227471,50.6193155663868 6.0393408935599,50.7634990475595 6.11249455387426,50.9076308424259 6.18608429597896,51.0517465224299 6.25964548154442,51.1958786291857 6.33361271680208,51.3399100221337 6.36484970929819,51.4005871753501\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [6.01813507490546, 51.0494510346504]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UGS_20240824T133550.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 51,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230301T104859_031251_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/08c1761d-5af0-429c-ab3d-806be2757e40",
+            "mimeType": "application/octet-stream",
+            "size": 246634323
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for 08c1761d-5af0-429c-ab3d-806be2757e40",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/08c1761d-5af0-429c-ab3d-806be2757e40.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "0b93fac6-33f6-4f10-b9d5-2ba476d40e16",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [1.58834694754769, 50.5329473862731],
+            [1.59072158560763, 50.4552653396105],
+            [3.13751249475806, 50.4637171677759],
+            [3.14045795769133, 51.4510980782588],
+            [1.95892216914628, 51.4445522777546],
+            [1.9221910657451, 51.3557504483733],
+            [1.86225811849428, 51.2098956138917],
+            [1.8026495330567, 51.0640399345828],
+            [1.74353911179422, 50.9180876640717],
+            [1.68445710150461, 50.7722082547651],
+            [1.62576323379883, 50.6263142662608],
+            [1.58834694754769, 50.5329473862731]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230301T104859_N0510_R051_T31UDS_20240824T133550.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-01T10:48:59.025000Z",
+        "completionDate": "2023-03-01T10:48:59.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31251,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UDS_20240824T133550.SAFE/S2B_MSIL2A_20230301T104859_N0510_R051_T31UDS_20240824T133550-ql.jpg",
+        "updated": "2025-01-23T22:43:44.235213Z",
+        "published": "2025-01-23T22:43:02.271133Z",
+        "snowCover": 0,
+        "cloudCover": 8.085197,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E1.58834694754769,50.5329473862731 1.59072158560763,50.4552653396105 3.13751249475806,50.4637171677759 3.14045795769133,51.4510980782588 1.95892216914628,51.4445522777546 1.9221910657451,51.3557504483733 1.86225811849428,51.2098956138917 1.8026495330567,51.0640399345828 1.74353911179422,50.9180876640717 1.68445710150461,50.7722082547651 1.62576323379883,50.6263142662608 1.58834694754769,50.5329473862731\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [2.44391510080529, 50.9302822097672]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UDS_20240824T133550.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 51,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230301T104859_031251_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/0b93fac6-33f6-4f10-b9d5-2ba476d40e16",
+            "mimeType": "application/octet-stream",
+            "size": 999667321
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for 0b93fac6-33f6-4f10-b9d5-2ba476d40e16",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/0b93fac6-33f6-4f10-b9d5-2ba476d40e16.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "0d350027-cf90-451b-b556-3fad2f799afc",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [4.46788415295783, 52.3413550972696],
+            [4.43612062512346, 51.3544393902669],
+            [6.01125412259485, 51.324523354786],
+            [6.07775792530945, 52.3103669149941],
+            [4.46788415295783, 52.3413550972696]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230301T104859_N0510_R051_T31UFT_20240824T133550.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-01T10:48:59.025000Z",
+        "completionDate": "2023-03-01T10:48:59.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31251,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UFT_20240824T133550.SAFE/S2B_MSIL2A_20230301T104859_N0510_R051_T31UFT_20240824T133550-ql.jpg",
+        "updated": "2025-01-21T18:12:37.676524Z",
+        "published": "2025-01-21T17:55:41.803118Z",
+        "snowCover": 0,
+        "cloudCover": 1.043335,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E4.46788415295783,52.3413550972696 4.43612062512346,51.3544393902669 6.01125412259485,51.324523354786 6.07775792530945,52.3103669149941 4.46788415295783,52.3413550972696\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [5.24828876036171, 51.8344664312416]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UFT_20240824T133550.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 51,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230301T104859_031251_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/0d350027-cf90-451b-b556-3fad2f799afc",
+            "mimeType": "application/octet-stream",
+            "size": 1194358440
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for 0d350027-cf90-451b-b556-3fad2f799afc",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/0d350027-cf90-451b-b556-3fad2f799afc.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "10370790-e6d8-4d64-a079-65f7fccaa284",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [5.96618925776831, 50.6186397579345],
+            [6.01702500852582, 51.4123426550669],
+            [4.43887679440474, 51.4423523168539],
+            [4.40871510963765, 50.4552721606619],
+            [5.87036622569593, 50.4278597212643],
+            [5.89387490122935, 50.4751450087537],
+            [5.96618925776831, 50.6186397579345]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230301T104859_N0510_R051_T31UFS_20240824T133550.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-01T10:48:59.025000Z",
+        "completionDate": "2023-03-01T10:48:59.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31251,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UFS_20240824T133550.SAFE/S2B_MSIL2A_20230301T104859_N0510_R051_T31UFS_20240824T133550-ql.jpg",
+        "updated": "2025-01-23T22:58:09.421965Z",
+        "published": "2025-01-23T22:42:31.668724Z",
+        "snowCover": 0,
+        "cloudCover": 8.283413,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E5.96618925776831,50.6186397579345 6.01702500852582,51.4123426550669 4.43887679440474,51.4423523168539 4.40871510963764,50.4552721606619 5.87036622569593,50.4278597212643 5.89387490122935,50.4751450087537 5.96618925776831,50.6186397579345\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [5.20083679785226, 50.9381424409437]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UFS_20240824T133550.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 51,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230301T104859_031251_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/10370790-e6d8-4d64-a079-65f7fccaa284",
+            "mimeType": "application/octet-stream",
+            "size": 1188155018
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for 10370790-e6d8-4d64-a079-65f7fccaa284",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/10370790-e6d8-4d64-a079-65f7fccaa284.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "bcc2f4b6-1e47-4848-b1e7-3e55b4a31776",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [2.9997121758513, 51.4511822057936],
+            [2.99971821166918, 50.4637984017553],
+            [4.54643644146265, 50.453523278919],
+            [4.57954402146963, 51.4405411658231],
+            [2.9997121758513, 51.4511822057936]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230301T104859_N0510_R051_T31UES_20240824T133550.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-01T10:48:59.025000Z",
+        "completionDate": "2023-03-01T10:48:59.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31251,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UES_20240824T133550.SAFE/S2B_MSIL2A_20230301T104859_N0510_R051_T31UES_20240824T133550-ql.jpg",
+        "updated": "2025-01-23T22:44:17.023214Z",
+        "published": "2025-01-23T22:43:32.486773Z",
+        "snowCover": 0,
+        "cloudCover": 8.289966,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E2.9997121758513,51.4511822057936 2.99971821166918,50.4637984017553 4.54643644146265,50.453523278919 4.57954402146963,51.4405411658231 2.9997121758513,51.4511822057936\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [3.78136287781191, 50.9540041089817]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UES_20240824T133550.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 51,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230301T104859_031251_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/bcc2f4b6-1e47-4848-b1e7-3e55b4a31776",
+            "mimeType": "application/octet-stream",
+            "size": 1188944280
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for bcc2f4b6-1e47-4848-b1e7-3e55b4a31776",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/bcc2f4b6-1e47-4848-b1e7-3e55b4a31776.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "edf8f973-2069-4195-adb0-6c6baef3a18f",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [2.99970637088135, 52.3504731573947],
+            [2.99971272740982, 51.3632417078297],
+            [4.57651866421158, 51.3526338932575],
+            [4.61138436279296, 52.3394848521498],
+            [2.99970637088135, 52.3504731573947]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230301T104859_N0510_R051_T31UET_20240824T133550.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-01T10:48:59.025000Z",
+        "completionDate": "2023-03-01T10:48:59.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31251,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UET_20240824T133550.SAFE/S2B_MSIL2A_20230301T104859_N0510_R051_T31UET_20240824T133550-ql.jpg",
+        "updated": "2025-01-23T22:45:56.640083Z",
+        "published": "2025-01-23T22:45:34.353980Z",
+        "snowCover": 0,
+        "cloudCover": 4.617639,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E2.99970637088135,52.3504731573947 2.99971272740982,51.3632417078297 4.57651866421158,51.3526338932574 4.61138436279296,52.3394848521498 2.99970637088135,52.3504731573947\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [3.79684288500414, 51.8532578569397]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/01/S2B_MSIL2A_20230301T104859_N0510_R051_T31UET_20240824T133550.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 51,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230301T104859_031251_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/edf8f973-2069-4195-adb0-6c6baef3a18f",
+            "mimeType": "application/octet-stream",
+            "size": 989152429
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for edf8f973-2069-4195-adb0-6c6baef3a18f",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/edf8f973-2069-4195-adb0-6c6baef3a18f.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "e9fe18d9-b18c-4e2b-b0ea-d69558ea7cc9",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [4.43619293231838, 51.3566860269368],
+            [4.43612062512346, 51.3544393902669],
+            [6.01125412259485, 51.324523354786],
+            [6.07775792530945, 52.3103669149941],
+            [4.84585238710492, 52.3340796519923],
+            [4.80754627165975, 52.244557622985],
+            [4.74558569927523, 52.0988962904252],
+            [4.68455835810947, 51.9532416520596],
+            [4.62354469703727, 51.8075679714785],
+            [4.5626419411563, 51.6618070846621],
+            [4.50199022884989, 51.5159919534102],
+            [4.44174105317494, 51.3701433574222],
+            [4.43619293231838, 51.3566860269368]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2A_MSIL2A_20230303T103931_N0510_R008_T31UFT_20240818T160847.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-03T10:39:31.024000Z",
+        "completionDate": "2023-03-03T10:39:31.024000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2A",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 40188,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/03/S2A_MSIL2A_20230303T103931_N0510_R008_T31UFT_20240818T160847.SAFE/S2A_MSIL2A_20230303T103931_N0510_R008_T31UFT_20240818T160847-ql.jpg",
+        "updated": "2025-01-24T07:11:10.957689Z",
+        "published": "2025-01-24T06:58:49.631203Z",
+        "snowCover": 0,
+        "cloudCover": 58.603573,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E4.43619293231838,51.3566860269368 4.43612062512346,51.3544393902669 6.01125412259485,51.324523354786 6.07775792530945,52.3103669149941 4.84585238710492,52.3340796519923 4.80754627165975,52.244557622985 4.74558569927523,52.0988962904252 4.68455835810947,51.9532416520596 4.62354469703727,51.8075679714785 4.5626419411563,51.6618070846621 4.50199022884989,51.5159919534102 4.44174105317494,51.3701433574222 4.43619293231838,51.3566860269368\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [5.33703402011653, 51.8108397242437]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/03/S2A_MSIL2A_20230303T103931_N0510_R008_T31UFT_20240818T160847.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 8,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2A_20230303T103931_040188_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/e9fe18d9-b18c-4e2b-b0ea-d69558ea7cc9",
+            "mimeType": "application/octet-stream",
+            "size": 1035784396
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for e9fe18d9-b18c-4e2b-b0ea-d69558ea7cc9",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/e9fe18d9-b18c-4e2b-b0ea-d69558ea7cc9.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "17591b95-c7ca-4fb8-a793-83925fb60d77",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [4.33649692714025, 52.3413590150199],
+            [2.99970637088135, 52.3504731573947],
+            [2.99971272740982, 51.3632417078297],
+            [3.82009050666697, 51.3577226929919],
+            [3.87024297173523, 51.455410318987],
+            [3.94481778953654, 51.599418004072],
+            [4.01994755822611, 51.7434005957879],
+            [4.08634557158501, 51.8698548616035],
+            [4.09503647634086, 51.8864188969455],
+            [4.0994874169086, 51.8948565635461],
+            [4.17136952289088, 52.0312681516438],
+            [4.24769131652965, 52.1751176377761],
+            [4.32446489490628, 52.318917150115],
+            [4.33649692714025, 52.3413590150199]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230304T105849_N0510_R094_T31UET_20240819T132353.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-04T10:58:49.025000Z",
+        "completionDate": "2023-03-04T10:58:49.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31294,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/04/S2B_MSIL2A_20230304T105849_N0510_R094_T31UET_20240819T132353.SAFE/S2B_MSIL2A_20230304T105849_N0510_R094_T31UET_20240819T132353-ql.jpg",
+        "updated": "2025-01-24T12:44:44.583088Z",
+        "published": "2025-01-24T12:43:53.490536Z",
+        "snowCover": 0,
+        "cloudCover": 47.654286,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E4.33649692714025,52.3413590150199 2.99970637088135,52.3504731573947 2.99971272740982,51.3632417078297 3.82009050666697,51.3577226929919 3.87024297173523,51.455410318987 3.94481778953654,51.599418004072 4.01994755822611,51.7434005957879 4.08634557158501,51.8698548616035 4.09503647634086,51.8864188969455 4.0994874169086,51.8948565635461 4.17136952289088,52.0312681516438 4.24769131652965,52.1751176377761 4.32446489490628,52.318917150115 4.33649692714025,52.3413590150199\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [3.54841964354951, 51.8926040282281]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/04/S2B_MSIL2A_20230304T105849_N0510_R094_T31UET_20240819T132353.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 94,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230304T105849_031294_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/17591b95-c7ca-4fb8-a793-83925fb60d77",
+            "mimeType": "application/octet-stream",
+            "size": 650432657
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for 17591b95-c7ca-4fb8-a793-83925fb60d77",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/17591b95-c7ca-4fb8-a793-83925fb60d77.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "793865a6-9395-40b3-b15e-c39e628388da",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [3.86507982621233, 51.4453534767537],
+            [2.9997121758513, 51.4511822057936],
+            [2.99971821166918, 50.4637984017553],
+            [3.36730912591453, 50.4613564302801],
+            [3.43180144437249, 50.5906352876287],
+            [3.50169951963424, 50.730078077344],
+            [3.50360929140371, 50.7339024369866],
+            [3.57599729273893, 50.8780783772441],
+            [3.64893210032783, 51.0221939812428],
+            [3.658671293494, 51.0413311764456],
+            [3.72266483640443, 51.1672528774264],
+            [3.79627796379119, 51.3113403112032],
+            [3.86507982621233, 51.4453534767537]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230304T105849_N0510_R094_T31UES_20240819T132353.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-04T10:58:49.025000Z",
+        "completionDate": "2023-03-04T10:58:49.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31294,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/04/S2B_MSIL2A_20230304T105849_N0510_R094_T31UES_20240819T132353.SAFE/S2B_MSIL2A_20230304T105849_N0510_R094_T31UES_20240819T132353-ql.jpg",
+        "updated": "2025-01-22T15:08:01.316079Z",
+        "published": "2025-01-22T15:07:51.346272Z",
+        "snowCover": 0,
+        "cloudCover": 78.846025,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E3.86507982621233,51.4453534767537 2.9997121758513,51.4511822057936 2.99971821166918,50.4637984017553 3.36730912591453,50.4613564302801 3.43180144437249,50.5906352876287 3.50169951963424,50.730078077344 3.50360929140371,50.7339024369866 3.57599729273893,50.8780783772441 3.64893210032783,51.0221939812428 3.658671293494,51.0413311764456 3.72266483640443,51.1672528774263 3.79627796379119,51.3113403112032 3.86507982621233,51.4453534767537\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [3.32404922292916, 51.021888134812]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/04/S2B_MSIL2A_20230304T105849_N0510_R094_T31UES_20240819T132353.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 94,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230304T105849_031294_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/793865a6-9395-40b3-b15e-c39e628388da",
+            "mimeType": "application/octet-stream",
+            "size": 410600288
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for 793865a6-9395-40b3-b15e-c39e628388da",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/793865a6-9395-40b3-b15e-c39e628388da.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "c31787f6-ed3d-4539-8c46-8324fb10af5a",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [1.5315289025883, 52.3413478028532],
+            [1.56330512054153, 51.3544323483941],
+            [3.14018879864438, 51.3631578430335],
+            [3.14329076675621, 52.3503862837333],
+            [1.5315289025883, 52.3413478028532]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230304T105849_N0510_R094_T31UDT_20240819T132353.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-04T10:58:49.025000Z",
+        "completionDate": "2023-03-04T10:58:49.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31294,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/04/S2B_MSIL2A_20230304T105849_N0510_R094_T31UDT_20240819T132353.SAFE/S2B_MSIL2A_20230304T105849_N0510_R094_T31UDT_20240819T132353-ql.jpg",
+        "updated": "2025-01-22T15:10:06.733693Z",
+        "published": "2025-01-22T15:09:52.913653Z",
+        "snowCover": 0,
+        "cloudCover": 41.378647,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E1.53152890258829,52.3413478028532 1.56330512054153,51.3544323483941 3.14018879864438,51.3631578430335 3.14329076675621,52.3503862837333 1.53152890258829,52.3413478028532\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [2.34456823169006, 51.8541307198797]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/04/S2B_MSIL2A_20230304T105849_N0510_R094_T31UDT_20240819T132353.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 94,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230304T105849_031294_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/c31787f6-ed3d-4539-8c46-8324fb10af5a",
+            "mimeType": "application/octet-stream",
+            "size": 941068657
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for c31787f6-ed3d-4539-8c46-8324fb10af5a",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/c31787f6-ed3d-4539-8c46-8324fb10af5a.json"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "f87b0258-8733-4d38-a4bd-9554a8a42fe1",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [1.56054785009126, 51.4423452529282],
+            [1.59072158560763, 50.4552653396105],
+            [3.13751249475806, 50.4637171677759],
+            [3.14045795769133, 51.4510980782588],
+            [1.56054785009126, 51.4423452529282]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "SENTINEL-2",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "parentIdentifier": null,
+        "title": "S2B_MSIL2A_20230304T105849_N0510_R094_T31UDS_20240819T132353.SAFE",
+        "description": "The Copernicus Sentinel-2 mission consists of two polar-orbiting satellites that are positioned in the same sun-synchronous orbit, with a phase difference of 180°. It aims to monitor changes in land surface conditions. The satellites have a wide swath width (290 km) and a high revisit time. Sentinel-2 is equipped with an optical instrument payload that samples 13 spectral bands: four bands at 10 m, six bands at 20 m and three bands at 60 m spatial resolution [https://dataspace.copernicus.eu/explore-data/data-collections/sentinel-data/sentinel-2].",
+        "organisationName": null,
+        "startDate": "2023-03-04T10:58:49.025000Z",
+        "completionDate": "2023-03-04T10:58:49.025000Z",
+        "productType": "S2MSI2A",
+        "processingLevel": "S2MSI2A",
+        "platform": "S2B",
+        "instrument": "MSI",
+        "resolution": 0,
+        "sensorMode": "INS-NOBS",
+        "orbitNumber": 31294,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Sentinel-2/MSI/L2A_N0500/2023/03/04/S2B_MSIL2A_20230304T105849_N0510_R094_T31UDS_20240819T132353.SAFE/S2B_MSIL2A_20230304T105849_N0510_R094_T31UDS_20240819T132353-ql.jpg",
+        "updated": "2025-01-22T15:08:37.512152Z",
+        "published": "2025-01-22T15:08:21.497742Z",
+        "snowCover": 0,
+        "cloudCover": 79.074782,
+        "gmlgeometry": "\u003Cgml:Polygon srsName=\"EPSG:4326\"\u003E\u003Cgml:outerBoundaryIs\u003E\u003Cgml:LinearRing\u003E\u003Cgml:coordinates\u003E1.56054785009126,51.4423452529282 1.59072158560763,50.4552653396105 3.13751249475806,50.4637171677759 3.14045795769133,51.4510980782588 1.56054785009126,51.4423452529282\u003C/gml:coordinates\u003E\u003C/gml:LinearRing\u003E\u003C/gml:outerBoundaryIs\u003E\u003C/gml:Polygon\u003E",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [2.35730160726344, 50.9548494849646]
+        },
+        "productIdentifier": "/eodata/Sentinel-2/MSI/L2A_N0500/2023/03/04/S2B_MSIL2A_20230304T105849_N0510_R094_T31UDS_20240819T132353.SAFE",
+        "orbitDirection": null,
+        "timeliness": null,
+        "relativeOrbitNumber": 94,
+        "processingBaseline": 5.1,
+        "missionTakeId": "GS2B_20230304T105849_031294_N05.10",
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/f87b0258-8733-4d38-a4bd-9554a8a42fe1",
+            "mimeType": "application/octet-stream",
+            "size": 937538982
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for f87b0258-8733-4d38-a4bd-9554a8a42fe1",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/SENTINEL-2/f87b0258-8733-4d38-a4bd-9554a8a42fe1.json"
+          }
+        ]
+      }
+    }
+  ]
+}

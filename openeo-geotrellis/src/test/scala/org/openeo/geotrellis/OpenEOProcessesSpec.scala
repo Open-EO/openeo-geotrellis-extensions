@@ -37,7 +37,7 @@ import org.openeo.geotrellis.file.Sentinel2RadiometryPyramidFactory
 import org.openeo.geotrellis.geotiff.{ContextSeq, saveRDD, saveRDDTemporal}
 import org.openeo.geotrellis.layers.FileLayerProviderTest
 import org.openeo.geotrellis.testutil.stac._
-import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitioner, SpaceTimeByMonthPartitioner, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner}
+import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitionerReduceZ, DatacubeSupport, SpaceTimeByMonthPartitioner, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner}
 import org.openeo.sparklisteners.GetInfoSparkListener
 
 import java.io.File
@@ -193,6 +193,66 @@ object Constant1Partitioner extends PartitionerIndex[SpaceTimeKey] {
 }
 
 class OpenEOProcessesSpec extends RasterMatchers {
+
+  @Test
+  def sparseSpaceTimePartitionerEqualityIncludesIndicesForOldAndNewPartitionTargets(): Unit = {
+    val candidateKeys = for {
+      day <- 0 until 5
+      col <- 0 until 32
+      row <- 0 until 32
+    } yield SpaceTimeKey(col, row, day.toLong * 24 * 60 * 60 * 1000)
+
+    val bounds = KeyBounds(SpaceTimeKey(0, 0, 0L), SpaceTimeKey(31, 31, 4L * 24 * 60 * 60 * 1000))
+    val spark = OpenEOProcessesSpec.sc
+    val reductionsByLimit = Seq(64, 500).map { maxPartitionSizeMb =>
+      maxPartitionSizeMb -> DatacubeSupport.optimalReductionForSparseKeys(
+        candidateKeys, maxPartitionSizeMb, 128 * 128, 32, 2
+      )._1
+    }.toMap
+    assertNotEquals(reductionsByLimit(64), reductionsByLimit(500),
+      "The 64 MB and former 500 MB limits should exercise different sparse partition layouts")
+
+    Seq(64, 500).foreach { maxPartitionSizeMb =>
+      val reduction = reductionsByLimit(maxPartitionSizeMb)
+      val indexedKeys = candidateKeys.map(key => (SparseSpaceTimePartitioner.toIndex(key, reduction), key))
+      val distinctIndices = indexedKeys.map(_._1).distinct.sorted
+      assertTrue(distinctIndices.length >= 3)
+
+      val sourceIndex = new SparseSpaceTimePartitioner(distinctIndices.take(2).toArray, reduction)
+      val targetIndex = new SparseSpaceTimePartitioner(distinctIndices.slice(1, 3).toArray, reduction)
+      assertTrue(!sourceIndex.equals(targetIndex), s"Different sparse indices must not compare equal at $maxPartitionSizeMb MB")
+      assertEquals(sourceIndex.hashCode(), new SparseSpaceTimePartitioner(distinctIndices.take(2).toArray, reduction).hashCode())
+
+      val sharedIndex = distinctIndices(1)
+      val sharedKey = indexedKeys.find(_._1 == sharedIndex).get._2
+      val sourcePartitioner = SpacePartitioner[SpaceTimeKey](bounds)(implicitly, implicitly, sourceIndex)
+      val targetPartitioner = SpacePartitioner[SpaceTimeKey](bounds)(implicitly, implicitly, targetIndex)
+      assertTrue(sourcePartitioner.getPartition(sharedKey) != targetPartitioner.getPartition(sharedKey))
+
+      val extent = Extent(0, 0, 32, 32)
+      val metadata = TileLayerMetadata(
+        DoubleConstantNoDataCellType,
+        LayoutDefinition(extent, TileLayout(32, 32, 1, 1)),
+        extent,
+        LatLng,
+        bounds
+      )
+      val keysInSharedRegion = indexedKeys.filter(_._1 == sharedIndex).map(_._2).distinct
+      val input = ContextRDD(spark.parallelize(keysInSharedRegion.map(_ -> 1), 1).partitionBy(sourcePartitioner), metadata)
+      val transformed = ContextRDD(input.mapPartitions(
+        _.map { case (key, value) => (key, value) },
+        preservesPartitioning = true
+      ), metadata)
+      val repartitioned = targetPartitioner(transformed)
+      val placements = repartitioned.mapPartitionsWithIndex { (partition, records) =>
+        records.map { case (key, _) => (partition, targetPartitioner.getPartition(key)) }
+      }.collect()
+
+      assertEquals(keysInSharedRegion.size, placements.length, s"No keys may be lost at $maxPartitionSizeMb MB")
+      assertTrue(placements.forall { case (actual, expected) => actual == expected },
+        s"Shared keys must be routed by the target sparse index at $maxPartitionSizeMb MB")
+    }
+  }
 
   def time[R](block: => R): R = {
     val t0 = System.nanoTime()
@@ -592,7 +652,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
     // Compare to reference tile.
     saveRDD(resultCube.toSpatial(times.head),2, "groupByGeometry_2017-01-15_actual.tif", 6, Some(datacube.metadata.extent))
     val actualRaster = GeoTiffRasterSource("groupByGeometry_2017-01-15_actual.tif").read().get
-    val referenceRaster = GeoTiffRasterSource("https://artifactory.vgt.vito.be/artifactory/testdata-public/openeo/geotrellis_extrensions/testGroupAndMaskByGeometry.tif").read().get
+    val referenceRaster = GeoTiffRasterSource("../testdata/org/openeo/geotrellis/OpenEOProcessesSpec/testGroupAndMaskByGeometry.tif").read().get
     assertRastersEqual(referenceRaster, actualRaster)
 
     // Visualize RDD.
@@ -1209,6 +1269,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
     def runONNX(path: String, tile: ArrayMultibandTile, expectedBands: Seq[Array[Int]], expectedType: CellType, expectedNBands:Int=1): Unit = {
       val model =
         if (path.startsWith("http")) path
+        else if (path.startsWith("../")) path
         else getClass.getResource(path).getPath
       val datacube = TileLayerRDDBuilders.createMultibandTileLayerRDD(OpenEOProcessesSpec.sc, tile, new TileLayout(layoutCols, layoutRows, tile.cols/layoutCols, tile.rows/layoutRows))
       val resultCube = onnx.predictONNXModel(datacube,model)
@@ -1276,7 +1337,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
       Seq(resultArray(3),resultArray(1)),ShortConstantNoDataCellType, 2
     )
     // test download model
-    runONNX("https://artifactory.vgt.vito.be:443/auxdata-public/openeo/test_model.onnx",
+    runONNX("../testdata/org/openeo/geotrellis/OpenEOProcessesSpec/test_model.onnx",
       new ArrayMultibandTile(Array(tileFloat(4))),
       Seq(resultArray(0)), FloatConstantNoDataCellType
     )
@@ -1310,7 +1371,8 @@ class OpenEOProcessesSpec extends RasterMatchers {
     def runONNX(path: String, datacube:  MultibandTileLayerRDD[SpaceTimeKey], expectedBands: Seq[Array[Int]], expectedType: CellType, expectedNBands:Int=1): Unit = {
       val model =
         if (path.startsWith("http")) path
-       else getClass.getResource(path).getPath
+        else if (path.startsWith("../testdata/")) new File(path).getAbsolutePath
+        else getClass.getResource(path).getPath
       val resultCube = onnx.predictONNXModel(datacube,model)
       assertEquals(expectedType, resultCube.metadata.cellType)
 
@@ -1379,7 +1441,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
       Seq(resultArray(3),resultArray(1)),ShortConstantNoDataCellType, 2
     )
     // test download model
-    runONNX("https://artifactory.vgt.vito.be:443/auxdata-public/openeo/test_model.onnx",
+    runONNX("../testdata/org/openeo/geotrellis/OpenEOProcessesSpec/test_model.onnx",
       datacubeOneBand(tileFloat(4), tileSize),
       Seq(resultArray(0)), FloatConstantNoDataCellType
     )
@@ -1559,8 +1621,8 @@ class OpenEOProcessesSpec extends RasterMatchers {
     assertTrue(retiled.partitioner.get.isInstanceOf[SpacePartitioner[SpatialKey]],
       s"Expected SpacePartitioner[SpatialKey], got ${retiled.partitioner.get.getClass.getSimpleName}")
     val idx = retiled.partitioner.get.asInstanceOf[SpacePartitioner[SpatialKey]].index
-    assertTrue(idx.isInstanceOf[ConfigurableSpatialPartitioner],
-      s"Expected ConfigurableSpatialPartitioner, got ${idx.getClass.getSimpleName}")
+    assertTrue(idx.isInstanceOf[ConfigurableSpatialPartitionerReduceZ],
+      s"Expected ConfigurableSpatialPartitionerReduceZ, got ${idx.getClass.getSimpleName}")
   }
 
   @Test

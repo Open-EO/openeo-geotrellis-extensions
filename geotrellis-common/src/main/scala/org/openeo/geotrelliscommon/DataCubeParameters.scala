@@ -9,6 +9,18 @@ import org.openeo.geotrelliscommon.UdfLanguage.UdfLanguage
 import java.util
 import java.util.Collections
 
+/**
+ * Base type for extra, process-specific processing parameters that can be attached to
+ * [[DataCubeParameters]] (e.g. to pass openEO process arguments down to a
+ * `RasterSourceProvider` that implements that process).
+ *
+ * There can be multiple concrete variants - one per openEO process that needs extra
+ * parameters beyond what [[DataCubeParameters]] already covers - so consumers should
+ * pattern-match on (or otherwise check the type of) the concrete implementation they
+ * expect, e.g. `SarBackscatterParameters` for the `sar_backscatter` process.
+ */
+trait ExtraProcessingParameters extends Serializable
+
 //noinspection ScalaUnusedSymbol
 class DataCubeParameters extends Serializable {
   var tileSize: Int = 256
@@ -29,6 +41,13 @@ class DataCubeParameters extends Serializable {
   var useRasterSourceProviders: Boolean = true
   var loadPerProduct: Boolean = false
   var rasterSource: Option[String] = Option.empty
+
+  /**
+   * Whether the layout (tile size and grid anchored at the global extent) must be used exactly as configured.
+   * Prevents the automatic tile size reduction for small extents, which would otherwise give e.g. a single shard
+   * of a larger job a different tile size than the other shards.
+   */
+  var fixedLayout: Boolean = false
 
   /**
    * A maximum size in megabytes that output partitions should have. Not all code paths support this yet.
@@ -54,7 +73,14 @@ class DataCubeParameters extends Serializable {
    */
   var syntheticDataOverride: Option[SyntheticDataOverride] = None
 
-  override def toString = s"DataCubeParameters($tileSize, $maskingStrategyParameters, $layoutScheme, $partitionerTemporalResolution, $partitionerIndexReduction, $maskingCube, $resampleMethod, $pixelBufferX, $pixelBufferY, $noResampleOnRead, $useNewFeatureExtentIntersection, $useNewFeatureExtentIntersection2)"
+  /**
+   * Extra, process-specific processing parameters (e.g. `sar_backscatter` arguments),
+   * to be interpreted by whichever `RasterSourceProvider` implements that process.
+   * See [[ExtraProcessingParameters]] for the available concrete variants.
+   */
+  var extraProcessingParameters: Option[ExtraProcessingParameters] = None
+
+  override def toString = s"DataCubeParameters($tileSize, $maskingStrategyParameters, $layoutScheme, $partitionerTemporalResolution, $partitionerIndexReduction, $maskingCube, $resampleMethod, $pixelBufferX, $pixelBufferY, $noResampleOnRead, $useNewFeatureExtentIntersection, $useNewFeatureExtentIntersection2, $extraProcessingParameters)"
 
   def setPartitionerIndexReduction(reduction:Int): Unit = {
     if (reduction < 0) {
@@ -66,6 +92,7 @@ class DataCubeParameters extends Serializable {
   def setPartitionerTemporalResolution(res:String): Unit = partitionerTemporalResolution = res
   def setLayoutScheme(scheme:String): Unit = layoutScheme = scheme
   def setTileSize(size:Int): Unit = tileSize = size
+  def setFixedLayout(fixed: Boolean): Unit = fixedLayout = fixed
 
   def setMaxPartitionSize(size: Int): Unit = {
     if (size > 0) {
@@ -128,6 +155,10 @@ class DataCubeParameters extends Serializable {
 
   def setSyntheticDataOverride(syntheticData: SyntheticDataOverride): Unit = {
     syntheticDataOverride = Some(syntheticData)
+  }
+
+  def setExtraProcessingParameters(params: ExtraProcessingParameters): Unit = {
+    extraProcessingParameters = Some(params)
   }
 }
 

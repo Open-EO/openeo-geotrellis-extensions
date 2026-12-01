@@ -46,7 +46,7 @@
         <dependency>
             <groupId>org.openeo</groupId>
             <artifactId>openeo-opensearch-client_2.13</artifactId>
-            <version>${openeo-opensearch-client.version}</version>
+            <version>${project.version}</version>
         </dependency>
         <dependency>
             <groupId>org.locationtech.geotrellis</groupId>
@@ -183,12 +183,6 @@
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-params</artifactId>
             <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.codehaus.jackson</groupId>
-            <artifactId>jackson-mapper-asl</artifactId>
-            <version>1.9.13</version>
-            <scope>runtime</scope>
         </dependency>
     </dependencies>
     <dependencyManagement>
