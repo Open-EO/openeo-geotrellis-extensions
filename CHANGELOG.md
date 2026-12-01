@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- The `openeo-opensearch-client` library (formerly the separate [Open-EO/openeo-opensearch-client](https://github.com/Open-EO/openeo-opensearch-client) repository, moved from its `master` at `b34bfff6`) is now the `openeo-opensearch-client` module of this repository and shares its version (`${revision}`). Packages (`org.openeo.opensearch.*`) and the artifactId (`openeo-opensearch-client_2.13`) are unchanged, and it is still shaded into `geotrellis-extensions`. Changes to the client and to its users can now go into a single PR, and the client is built with this repository's Scala, GeoTrellis and AWS SDK versions.
+
 ### Fixed
 
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` and `compute_generic_timeseries_from_spatial_datacube`: added overloads taking a `SparkAggregateScriptBuilder` together with `output_path`, `output_format` and `output_filesystem`. The Python driver's `aggregate_spatial` always passes a process-graph builder, so the parquet/distributed options were unreachable without them ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).

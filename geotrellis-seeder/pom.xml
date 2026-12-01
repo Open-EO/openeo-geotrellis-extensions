@@ -46,7 +46,7 @@
         <dependency>
             <groupId>org.openeo</groupId>
             <artifactId>openeo-opensearch-client_2.13</artifactId>
-            <version>${openeo-opensearch-client.version}</version>
+            <version>${project.version}</version>
         </dependency>
         <dependency>
             <groupId>org.locationtech.geotrellis</groupId>
