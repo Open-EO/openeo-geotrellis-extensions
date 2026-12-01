@@ -104,6 +104,26 @@ class PackageTest {
     assertArrayEquals(Array(256, 512), stacAsset.get("proj:shape").asInstanceOf[Array[Int]])
   }
 
+  @Test
+  def itemGeometryHasCounterClockwiseExteriorRing(): Unit = {
+    for (crs <- Seq(geotrellis.proj4.LatLng, geotrellis.proj4.CRS.fromEpsgCode(32631))) {
+      val extent = if (crs == geotrellis.proj4.LatLng) Extent(0, 0, 4, 4) else Extent(500000, 5000000, 600000, 5100000)
+      val geometry = Item("id", datetime = null, projectedExtent = ProjectedExtent(extent, crs),
+        assets = java.util.Collections.singletonMap("openEO", asset(FloatCellType))).toStacMap
+        .get("geometry").asInstanceOf[java.util.Map[String, Any]]
+      val ring = geometry.get("coordinates").asInstanceOf[java.util.List[java.util.List[java.util.List[Double]]]].get(0)
+      assertEquals(5, ring.size())
+      assertEquals(ring.get(0), ring.get(4))
+
+      // shoelace formula: positive for counter-clockwise
+      val signedArea = (0 until 4).map { i =>
+        val (a, b) = (ring.get(i), ring.get(i + 1))
+        a.get(0) * b.get(1) - b.get(0) * a.get(1)
+      }.sum
+      assertTrue(signedArea > 0, s"exterior ring should be counter-clockwise for $crs")
+    }
+  }
+
   private def itemProperties(startDatetime: String, endDatetime: String): java.util.Map[String, Any] =
     Item("id", datetime = null, projectedExtent = ProjectedExtent(Extent(0, 0, 1, 1), geotrellis.proj4.LatLng),
       assets = java.util.Collections.singletonMap("openEO", asset(FloatCellType)),

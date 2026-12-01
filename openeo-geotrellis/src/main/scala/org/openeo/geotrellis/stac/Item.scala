@@ -30,7 +30,10 @@ case class Item(id: String, datetime: String, projectedExtent: ProjectedExtent, 
 
   /** `bbox` as a polygon in EPSG:4326, with a counter-clockwise exterior ring as RFC 7946 (GeoJSON) recommends. */
   private def polygon4326: Polygon = {
-    val polygon = bbox.toPolygon()
+    // Extent.toPolygon() is clockwise
+    val polygon = Polygon(
+      Point(bbox.xmin, bbox.ymin), Point(bbox.xmax, bbox.ymin), Point(bbox.xmax, bbox.ymax),
+      Point(bbox.xmin, bbox.ymax), Point(bbox.xmin, bbox.ymin))
     if (crs == LatLng) polygon else polygon.reproject(crs, LatLng)
   }
 
