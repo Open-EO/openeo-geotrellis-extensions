@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- The `openeo-opensearch-client` library (formerly the separate [Open-EO/openeo-opensearch-client](https://github.com/Open-EO/openeo-opensearch-client) repository, moved from its `master` at `b34bfff6`) is now the `openeo-opensearch-client` module of this repository and shares its version (`${revision}`). Packages (`org.openeo.opensearch.*`) and the artifactId (`openeo-opensearch-client_2.13`) are unchanged, and it is still shaded into `geotrellis-extensions`. Changes to the client and to its users can now go into a single PR, and the client is built with this repository's Scala, GeoTrellis and AWS SDK versions.
+
 ### Fixed
 
 - `openeo-logging`: `log4j-layout-template-json` and `log4j-core` are pinned to 2.24.3 (the log4j version shipped by Spark 4.0.x) again. The 2.25.4 layout introduced in #978 failed on Spark's log4j-core 2.24.3 with `NoClassDefFoundError: org/apache/logging/log4j/core/util/internal/instant/InstantFormatter`, so JSON logging was not initialised on YARN ([#1004](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1004)).

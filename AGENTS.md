@@ -20,6 +20,7 @@ appear in a code path depending on prior processes.
 |---|---|
 | `openeo-geotrellis` | Main module: processes (`OpenEOProcesses`, `OpenEOProcessScriptBuilder`), layer providers, file writers (GTiff/NetCDF/Zarr), UDFs (JEP) |
 | `geotrellis-common` | Shared types, e.g. `DataCubeParameters`, `TestConditions` |
+| `openeo-opensearch-client` | OpenSearch/STAC/Oscars/Creodias catalog clients (`org.openeo.opensearch.*`); built before `geotrellis-common`, which depends on it |
 | `sar-terrain-correction` | Native `sar_backscatter` implementation |
 | `geotrellis-extensions` | Shaded jar used by the Python driver |
 | `openeo-dependencies` | Shaded third-party dependency jar |
