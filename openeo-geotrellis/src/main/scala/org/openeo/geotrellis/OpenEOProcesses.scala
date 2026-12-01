@@ -23,7 +23,8 @@ import geotrellis.vector._
 import org.apache.spark.broadcast.Broadcast
 import org.apache.spark.rdd._
 import org.apache.spark.resource.ResourceProfile
-import org.apache.spark.{Partitioner, SparkContext, SparkEnv, TaskContext}
+import org.apache.spark.storage.StorageLevel
+import org.apache.spark.{HashPartitioner, Partitioner, SparkContext, SparkEnv, TaskContext}
 import org.locationtech.jts.geom.TopologyException
 import org.locationtech.jts.geom.util.GeometryFixer
 import org.locationtech.jts.operation.union.UnaryUnionOp
@@ -34,6 +35,7 @@ import org.openeo.geotrellis.focal._
 import org.openeo.geotrellis.netcdf.NetCDFRDDWriter.ContextSeq
 import org.openeo.geotrelliscommon.DatacubeSupport.maybePartitionerIndex
 import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ByTileSpatialPartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitionerReduceZ, DatacubeSupport, FFTConvolve, LegacySCLConvolutionFilter, OpenEORasterCube, OpenEORasterCubeMetadata, SCLConvolutionFilter, SCLMaskFilter, SpaceTimeByMonthPartitioner, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner, SparseSpatialPartitioner, SpatialKeysProvider}
+import org.openeo.logging.JsonLayout
 import org.slf4j.LoggerFactory
 
 import java.io.File
@@ -1329,54 +1331,116 @@ class OpenEOProcesses extends Serializable {
     val mergedLayout = updatedMetadata.layout
 
     val resampledLeft = resampleCubeSpatial(leftCube,updatedMetadata, leftCube.partitioner,NearestNeighbor)._2
-    val rightPartitioner = mergeTargetPartitioner(rightCube.partitioner, rightMd.layout == mergedLayout && rightMd.crs == targetCrs, GeneralUtils.toSpatialBounds(updatedMetadata.bounds))
+    val rightPartitioner = mergeTargetPartitioner(rightCube.partitioner, rightMd, targetCrs, mergedLayout, GeneralUtils.toSpatialBounds(updatedMetadata.bounds))
     val resampledRight = resampleCubeSpatial_spatial(rightCube,targetCrs,mergedLayout,ResampleMethods.NearestNeighbor,rightPartitioner)._2
     checkMetadataCompatible(resampledLeft.metadata,resampledRight.metadata)
+
+    // The left cube is evaluated by the join and again to find the tiles that only exist in the right cube: without
+    // keys in its partitioner (that includes ByTileSpacetimePartitioner), persist it so that this happens only once.
+    val leftKeys = findTrustedPartitionerKeys(resampledLeft)
+    if (leftKeys.isEmpty) persistIfNotCached(resampledLeft, "merge_cubes: left cube")
 
     // Outer join: every spacetime key of the left cube is kept, tiles of the right cube at spatial keys without
     // left data are replicated over the timestamps of the left cube.
     val leftJoined = leftJoinSpacetimeSpatial(resampledLeft, resampledRight, leftOuterJoin = true).mapValues { case (l, r) => (Option(l), r) }
-    val joined = withRightOnlyTiles(leftJoined, resampledLeft, resampledRight) 
+    val joined = withRightOnlyTiles(leftJoined, resampledLeft, leftKeys, resampledRight)
     // the left operand of merge_cubes comes first, both for the band order and for the overlap resolver
     if (swapOperands) mergeCubesGeneric(joined.mapValues(_.swap), operator, updatedMetadata, rightCube, leftCube)
     else mergeCubesGeneric(joined, operator, updatedMetadata, leftCube, rightCube)
   }
 
-  /**   
-   * Adds the tiles of the spatial cube `right` at spatial keys where the spacetime cube `left` has no tiles to `joined`,   
-   * replicated over all timestamps of `left`, as (None, Some(right)). Both cubes must be in the same layout.   
-   * Returns `joined` unchanged if there are no such tiles. The partitioner of `joined` is kept.   
+  /**
+   * Adds the tiles of the spatial cube `right` at spatial keys where the spacetime cube `left` has no tiles to `joined`,
+   * replicated over all timestamps of `left`, as (None, Some(right)). Both cubes must be in the same layout.
+   * Returns `joined` unchanged if there are no such tiles. The partitioner of `joined` is kept.
+   * `leftKeys` are the keys of `left` if its partitioner lists them; otherwise they are determined lazily (and `left`
+   * should be persisted by the caller). Does not collect any keys on the driver,
+   * see https://github.com/Open-EO/openeo-geotrellis-extensions/issues/999.
    */
   private def withRightOnlyTiles(
                                   joined: RDD[(SpaceTimeKey, (Option[MultibandTile], Option[MultibandTile]))],
-                                  left: MultibandTileLayerRDD[SpaceTimeKey], 
+                                  left: MultibandTileLayerRDD[SpaceTimeKey],
+                                  leftKeys: Option[Array[SpaceTimeKey]],
                                   right: MultibandTileLayerRDD[SpatialKey]
                                 ): RDD[(SpaceTimeKey, (Option[MultibandTile], Option[MultibandTile]))] = {
-    val sc = left.sparkContext
-    sc.setJobDescription(s"Merge cubes: get keys of ${right.name}")
-    val rightKeys = right.keys.collect().toSet
-    if (rightKeys.isEmpty) {
-      sc.clearJobGroup()
-      return joined
+    logger.debug(JsonLayout.DEVELOPER, s"merge_cubes: finding the tiles that only exist in spatial cube ${right.name} for spacetime cube ${left.name}: " +
+      leftKeys.map(keys => s"${keys.length} keys of the partitioner are known, no persist and no Spark job needed")
+        .getOrElse(s"keys are not known, using subtractByKey and persisted cubes (left storage level: ${left.getStorageLevel})"))
+
+    val extra = leftKeys match {
+      case Some(keys) => rightOnlyTilesForKnownLeftKeys(right, keys)
+      case None => Some(rightOnlyTilesWithoutCollect(left, right))
     }
-    sc.setJobDescription(s"Merge cubes: get keys of ${left.name}")
-    val leftKeys = findPartitionerKeys(left).getOrElse(left.keys.collect())
-    sc.clearJobGroup()
 
-    val timestamps = leftKeys.map(_.temporalKey).distinct
-    val rightOnlyKeys = rightKeys -- leftKeys.map(_.spatialKey)
-    if (timestamps.isEmpty || rightOnlyKeys.isEmpty) return joined
-
-    val extra = right
-      .filter { case (key, _) => rightOnlyKeys.contains(key) }
-      .flatMap { case (key, tile) => timestamps.map(t => (SpaceTimeKey(key, t), (Option.empty[MultibandTile], Option(tile)))) }
-
-    joined.partitioner match {
-      // partitioning with the same partitioner lets Spark use a PartitionerAwareUnionRDD, which keeps the partitioner
-      case Some(partitioner) => joined.union(extra.partitionBy(partitioner))
-      case None => joined.union(extra)
+    extra match {
+      case None => joined
+      case Some(extra) => joined.partitioner match {
+        // partitioning with the same partitioner lets Spark use a PartitionerAwareUnionRDD, which keeps the partitioner
+        case Some(partitioner) => joined.union(extra.partitionBy(partitioner))
+        case None => joined.union(extra)
+      }
     }
   }
+
+  /** The keys of the partitioner of `cube`, unless they are inconsistent with the bounds of the cube. */
+  private def findTrustedPartitionerKeys(cube: MultibandTileLayerRDD[SpaceTimeKey]): Option[Array[SpaceTimeKey]] =
+    findPartitionerKeys(cube).filter { keys =>
+      cube.metadata.bounds match {
+        case bounds: KeyBounds[SpaceTimeKey] => keys.forall(bounds.includes(_))
+        case _ => false
+      }
+    }
+
+  /** Without a Spark job: the keys of the left cube are known from its partitioner. */
+  private def rightOnlyTilesForKnownLeftKeys(right: MultibandTileLayerRDD[SpatialKey], leftKeys: Array[SpaceTimeKey]): Option[RDD[(SpaceTimeKey, (Option[MultibandTile], Option[MultibandTile]))]] = {
+    val timestamps = leftKeys.map(_.temporalKey).distinct
+    val leftSpatialKeys = leftKeys.map(_.spatialKey).toSet
+    // the keys of a partitioner cover the keys of its cube
+    val everyRightKeyInLeft = findPartitionerSpatialKeys(right).exists(_.forall(leftSpatialKeys.contains))
+    if (timestamps.isEmpty || everyRightKeyInLeft) None
+    else {
+      val leftSpatialKeysBc = right.sparkContext.broadcast(leftSpatialKeys)
+      Some(right
+        .filter { case (key, _) => !leftSpatialKeysBc.value.contains(key) }
+        .flatMap { case (key, tile) => timestamps.map(t => (SpaceTimeKey(key, t), (Option.empty[MultibandTile], Option(tile)))) })
+    }
+  }
+
+  /**
+   * The keys of the left cube are not known upfront. Collecting them on the driver costs a Spark job that evaluates the
+   * whole lineage of the cube, so everything stays lazy: the (small) key summaries per partition of the left cube are
+   * combined by the tasks of the merge itself. The right cube is persisted because it is also used by the join.
+   */
+  private def rightOnlyTilesWithoutCollect(left: MultibandTileLayerRDD[SpaceTimeKey], right: MultibandTileLayerRDD[SpatialKey]): RDD[(SpaceTimeKey, (Option[MultibandTile], Option[MultibandTile]))] = {
+    persistIfNotCached(left, "merge_cubes: left cube")
+    persistIfNotCached(right, "merge_cubes: right cube")
+
+    val keySummaries = left.keys.mapPartitions { keys =>
+      val spatialKeys = mutable.Set[SpatialKey]()
+      val temporalKeys = mutable.Set[TemporalKey]()
+      keys.foreach { key =>
+        spatialKeys += key.spatialKey
+        temporalKeys += key.temporalKey
+      }
+      Iterator.single((spatialKeys.toSet, temporalKeys.toSet))
+    }.persist(StorageLevel.MEMORY_ONLY)
+
+    val leftSpatialKeys = keySummaries.flatMap { case (spatialKeys, _) => spatialKeys }.map(key => (key, true))
+    // a cartesian product reads this RDD for every right-only tile, hence the persist
+    val timestamps = keySummaries.flatMap { case (_, temporalKeys) => temporalKeys }.distinct(1).persist(StorageLevel.MEMORY_ONLY)
+
+    // not the partitioner of the right cube, because it may not accept the keys of the left cube
+    right.subtractByKey(leftSpatialKeys, new HashPartitioner(right.getNumPartitions))
+      .cartesian(timestamps)
+      .map { case ((key, tile), timestamp) => (SpaceTimeKey(key, timestamp), (Option.empty[MultibandTile], Option(tile))) }
+  }
+
+  /** Persists `rdd` (unless it is already) and names it, if it has no name yet, so it can be recognized in the Spark UI. */
+  private def persistIfNotCached(rdd: RDD[_], name: String): Unit =
+    if (rdd.getStorageLevel == StorageLevel.NONE) {
+      if (rdd.name == null) rdd.setName(name)
+      rdd.persist(StorageLevel.MEMORY_AND_DISK)
+    }
 
   def checkMetadataCompatible[_](left:TileLayerMetadata[_],right:TileLayerMetadata[_]): Unit = {
     if(!left.layout.equals(right.layout)) {
@@ -1389,13 +1453,16 @@ class OpenEOProcesses extends Serializable {
 
   /**
    * Partitioner for a spatial cube that is resampled into the (merged) layout of a merge_cubes result.
-   * An existing partitioner is defined on the old key numbering, so it is rebuilt on the target bounds if the layout changed.
+   * An existing partitioner is defined on the old key numbering, so it is rebuilt on the target bounds if the layout
+   * changed. The keys of a sparse index are mapped to the target layout, so that they remain usable.
    */
-  private def mergeTargetPartitioner(partitioner: Option[Partitioner], layoutUnchanged: Boolean, targetBounds: Bounds[SpatialKey]): Partitioner = {
-    if (layoutUnchanged) partitioner.orNull
+  private def mergeTargetPartitioner(partitioner: Option[Partitioner], sourceMetadata: TileLayerMetadata[SpatialKey], targetCrs: CRS, targetLayout: LayoutDefinition, targetBounds: Bounds[SpatialKey]): Partitioner = {
+    if (sourceMetadata.layout == targetLayout && sourceMetadata.crs == targetCrs) partitioner.orNull
     else partitioner match {
       case Some(sp: SpacePartitioner[SpatialKey]) if !sp.index.isInstanceOf[SparseSpaceOnlyPartitioner] && targetBounds.nonEmpty =>
-        SpacePartitioner[SpatialKey](targetBounds)(implicitly, implicitly, sp.index)
+        val remapSpatialKey = org.openeo.geotrellis.reproject.TileRDDReproject.spatialKeyRemapper(sourceMetadata.layout, sourceMetadata.crs, targetLayout, targetCrs)
+        val targetIndex = org.openeo.geotrellis.reproject.TileRDDReproject.retargetPartitionerIndex(sp.index, remapSpatialKey)
+        SpacePartitioner[SpatialKey](targetBounds)(implicitly, implicitly, targetIndex)
       case _ if targetBounds.nonEmpty => SpacePartitioner[SpatialKey](targetBounds)
       case _ => null
     }
@@ -1408,7 +1475,7 @@ class OpenEOProcesses extends Serializable {
   def mergeSpatialCubes(leftCube: MultibandTileLayerRDD[SpatialKey], rightCube: MultibandTileLayerRDD[SpatialKey], operator:String): ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] = {
     val mergedMd = GeneralUtils.mergedMetadata(leftCube.metadata, rightCube.metadata)
     // the partitioner of the left cube is defined on the old key numbering, rebuild it on the merged bounds if needed
-    val targetPartitioner = mergeTargetPartitioner(leftCube.partitioner, mergedMd.layout == leftCube.metadata.layout, mergedMd.bounds)
+    val targetPartitioner = mergeTargetPartitioner(leftCube.partitioner, leftCube.metadata, mergedMd.crs, mergedMd.layout, mergedMd.bounds)
     val resampledRight = resampleCubeSpatial_spatial(rightCube,mergedMd.crs,mergedMd.layout,NearestNeighbor,targetPartitioner)._2
     val resampledLeft = resampleCubeSpatial_spatial(leftCube,mergedMd.crs,mergedMd.layout,NearestNeighbor,targetPartitioner)._2
     checkMetadataCompatible(resampledLeft.metadata,resampledRight.metadata)

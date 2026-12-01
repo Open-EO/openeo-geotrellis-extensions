@@ -174,8 +174,7 @@ object TileRDDReproject {
     val targetPartitioner: Option[Partitioner] = {
       val sourceNumPartitions = bufferedTiles.getNumPartitions
       val tileCountRatio = targetToSourceTileCountRatio(reprojectSummary, tileLayout, newLayout)
-      val remapSpatialKey: SpatialKey => Iterable[SpatialKey] = key =>
-        maptrans.keysForGeometry(ProjectedExtent(key.extent(layout), crs).reprojectAsPolygon(destCrs, 0.05))
+      val remapSpatialKey = spatialKeyRemapper(layout, crs, newLayout, destCrs)
 
       adaptPartitionerToDownsampling(
         partitioner.orElse(bufferedTiles.partitioner), sourceNumPartitions, tileCountRatio, newMetadata.bounds,
@@ -385,9 +384,15 @@ object TileRDDReproject {
     } else partitioner
   }
 
+  /** The keys of the target layout that cover the tile with the given key in the source layout. */
+  private[geotrellis] def spatialKeyRemapper(sourceLayout: LayoutDefinition, sourceCrs: CRS,
+                                             targetLayout: LayoutDefinition, targetCrs: CRS): SpatialKey => Iterable[SpatialKey] =
+    key => targetLayout.mapTransform.keysForGeometry(
+      ProjectedExtent(key.extent(sourceLayout), sourceCrs).reprojectAsPolygon(targetCrs, 0.05))
+
   /** Sparse indices refer to keys in the source layout; map them to the target layout. */
-  private def retargetPartitionerIndex[K](index: PartitionerIndex[K],
-                                          remapSpatialKey: SpatialKey => Iterable[SpatialKey]): PartitionerIndex[K] = {
+  private[geotrellis] def retargetPartitionerIndex[K](index: PartitionerIndex[K],
+                                                      remapSpatialKey: SpatialKey => Iterable[SpatialKey]): PartitionerIndex[K] = {
     def remapSpaceTimeKeys(keys: Array[SpaceTimeKey]): Array[SpaceTimeKey] = {
       val remappedSpatialKeys = keys.map(_.spatialKey).distinct.map(k => k -> remapSpatialKey(k)).toMap
       keys.flatMap(key => remappedSpatialKeys(key.spatialKey).map(SpaceTimeKey(_, key.time))).distinct

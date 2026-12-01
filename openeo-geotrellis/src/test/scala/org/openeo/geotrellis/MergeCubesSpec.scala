@@ -9,7 +9,7 @@ import geotrellis.spark.testkit.TileLayerRDDBuilders
 import geotrellis.util.withGetComponentMethods
 import geotrellis.vector.Extent
 import org.apache.spark.rdd.RDD
-import org.apache.spark.scheduler.{SparkListener, SparkListenerStageCompleted, SparkListenerStageSubmitted, SparkListenerTaskEnd}
+import org.apache.spark.scheduler.{SparkListener, SparkListenerJobStart, SparkListenerStageCompleted, SparkListenerStageSubmitted, SparkListenerTaskEnd}
 import org.apache.spark.{NarrowDependency, OneToOneDependency, ShuffleDependency, SparkConf, SparkContext, SparkTestHelper}
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
@@ -18,7 +18,7 @@ import org.junit.jupiter.params.provider.{Arguments, MethodSource}
 import org.openeo.geotrellis.GeneralUtils.safeConvert
 import org.openeo.geotrellis.LayerFixtures._
 import org.openeo.geotrellis.geotiff.saveRDD
-import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, OpenEORasterCube, OpenEORasterCubeMetadata, SparseSpaceTimePartitioner, SpatialKeysProvider}
+import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ByTileSpatialPartitioner, ConfigurableSpaceTimePartitioner, OpenEORasterCube, OpenEORasterCubeMetadata, SparseSpaceTimePartitioner, SparseSpatialPartitioner, SpatialKeysProvider}
 
 import java.nio.file.{Files, Paths}
 import java.time.ZonedDateTime
@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters._
+import scala.reflect.ClassTag
 import scala.reflect.io.Directory
 
 object MergeCubesSpec {
@@ -654,6 +655,177 @@ class MergeCubesSpec {
       assertEquals(9, tile.band(0).get(0, 0))
       assertEquals(4, tile.band(1).get(0, 0))
     }
+  }
+
+  /**
+   * The number of Spark jobs that are started while evaluating `body`.
+   * Building a merged cube should be lazy: the keys of the input cubes must not be collected on the driver, because
+   * every collect evaluates the whole lineage of the cube (https://github.com/Open-EO/openeo-geotrellis-extensions/issues/999).
+   */
+  private def sparkJobsStartedBy[T](body: => T): (T, Int) = {
+    val jobCount = new java.util.concurrent.atomic.AtomicInteger(0)
+    val listener = new SparkListener {
+      override def onJobStart(jobStart: SparkListenerJobStart): Unit = jobCount.incrementAndGet()
+    }
+    sc.addSparkListener(listener)
+    try {
+      val result = body
+      // Listener events are delivered asynchronously.
+      SparkTestHelper.waitUntilListenerBusEmpty(sc)
+      (result, jobCount.get())
+    } finally {
+      sc.removeSparkListener(listener)
+    }
+  }
+
+  private def spaceTimeCubeWithKeysInPartitioner(cube: MultibandTileLayerRDD[SpaceTimeKey]): MultibandTileLayerRDD[SpaceTimeKey] = {
+    val keys = cube.keys.collect()
+    val index = new SparseSpaceTimePartitioner(keys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = 0)).distinct.sorted, 0, Some(keys))
+    val partitioner = SpacePartitioner(cube.metadata.bounds)(SpaceTimeKey.Boundable, ClassTag(classOf[SpaceTimeKey]), index)
+    ContextRDD(cube.partitionBy(partitioner), cube.metadata)
+  }
+
+  private def spatialCubeWithKeysInPartitioner(cube: MultibandTileLayerRDD[SpatialKey]): MultibandTileLayerRDD[SpatialKey] = {
+    val keys = cube.keys.collect()
+    val index = new SparseSpatialPartitioner(keys.map(ByTileSpatialPartitioner.toIndex).distinct.sorted, 0, Some(keys))
+    val partitioner = SpacePartitioner(cube.metadata.bounds)(SpatialKey.Boundable, ClassTag(classOf[SpatialKey]), index)
+    ContextRDD(cube.partitionBy(partitioner), cube.metadata)
+  }
+
+  /**
+   * A spacetime cube (2 timestamps) that only has the tiles in column 0 of a 2x2 layout, and a spatial cube with tiles
+   * for the complete layout. The tiles in column 1 only exist in the spatial cube. Both cubes have the same layout, so
+   * merging them does not involve resampling.
+   */
+  private case class RightOnlyTilesFixture(fullCube: MultibandTileLayerRDD[SpaceTimeKey], left: MultibandTileLayerRDD[SpaceTimeKey],
+                                           right: MultibandTileLayerRDD[SpatialKey], dates: Seq[String]) {
+    val rightOnlyKeys: Set[SpatialKey] = Set(SpatialKey(1, 0), SpatialKey(1, 1))
+    val expectedKeys: Set[SpaceTimeKey] = fullCube.keys.collect().toSet
+  }
+
+  private def rightOnlyTilesFixture(): RightOnlyTilesFixture = {
+    val band1 = ByteArrayTile.fill(5.toByte, 32, 32).withNoData(Some(0.toByte))
+    val band2 = ByteArrayTile.fill(3.toByte, 32, 32).withNoData(Some(0.toByte))
+    val rightTile = MultibandTile(ByteArrayTile.fill(9.toByte, 16, 16).withNoData(Some(0.toByte)), ByteArrayTile.fill(4.toByte, 16, 16).withNoData(Some(0.toByte)))
+    val dates = Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z")
+
+    val fullCube = buildSpatioTemporalDataCube(util.Arrays.asList(band1, band2), dates, Some(Extent(3.00, 51.00, 3.10, 51.10)), tilingFactor = 2)
+    val left = ContextRDD(fullCube.filter(_._1.col == 0), fullCube.metadata)
+    val firstInstant = fullCube.keys.map(_.instant).min()
+    val right = ContextRDD(
+      fullCube.filter(_._1.instant == firstInstant).map { case (key, _) => (key.spatialKey, rightTile) },
+      fullCube.metadata.copy(bounds = GeneralUtils.toSpatialBounds(fullCube.metadata.bounds)))
+    RightOnlyTilesFixture(fullCube, left, right, dates)
+  }
+
+  /** Every key once, and the tiles that only exist in the right cube at every timestamp with the values of the right cube. */
+  private def assertKeepsRightOnlyTiles(merged: MultibandTileLayerRDD[SpaceTimeKey], fixture: RightOnlyTilesFixture): Unit = {
+    val tiles = merged.collect()
+    assertEquals(fixture.expectedKeys, tiles.map(_._1).toSet)
+    assertEquals(fixture.expectedKeys.size, tiles.length, "no duplicate keys")
+    assertEquals(fixture.rightOnlyKeys.size * fixture.dates.size, tiles.count { case (key, _) => fixture.rightOnlyKeys.contains(key.spatialKey) })
+    for ((key, tile) <- tiles if fixture.rightOnlyKeys.contains(key.spatialKey)) {
+      assertEquals(9, tile.band(0).get(0, 0))
+      assertEquals(4, tile.band(1).get(0, 0))
+    }
+  }
+
+  private def isPersisted(rdd: RDD[_]): Boolean = rdd.getStorageLevel != org.apache.spark.storage.StorageLevel.NONE
+
+  @Test
+  def testMergeSpaceTimeSpatialRightOnlyTilesWithoutCollectingKeys(): Unit = {
+    val fixture = rightOnlyTilesFixture()
+    val processes = new OpenEOProcesses()
+    assertTrue(OpenEOProcesses.findPartitionerKeys(fixture.left).isEmpty, "the keys of the left cube are not known from its partitioner")
+
+    val (merged, jobs) = sparkJobsStartedBy(processes.mergeCubes_SpaceTime_Spatial(fixture.left, fixture.right, "mean", swapOperands = false))
+    assertEquals(0, jobs, "keys should not be collected on the driver")
+    assertTrue(isPersisted(fixture.left), "the left cube is used more than once")
+    assertKeepsRightOnlyTiles(merged, fixture)
+  }
+
+  @Test
+  def testMergeSpaceTimeSpatialRightOnlyTilesWithByTilePartitioner(): Unit = {
+    val fixture = rightOnlyTilesFixture()
+    val processes = new OpenEOProcesses()
+    val keys = fixture.left.keys.collect().map(_.spatialKey).distinct
+    val partitioner = SpacePartitioner[SpaceTimeKey](fixture.left.metadata.bounds)(SpaceTimeKey.Boundable, ClassTag(classOf[SpaceTimeKey]), new ByTileSpacetimePartitioner(Some(keys)))
+    val evaluatedPartitions = sc.longAccumulator("evaluated partitions of the left cube")
+    val partitioned = fixture.left.partitionBy(partitioner).mapPartitions({ partition => evaluatedPartitions.add(1); partition }, preservesPartitioning = true)
+    val left = ContextRDD(partitioned, fixture.left.metadata)
+    assertTrue(OpenEOProcesses.findPartitionerKeys(left).isEmpty, "a ByTileSpacetimePartitioner has no spacetime keys")
+
+    val merged = processes.mergeCubes_SpaceTime_Spatial(left, fixture.right, "mean", swapOperands = false)
+    assertTrue(isPersisted(left), "the left cube is used more than once")
+    assertKeepsRightOnlyTiles(merged, fixture)
+    // the join collects the timestamps of the left cube: that must not cost an extra evaluation of the cube
+    assertEquals(left.getNumPartitions.toLong, evaluatedPartitions.value, "every partition of the left cube should be evaluated once")
+  }
+
+  @Test
+  def testMergeSpaceTimeSpatialEvaluatesLeftCubeOnce(): Unit = {
+    val fixture = rightOnlyTilesFixture()
+    val processes = new OpenEOProcesses()
+    val evaluatedPartitions = sc.longAccumulator("evaluated partitions of the left cube")
+    val left = ContextRDD(fixture.left.mapPartitions({ partition => evaluatedPartitions.add(1); partition }, preservesPartitioning = true), fixture.left.metadata)
+
+    val merged = processes.mergeCubes_SpaceTime_Spatial(left, fixture.right, "mean", swapOperands = false)
+    assertKeepsRightOnlyTiles(merged, fixture)
+    assertEquals(left.getNumPartitions.toLong, evaluatedPartitions.value, "every partition of the left cube should be evaluated once")
+  }
+
+  @Test
+  def testMergeSpaceTimeSpatialRightOnlyTilesWithKeysInPartitioners(): Unit = {
+    val fixture = rightOnlyTilesFixture()
+    val processes = new OpenEOProcesses()
+    val left = spaceTimeCubeWithKeysInPartitioner(fixture.left)
+    assertTrue(OpenEOProcesses.findPartitionerKeys(left).isDefined)
+
+    for (right <- Seq(fixture.right, spatialCubeWithKeysInPartitioner(fixture.right))) {
+      val (merged, jobs) = sparkJobsStartedBy(processes.mergeCubes_SpaceTime_Spatial(left, right, "mean", swapOperands = false))
+      assertEquals(0, jobs, "keys should not be collected on the driver")
+      assertFalse(isPersisted(left), "no need to persist if the keys are known")
+      assertKeepsRightOnlyTiles(merged, fixture)
+    }
+  }
+
+  @Test
+  def testMergeSpaceTimeSpatialWithoutRightOnlyTiles(): Unit = {
+    val fixture = rightOnlyTilesFixture()
+    val cube = fixture.fullCube
+    val processes = new OpenEOProcesses()
+    // same extent and layout as the left cube: every tile of the right cube is also in the left cube
+    val band = ByteArrayTile.fill(9.toByte, 32, 32).withNoData(Some(0.toByte))
+    val rightCube: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(sc, Raster(MultibandTile(band, band), cube.metadata.extent), TileLayout(2, 2, 16, 16), LatLng)
+
+    for (leftCube <- Seq(cube, spaceTimeCubeWithKeysInPartitioner(cube)); right <- Seq(rightCube, spatialCubeWithKeysInPartitioner(rightCube))) {
+      val merged = processes.mergeCubes_SpaceTime_Spatial(leftCube, right, "mean", swapOperands = false)
+      assertEquals(fixture.expectedKeys, merged.keys.collect().toSet)
+      assertEquals(fixture.dates.size, merged.keys.map(_.temporalKey).distinct().count().toInt)
+    }
+  }
+
+  @Test def testMergeSpatialCubesRemapsKeysOfSparsePartitioner(): Unit = {
+    val tilesSize = 16
+    val tile1 = MultibandTile(ByteArrayTile.fill(5.toByte, tilesSize, tilesSize).withNoData(Some(0.toByte)))
+    val tile2 = MultibandTile(ByteArrayTile.fill(9.toByte, tilesSize, tilesSize).withNoData(Some(0.toByte)))
+    val extent1 = Extent(3.0, 51.0, 4.0, 52.0)
+    val extent2 = Extent(3.5, 51.5, 4.5, 52.5)
+    val cube1: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(sc, Raster(tile1, extent1), TileLayout(2, 2, tilesSize / 2, tilesSize / 2), LatLng)
+    val cube2: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(sc, Raster(tile2, extent2), TileLayout(1, 1, tilesSize, tilesSize), LatLng)
+    val processes = new OpenEOProcesses()
+
+    val expected = processes.mergeSpatialCubes(cube1, cube2, "mean").collect().toMap
+    val merged = processes.mergeSpatialCubes(spatialCubeWithKeysInPartitioner(cube1), cube2, "mean")
+    val tiles = merged.collect().toMap
+
+    // the sparse partitioner of the left cube refers to the key numbering of the original layout: the tiles of the
+    // left cube must not get lost because their new keys are not in it
+    // the merged layout extends to the north-east of the left cube: the tiles of the left cube are in rows 1 and 2
+    val leftKeys = Set(SpatialKey(0, 1), SpatialKey(1, 1), SpatialKey(0, 2), SpatialKey(1, 2))
+    assertTrue(leftKeys.subsetOf(expected.keySet))
+    assertTrue(leftKeys.subsetOf(tiles.keySet), s"missing tiles: ${leftKeys -- tiles.keySet}")
+    leftKeys.foreach(key => assertEquals(expected(key), tiles(key), s"tile $key"))
   }
 
   @Test def testMergeCubeDifferenceCRS_SpatialSpaceTime(): Unit = {
