@@ -177,8 +177,8 @@ public class TestAtmosphericCorrectionProcess {
     	icorS2BandIds.add(new String("TOC-B8A_20M"));
     	icorS2BandIds.add(new String("TOC-B09_60M"));
     	icorS2BandIds.add(new String("TOC-B11_20M"));
-    	icorS2BandIds.add(new String("sunAzimuthAngles"));
-    	icorS2BandIds.add(new String("sunZenithAngles"));
+        icorS2BandIds.add(new String("sunAzimuthMean"));
+        icorS2BandIds.add(new String("sunZenithMean"));
     	icorS2BandIds.add(new String("viewAzimuthMean"));
     	icorS2BandIds.add(new String("viewZenithMean"));
     }
