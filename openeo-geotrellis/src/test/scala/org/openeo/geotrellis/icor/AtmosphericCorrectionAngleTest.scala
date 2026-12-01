@@ -6,10 +6,11 @@ import geotrellis.raster._
 import geotrellis.spark.ContextRDD
 import geotrellis.spark.util.SparkUtils
 import geotrellis.vector.Extent
-import org.apache.spark.SparkConf
+import org.apache.spark.{SparkConf, SparkContext}
 import org.apache.spark.api.java.JavaSparkContext
 import org.junit.jupiter.api.Assertions.{assertArrayEquals, assertEquals, assertNotEquals, assertThrows, assertTrue}
 import org.junit.jupiter.api.Test
+import org.openeo.geotrellis.EmptyMultibandTile
 
 import java.time.Instant
 import java.util.Locale
@@ -103,48 +104,71 @@ class AtmosphericCorrectionAngleTest {
     assertTrue(missingSun.getMessage.contains("Load sunZenithMean or supply the sza override"))
   }
 
-  @Test
-  def smacUsesFallbackAndPreservesPartialAngleNoData(): Unit = {
+  private def withLocalSpark(test: SparkContext => Unit): Unit = {
     val conf = new SparkConf().set("spark.ui.enabled", "false").set("spark.driver.bindAddress", "127.0.0.1")
     val sc = SparkUtils.createLocalSparkContext("local[1]", getClass.getSimpleName, conf)
-    try {
-      val extent = Extent(0, 0, 2, 1)
-      val layout = LayoutDefinition(extent, TileLayout(1, 1, 2, 1))
-      val metadata = TileLayerMetadata(FloatConstantNoDataCellType, layout, extent, LatLng, KeyBounds(key, key))
-      val reflectance = Seq("B02" -> constant(2000))
-      val options = Seq(noOverride, noOverride, noOverride, 0.0, 0.1, 0.3, 0.3).asJava
-      val correction = new AtmosphericCorrection()
-      val jsc = JavaSparkContext.fromSparkContext(sc)
+    try test(sc) finally sc.stop()
+  }
 
-      def correct(bands: Seq[(String, Tile)], mission: String = "SENTINEL2"): MultibandTile = {
-        val (names, tiles) = bands.unzip
-        val cube = ContextRDD(sc.parallelize(Seq(key -> MultibandTile(tiles)), 1), metadata)
-        correction.correct("SMAC", jsc, cube, names.asJava, options, "SRTM", mission, true).first()._2
-      }
+  private def correctWithSmac(sc: SparkContext, tile: MultibandTile, names: Seq[String], mission: String = "SENTINEL2",
+                              appendDebugBands: Boolean = true): (SpaceTimeKey, MultibandTile) = {
+    val extent = Extent(0, 0, tile.cols, tile.rows)
+    val layout = LayoutDefinition(extent, TileLayout(1, 1, tile.cols, tile.rows))
+    val metadata = TileLayerMetadata(tile.cellType, layout, extent, LatLng, KeyBounds(key, key))
+    val options = Seq(noOverride, noOverride, noOverride, 0.0, 0.1, 0.3, 0.3).asJava
+    val cube = ContextRDD(sc.parallelize(Seq(key -> tile), 1), metadata)
+    new AtmosphericCorrection().correct("SMAC", JavaSparkContext.fromSparkContext(sc), cube, names.asJava, options,
+      "SRTM", mission, appendDebugBands).first()
+  }
 
-      val legacySun = Seq("sunZenithAngles" -> sunMeans.head._2, "sunAzimuthAngles" -> sunMeans.last._2)
-      val mean = correct(reflectance ++ legacySun ++ viewMeans)
-      // Same SMAC geometry and TOA reflectance as testSMAC's independent reference value (0.1621434).
-      assertEquals(1621.0, mean.band(0).getDouble(0, 0), 0.0)
-      val gmlBands = reflectance ++ legacySun ++ viewMeans ++ viewAngles.map { case (name, _) => name -> constant(Float.NaN) }
-      val gml = correct(gmlBands)
-      assertArrayEquals(mean.band(0).toArrayDouble(), gml.band(0).toArrayDouble())
-      assertEquals(gmlBands.size + 6, gml.bandCount)
-      for (debugBand <- 0 until 6)
-        assertArrayEquals(mean.band(5 + debugBand).toArrayDouble(), gml.band(gmlBands.size + debugBand).toArrayDouble())
-      assertTrue(gml.band(5).getDouble(0, 0).isNaN) // Source view angle remains unchanged.
+  @Test
+  def smacUsesFallbackAndPreservesPartialAngleNoData(): Unit = withLocalSpark { sc =>
+    val reflectance = Seq("B02" -> constant(2000))
+    def correct(bands: Seq[(String, Tile)], mission: String = "SENTINEL2"): MultibandTile = {
+      val (names, tiles) = bands.unzip
+      correctWithSmac(sc, MultibandTile(tiles), names, mission)._2
+    }
 
-      val partial = correct(reflectance ++ legacySun ++ viewMeans ++ Seq(
-        "viewZenithAngles" -> pixels(30, Float.NaN), viewAngles.last
-      ))
-      assertNotEquals(mean.band(0).getDouble(0, 0), partial.band(0).getDouble(0, 0))
-      assertTrue(isData(partial.band(0).getDouble(0, 0)))
-      assertTrue(isNoData(partial.band(0).getDouble(1, 0)))
-      assertEquals(3000.0, partial.band(8).getDouble(0, 0), 0.0)
+    val legacySun = Seq("sunZenithAngles" -> sunMeans.head._2, "sunAzimuthAngles" -> sunMeans.last._2)
+    val mean = correct(reflectance ++ legacySun ++ viewMeans)
+    // Same SMAC geometry and TOA reflectance as testSMAC's independent reference value (0.1621434).
+    assertEquals(1621.0, mean.band(0).getDouble(0, 0), 0.0)
+    val gmlBands = reflectance ++ legacySun ++ viewMeans ++ viewAngles.map { case (name, _) => name -> constant(Float.NaN) }
+    val gml = correct(gmlBands)
+    assertArrayEquals(mean.band(0).toArrayDouble(), gml.band(0).toArrayDouble())
+    assertEquals(gmlBands.size + 6, gml.bandCount)
+    for (debugBand <- 0 until 6)
+      assertArrayEquals(mean.band(5 + debugBand).toArrayDouble(), gml.band(gmlBands.size + debugBand).toArrayDouble())
+    assertTrue(gml.band(5).getDouble(0, 0).isNaN) // Source view angle remains unchanged.
 
-      val landsat = correct(reflectance ++ Seq("SZA" -> constant(45), "SAA" -> constant(200),
-        "VZA" -> constant(5), "VAA" -> constant(200)) ++ viewAngles, "LANDSAT8")
-      assertArrayEquals(mean.band(0).toArrayDouble(), landsat.band(0).toArrayDouble())
-    } finally sc.stop()
+    val partial = correct(reflectance ++ legacySun ++ viewMeans ++ Seq(
+      "viewZenithAngles" -> pixels(30, Float.NaN), viewAngles.last
+    ))
+    assertNotEquals(mean.band(0).getDouble(0, 0), partial.band(0).getDouble(0, 0))
+    assertTrue(isData(partial.band(0).getDouble(0, 0)))
+    assertTrue(isNoData(partial.band(0).getDouble(1, 0)))
+    assertEquals(3000.0, partial.band(8).getDouble(0, 0), 0.0)
+
+    val landsat = correct(reflectance ++ Seq("SZA" -> constant(45), "SAA" -> constant(200),
+      "VZA" -> constant(5), "VAA" -> constant(200)) ++ viewAngles, "LANDSAT8")
+    assertArrayEquals(mean.band(0).toArrayDouble(), landsat.band(0).toArrayDouble())
+  }
+
+  @Test
+  def tilesWithoutReflectanceArePreservedWithoutAngleBands(): Unit = withLocalSpark { sc =>
+    val empty = new EmptyMultibandTile(2, 1, FloatConstantNoDataCellType, 1)
+    val withAncillary = MultibandTile(pixels(Float.NaN, Float.NaN), constant(42))
+    val inputs = Seq(empty -> Seq("B02"), withAncillary -> Seq("B02", "ancillary"))
+
+    for ((input, names) <- inputs; debug <- Seq(false, true)) {
+      val (resultKey, result) = correctWithSmac(sc, input, names, appendDebugBands = debug)
+      assertEquals(key, resultKey)
+      assertEquals(input.cellType, result.cellType)
+      assertEquals(input.bandCount + (if (debug) 6 else 0), result.bandCount)
+      for (i <- 0 until input.bandCount)
+        assertArrayEquals(input.band(i).toArrayDouble(), result.band(i).toArrayDouble())
+      for (i <- input.bandCount until result.bandCount)
+        assertTrue(result.band(i).toArrayDouble().forall(_.isNaN))
+    }
   }
 }

@@ -7,6 +7,7 @@ import geotrellis.raster.resample.Average
 import geotrellis.raster.{ConstantTile, FloatConstantNoDataCellType, FloatConstantTile, MultibandTile, NODATA, Tile, isData, isNoData}
 import geotrellis.spark._
 import org.apache.spark.api.java.JavaSparkContext
+import org.openeo.geotrellis.EmptyMultibandTile
 import org.openeo.geotrellis.GeneralUtils.safeConvert
 import org.openeo.geotrellis.smac.SMACCorrection
 import org.openeo.geotrellis.water_vapor.{CWVProvider, ConstantCWVProvider}
@@ -14,7 +15,8 @@ import org.slf4j.LoggerFactory
 import scala.jdk.CollectionConverters._
 
 class AtmosphericCorrection extends Serializable {
-  
+  import AtmosphericCorrection.SpectralBand
+
   val logger = LoggerFactory.getLogger(classOf[AtmosphericCorrection])
 
     def correct(
@@ -69,13 +71,21 @@ class AtmosphericCorrection extends Serializable {
 
         val aotProvider = new AOTProvider()
 
-        val elevationProvider: ElevationProvider = elevationSource.toUpperCase() match {
-          case "DEM"  => new DEMProvider(layoutDefinition, crs)
-          case "SRTM" => new SRTMProvider()
+        val createElevationProvider: () => ElevationProvider = elevationSource.toUpperCase() match {
+          case "DEM"  => () => new DEMProvider(layoutDefinition, crs)
+          case "SRTM" => () => new SRTMProvider()
         }
+        lazy val elevationProvider = createElevationProvider()
 
         partition.map {
-          multibandtile =>
+          case (key, tile) if sentinel2Angles.exists(_.hasNoReflectance(tile)) =>
+            // Nothing to correct, but preserve source bands and the optional debug band layout.
+            val result = if (!appendDebugBands) tile else tile match {
+              case _: EmptyMultibandTile => new EmptyMultibandTile(tile.cols, tile.rows, tile.cellType, tile.bandCount + 6)
+              case _ => MultibandTile(tile.bands ++ Vector.fill(6)(EmptyMultibandTile.empty(tile.cellType, tile.cols, tile.rows)))
+            }
+            (key, result)
+          case multibandtile =>
             (
               multibandtile._1,
               //          multibandtile._2.mapBands((b, tile) => tile.map(i => 23 ))
@@ -145,15 +155,13 @@ class AtmosphericCorrection extends Serializable {
 
   private def correctTile(multibandtile: (SpaceTimeKey, MultibandTile), bandIds: util.List[String], szaTile: Tile, vzaTile: Tile, raaTile: Tile, aotTile: Tile, demTile: Tile, overrideParams: util.List[Double], sensorDescriptor: CorrectionDescriptor, cwvProvider: CWVProvider, sentinel2: Boolean) = {
 
-    val bandPattern = ".*(B[018][0-9A]).*".r
-
     // pre-scale
     val prescaled = multibandtile._2.mapBands((b, tile) => {
       // the idea is that bands containing B01-B19 and B8A are sent for correction, the rest (angles,... etc) returned as-is
       // note that the descriptor's correct() method can still return the same value for bands that is B**, if those don't need correction 
       val bandName = bandIds.get(b)
       bandName match {
-        case bandPattern(pattern) => {
+        case SpectralBand(pattern) => {
           val bandIdx=sensorDescriptor.getBandFromName(pattern)
           safeConvert(tile,FloatConstantNoDataCellType).combineDouble(szaTile){
             (src,sza) => sensorDescriptor.preScale(src, sza, multibandtile._1.time, bandIdx)
@@ -173,7 +181,7 @@ class AtmosphericCorrection extends Serializable {
       // note that the descriptor's correct() method can still return the same value for bands that is B**, if those don't need correction 
       val bandName = bandIds.get(b)
       bandName match {
-        case bandPattern(pattern) => {
+        case SpectralBand(pattern) => {
           val bandIdx=sensorDescriptor.getBandFromName(pattern)
           val resultTile: Tile = MultibandTile(
             safeConvert(tile, FloatConstantNoDataCellType),
@@ -227,9 +235,12 @@ class AtmosphericCorrection extends Serializable {
 }
 
 object AtmosphericCorrection {
+  private val SpectralBand = ".*(B[018][0-9A]).*".r
+
   private[icor] final class Sentinel2Angles(bandIds: Seq[String], sza: Double, vza: Double, raa: Double)
     extends Serializable {
 
+    private val reflectanceBands = bandIds.indices.filter(i => SpectralBand.pattern.matcher(bandIds(i)).matches())
     private val indices = bandIds.iterator.map(_.toLowerCase(Locale.ROOT)).zipWithIndex.toMap
     private def candidates(names: String*): Seq[Int] = names.flatMap(name => indices.get(name.toLowerCase(Locale.ROOT)))
 
@@ -250,6 +261,10 @@ object AtmosphericCorrection {
         a <- indices.get(azimuth.toLowerCase(Locale.ROOT))
       } yield (z, a)
     }
+
+    def hasNoReflectance(tile: MultibandTile): Boolean =
+      tile.isInstanceOf[EmptyMultibandTile] ||
+        (reflectanceBands.nonEmpty && reflectanceBands.forall(i => !hasValidPixel(tile.band(i))))
 
     def select(key: SpaceTimeKey, tile: MultibandTile): (Tile, Tile, Tile, Tile) = {
       def missing(angle: String, candidatesPresent: Boolean, help: String): Nothing = {
