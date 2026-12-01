@@ -2,7 +2,7 @@ package org.openeo.geotrellis.stac
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import geotrellis.proj4.{CRS, LatLng}
-import geotrellis.vector.{Extent, Point, Polygon, ProjectedExtent, ReprojectPolygon}
+import geotrellis.vector._
 import org.slf4j.{Logger, LoggerFactory}
 
 import java.util
@@ -26,16 +26,11 @@ case class Item(id: String, datetime: String, projectedExtent: ProjectedExtent, 
   def crs: CRS = projectedExtent.crs
 
   /** Envelope of the EPSG:4326 `geometry`. */
-  private def bbox4326: Extent = {
-    val envelope = polygon4326.getEnvelopeInternal
-    Extent(envelope.getMinX, envelope.getMinY, envelope.getMaxX, envelope.getMaxY)
-  }
+  private def bbox4326: Extent = polygon4326.extent
 
   /** `bbox` as a polygon in EPSG:4326, with a counter-clockwise exterior ring as RFC 7946 (GeoJSON) recommends. */
   private def polygon4326: Polygon = {
-    val polygon = Polygon(
-      Seq((bbox.xmin, bbox.ymin), (bbox.xmax, bbox.ymin), (bbox.xmax, bbox.ymax), (bbox.xmin, bbox.ymax), (bbox.xmin, bbox.ymin))
-        .map { case (x, y) => Point(x, y) })
+    val polygon = bbox.toPolygon()
     if (crs == LatLng) polygon else polygon.reproject(crs, LatLng)
   }
 
@@ -73,9 +68,9 @@ case class Item(id: String, datetime: String, projectedExtent: ProjectedExtent, 
   }
 
   def toStacMap: util.Map[String, Any] = {
-    val b = bbox4326
+    val Extent(xmin, ymin, xmax, ymax) = bbox4326
+    val itemBbox = util.Arrays.asList(xmin, ymin, xmax, ymax)
     val itemGeometry = geometry
-    val itemBbox = util.Arrays.asList(b.xmin, b.ymin, b.xmax, b.ymax)
     val itemProperties = properties
 
     val stacAssets = new util.LinkedHashMap[String, Any]()
