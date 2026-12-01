@@ -11,17 +11,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- The `openeo-opensearch-client` library (formerly the separate [Open-EO/openeo-opensearch-client](https://github.com/Open-EO/openeo-opensearch-client) repository, moved from its `master` at `b34bfff6`) is now the `openeo-opensearch-client` module of this repository and shares its version (`${revision}`). Packages (`org.openeo.opensearch.*`) and the artifactId (`openeo-opensearch-client_2.13`) are unchanged, and it is still shaded into `geotrellis-extensions`. Changes to the client and to its users can now go into a single PR, and the client is built with this repository's Scala, GeoTrellis and AWS SDK versions.
+
 ### Fixed
 
+- `openeo-logging`: `log4j-layout-template-json` and `log4j-core` are pinned to 2.24.3 (the log4j version shipped by Spark 4.0.x) again. The 2.25.4 layout introduced in #978 failed on Spark's log4j-core 2.24.3 with `NoClassDefFoundError: org/apache/logging/log4j/core/util/internal/instant/InstantFormatter`, so JSON logging was not initialised on YARN ([#1004](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1004)).
+
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` and `compute_generic_timeseries_from_spatial_datacube`: added overloads taking a `SparkAggregateScriptBuilder` together with `output_path`, `output_format` and `output_filesystem`. The Python driver's `aggregate_spatial` always passes a process-graph builder, so the parquet/distributed options were unreachable without them ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
+- ONNX inference (`predict_onnx`): sessions are no longer leaked. They are now release when not used after a default timeout of 30x.
 
 ### Added
 
+- Log `audience` (`user`/`developer`) is now derived from the marker in the JSON log layouts: all levels (including `debug`/`trace`) are `user` by default, `JsonLayout.DEVELOPER` marks developer-only statements ([#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872)).
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` (WKT geometries variant) now also accepts `AggregateOutputOptions` (csv/parquet, file/distributed), and there is an in-memory `compute_generic_timeseries_dataframe_from_datacube` variant for WKT geometries returning a DataFrame. Existing signatures are unchanged ([#970](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/970), part of [#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_spatial_datacube` (time-less `aggregate_spatial`) now also accepts `AggregateOutputOptions` (csv/parquet, file/distributed), and there is an in-memory `compute_generic_timeseries_dataframe_from_spatial_datacube` variant returning a DataFrame. Existing signatures are unchanged ([#969](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/969), part of [#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
 - `sar_backscatter`: `coefficient="gamma0-terrain"` (radiometric terrain correction) is now available for Sentinel-1 GRD. By default the algorithm is `auto` (`options={"rtc_algorithm": "auto"}`): it uses the fast angle-based correction on flat terrain and switches to the more accurate area-based correction (`bilinear_distribution`) only for tiles or neighbourhoods with steep slopes. Use `rtc_algorithm="angle"` or `"bilinear_distribution"` to force one method. See [sar-terrain-correction/README.md](sar-terrain-correction/README.md) ([#869](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/869)).
+- `ZarrWriter`: write a single Zarr store shard by shard (`planShards`, `saveZarrShard`/`saveZarrShardSpatial`, `finalizeZarr`, `ZarrOptions.setShard`/`setReference`), writing each chunk on the grid of the complete output without a realigning shuffle. `DataCubeParameters.setFixedLayout` keeps a layout independent of the loaded extent (no `optimizeChunkSize` shrink), so all shards share one chunk grid. Like in the unsharded save, pixels beyond the saved extent are nodata, so the chunks at its border are byte-for-byte identical (checked against real Sentinel-2 files loaded shard by shard). Used by the experimental `zarr-sharding` job option of the driver (Open-EO/openeo-geopyspark-driver#2009, Open-EO/openeo-geopyspark-driver#1842).
 
+### Changed
 
+- `atmospheric_correction` on Sentinel-2 prefers per-pixel angle bands and falls back to tile means when needed. Legacy angle names and explicit overrides still work ([#965](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/965)).
+- Sentinel-2 angle bands: the per-pixel bands `granule_metadata##4` to `##7` are named `sunAzimuthAngles`, `sunZenithAngles`, `viewAzimuthAngles` and `viewZenithAngles`, and the tile-mean sun bands `##0` and `##1` are renamed to `sunAzimuthMean` and `sunZenithMean`, following the openEO federation naming convention. The values behind each index are unchanged, so selecting `sunAzimuthAngles` or `sunZenithAngles` now returns per-pixel values instead of tile means. The `SAA`, `SZA`, `VAA` and `VZA` aliases, and the `approximateViewAzimuth`/`approximateViewZenith` collective terms, now resolve to the accurate bands; the mean bands have no aliases. See [docs/sentinel2-angle-bands.md](docs/sentinel2-angle-bands.md) ([#916](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/916)).
 
 ## Before 2026-11-23
 
@@ -29,7 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - aggregate_spatial: `AggregateOutputOptions` (output path, `csv`/`parquet` format, `file`/`distributed` filesystem) and matching `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` overloads. Existing signatures are unchanged and keep writing CSV to a local path ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
 - aggregate_spatial: `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_dataframe_from_datacube` returns the aggregated result as a local DataFrame (no output files) for small timeseries ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
-- Sentinel-2 tile metadata (`MTD_TL.xml`): per-pixel angle bands `granule_metadata##4` to `##7`, for sun azimuth and zenith and for the B05 viewing azimuth and zenith. Viewing angles come from the grid of the detector that observed each pixel, found with the B05 detector mask. Values are calculated at each output pixel centre. The tile-mean bands `##0` to `##3` are unchanged. Products with GML detector masks (before processing baseline 04.00) get NoData viewing bands. See [docs/sentinel2-angle-bands.md](docs/sentinel2-angle-bands.md) ([#916](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/916)).
 
 ### Changed
 

@@ -9,12 +9,18 @@ It is consumed by the Python back-end [openeo-geopyspark-driver](https://github.
 through py4j, as the `geotrellis-extensions-*.jar` / `geotrellis-dependencies-*.jar`.
 Scala 2.13, Spark 4, GeoTrellis 3.8 (custom snapshot), Java 11 bytecode (CI runs on JDK 21).
 
+Spark performance depends heavily on correct partitioning. Multiple types of partitioners exist in this project and can 
+appear in a code path depending on prior processes.
+
+
+
 ## Layout
 
 | Module | Purpose |
 |---|---|
 | `openeo-geotrellis` | Main module: processes (`OpenEOProcesses`, `OpenEOProcessScriptBuilder`), layer providers, file writers (GTiff/NetCDF/Zarr), UDFs (JEP) |
 | `geotrellis-common` | Shared types, e.g. `DataCubeParameters`, `TestConditions` |
+| `openeo-opensearch-client` | OpenSearch/STAC/Oscars/Creodias catalog clients (`org.openeo.opensearch.*`); built before `geotrellis-common`, which depends on it |
 | `sar-terrain-correction` | Native `sar_backscatter` implementation |
 | `geotrellis-extensions` | Shaded jar used by the Python driver |
 | `openeo-dependencies` | Shaded third-party dependency jar |
@@ -51,6 +57,16 @@ mvn -B -q -o -pl openeo-geotrellis test -Dtest='TestOpenEOProcessScriptBuilder#t
 - Keep changes surgical; match the existing style of the file (Scala and Java tests coexist under `src/test/scala` and `src/test/java`).
 - If you use `pre-commit`, never run `--all-files` and then `git add -A`: the whitespace/end-of-file fixes in unrelated files (including test reference files such as `ehcek2_reference.json`) get committed and break tests. Only commit files of your change and check `git diff --stat` first.
 - Large binary test inputs go into the `testdata` submodule via Git LFS, not into this repo; bump the submodule pointer in the same PR.
+
+### Unit tests
+
+- JUnit 5 is the current default, it is allowed to upgrade or port existing tests when they are touched by a PR.
+- Work with synthetic data as much as possible.
+
+
+### Logging guidelines
+
+Follow guidelines in [docs/logging.md](logging.md).
 
 ## Pitfalls
 
