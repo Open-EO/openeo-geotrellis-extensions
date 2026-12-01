@@ -13,17 +13,22 @@
 
     <name>openeo-logging</name>
 
+    <properties>
+        <!-- Must be the log4j version shipped by Spark (spark.version): the shaded layout and Spark's log4j-core have to be the same release, e.g. 2.25.x needs log4j-core classes that 2.24.x lacks -->
+        <log4j.version>2.24.3</log4j.version>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.apache.logging.log4j</groupId>
             <artifactId>log4j-layout-template-json</artifactId>
-            <version>2.25.4</version>
+            <version>${log4j.version}</version>
             <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.logging.log4j</groupId>
             <artifactId>log4j-core</artifactId>
-            <version>2.25.4</version>
+            <version>${log4j.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>

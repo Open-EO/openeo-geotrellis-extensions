@@ -5,7 +5,7 @@ import geotrellis.raster.TileLayout
 import org.openeo.geotrellis.icor.LookupTable
 import geotrellis.raster.DoubleRawArrayTile
 import geotrellis.raster.resample.NearestNeighbor
-import geotrellis.raster.Tile
+import geotrellis.raster.{Tile, isNoData}
 import org.geotools.feature.visitor.AverageVisitor.AverageResult
 import geotrellis.raster.resample.Average
 import geotrellis.raster.resample.Bilinear
@@ -24,8 +24,10 @@ class DoubleDownsampledBlockProcessor {
 
       // TODO: check if turning this around (first downsample and then compute water vapor once per 120m blocks) would still give good results
       val result_tile=downsampledmbt.combineDouble(0, 1, 2, 3, 4, 5, 6) { 
-        (sza, vza, raa, dem, cwv, r0, r1) => 
-          f.computePixel(
+        (sza, vza, raa, dem, cwv, r0, r1) =>
+          // The ICOR lookup otherwise maps NaN angles to its lowest grid point, biasing the block average.
+          if (isNoData(sza) || isNoData(vza) || isNoData(raa)) nodata
+          else f.computePixel(
             lut,
           	sza,
           	vza,
