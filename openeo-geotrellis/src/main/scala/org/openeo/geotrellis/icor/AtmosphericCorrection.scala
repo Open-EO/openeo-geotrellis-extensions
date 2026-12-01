@@ -1,9 +1,10 @@
 package org.openeo.geotrellis.icor
 
 import java.util
+import java.util.Locale
 import geotrellis.layer._
 import geotrellis.raster.resample.Average
-import geotrellis.raster.{FloatConstantNoDataCellType, FloatConstantTile, MultibandTile, NODATA, Tile}
+import geotrellis.raster.{ConstantTile, FloatConstantNoDataCellType, FloatConstantTile, MultibandTile, NODATA, Tile, isData, isNoData}
 import geotrellis.spark._
 import org.apache.spark.api.java.JavaSparkContext
 import org.openeo.geotrellis.GeneralUtils.safeConvert
@@ -46,6 +47,11 @@ class AtmosphericCorrection extends Serializable {
     val crs = datacube.metadata.crs
     val layoutDefinition = datacube.metadata.layout
 
+    val sentinel2 = sensorId.equalsIgnoreCase("SENTINEL2")
+    val sentinel2Angles = Option.when(sentinel2)(new AtmosphericCorrection.Sentinel2Angles(
+      bandIds.asScala.toVector, overrideParams.get(0), overrideParams.get(1), overrideParams.get(2)
+    ))
+
     val auxDataAccum = sc.longAccumulator("Icor aux data loading")
     val correctionAccum = sc.longAccumulator("Icor correction")
 
@@ -75,31 +81,26 @@ class AtmosphericCorrection extends Serializable {
               //          multibandtile._2.mapBands((b, tile) => tile.map(i => 23 ))
               {
 
-                def angleTile(index: Int, fallback: Double): Tile = {
-                  if (index >= 0) safeConvert(multibandtile._2.band(index), FloatConstantNoDataCellType) 
-                  else {
-                    if (fallback.isNaN) throw new IllegalArgumentException("Missing angle data.")
-                    else FloatConstantTile(fallback.toFloat, multibandtile._2.cols, multibandtile._2.rows)
-                  }
+                val (szaTile, vzaTile, saaTile, vaaTile) = sentinel2Angles match {
+                  case Some(angles) => angles.select(multibandtile._1, multibandtile._2)
+                  case None =>
+                    def angleTile(overrideValue: Double, names: List[String]): Tile = {
+                      if (!overrideValue.isNaN)
+                        FloatConstantTile(overrideValue.toFloat, multibandtile._2.cols, multibandtile._2.rows)
+                      else {
+                        val index = findCaseInsensitive(bandIds, names)
+                        if (index < 0) throw new IllegalArgumentException("Missing angle data.")
+                        safeConvert(multibandtile._2.band(index), FloatConstantNoDataCellType)
+                      }
+                    }
+                    val raa = overrideParams.get(2)
+                    (
+                      angleTile(overrideParams.get(0), List("sza", "sunZenithAngles")),
+                      angleTile(overrideParams.get(1), List("vza", "viewZenithMean")),
+                      angleTile(raa, List("saa", "sunAzimuthAngles")),
+                      angleTile(if (raa.isNaN) Double.NaN else 0.0, List("vaa", "viewAzimuthMean"))
+                    )
                 }
-
-                // Angles assignment priority order:
-                // 1. overrideParam as constant tile if overrideParams not nan
-                // 2. from band 
-                // 3. fallback value
-                val szaIdx = if (overrideParams.get(0).isNaN) findCaseInsensitive(bandIds,List("sza","sunZenithAngles"))  else -1
-                val vzaIdx = if (overrideParams.get(1).isNaN) findCaseInsensitive(bandIds,List("vza","viewZenithMean"))   else -1
-                val saaIdx = if (overrideParams.get(2).isNaN) findCaseInsensitive(bandIds,List("saa","sunAzimuthAngles")) else -1
-                val vaaIdx = if (overrideParams.get(2).isNaN) findCaseInsensitive(bandIds,List("vaa","viewAzimuthMean"))  else -1
-
-                //val szaTile = angleTile(szaIdx, if (overrideParams.get(0).isNaN) 29.0  else overrideParams.get(0))
-                //val vzaTile = angleTile(vzaIdx, if (overrideParams.get(1).isNaN) 5.0   else overrideParams.get(1))
-                //val saaTile = angleTile(saaIdx, if (overrideParams.get(2).isNaN) 130.0 else overrideParams.get(2))
-                //val vaaTile = angleTile(vaaIdx, 0.0) // because override provides raa == saa-vaa
-                val szaTile = angleTile(szaIdx, if (overrideParams.get(0).isNaN) Double.NaN else overrideParams.get(0))
-                val vzaTile = angleTile(vzaIdx, if (overrideParams.get(1).isNaN) Double.NaN else overrideParams.get(1))
-                val saaTile = angleTile(saaIdx, if (overrideParams.get(2).isNaN) Double.NaN else overrideParams.get(2))
-                val vaaTile = angleTile(vaaIdx, if (overrideParams.get(2).isNaN) Double.NaN else 0.0) // because override provides raa == saa-vaa
                 
                 val raaTileDiff = saaTile - vaaTile
                 val raaTile=raaTileDiff.mapDouble(v =>
@@ -117,7 +118,7 @@ class AtmosphericCorrection extends Serializable {
                 val afterAuxData = System.currentTimeMillis()
                 auxDataAccum.add(afterAuxData-startMillis)
 
-                val (cwvTile: Tile, result: MultibandTile) = correctTile(multibandtile, bandIds, szaTile, vzaTile, raaTile,aotTile, demTile, overrideParams, sensorDescriptorBC.value, cwvProvider)
+                val (cwvTile: Tile, result: MultibandTile) = correctTile(multibandtile, bandIds, szaTile, vzaTile, raaTile,aotTile, demTile, overrideParams, sensorDescriptorBC.value, cwvProvider, sentinel2)
                 correctionAccum.add(System.currentTimeMillis() - afterAuxData)
 
                 if (appendDebugBands)
@@ -142,7 +143,7 @@ class AtmosphericCorrection extends Serializable {
 
   }
 
-  private def correctTile(multibandtile: (SpaceTimeKey, MultibandTile), bandIds: util.List[String], szaTile: Tile, vzaTile: Tile, raaTile: Tile, aotTile: Tile, demTile: Tile, overrideParams: util.List[Double], sensorDescriptor: CorrectionDescriptor, cwvProvider: CWVProvider) = {
+  private def correctTile(multibandtile: (SpaceTimeKey, MultibandTile), bandIds: util.List[String], szaTile: Tile, vzaTile: Tile, raaTile: Tile, aotTile: Tile, demTile: Tile, overrideParams: util.List[Double], sensorDescriptor: CorrectionDescriptor, cwvProvider: CWVProvider, sentinel2: Boolean) = {
 
     val bandPattern = ".*(B[018][0-9A]).*".r
 
@@ -182,15 +183,15 @@ class AtmosphericCorrection extends Serializable {
             vzaTile,
             raaTile,
             cwvTile
-          ).combineDouble(0, 1, 2, 3, 4, 5, 6) { (refl, aot, dem, sza, vza, raa, cwv) => if (refl != NODATA) ( {
-            val digitalNumberAsDouble = sensorDescriptor.correct(pattern, bandIdx, multibandtile._1.time, refl.toDouble, sza, vza, raa, dem, aot, cwv, overrideParams.get(6), 0)
-            if(digitalNumberAsDouble<0.0) {
-              //For very low TOA reflectances, some algorithms (SMAC, iCor) can return negative values, clip at 0
-              0.0
-            }else{
-              digitalNumberAsDouble
-            }
-          } ).toInt else NODATA }
+          ).combineDouble(0, 1, 2, 3, 4, 5, 6) { (refl, aot, dem, sza, vza, raa, cwv) =>
+            // Do not let NaN angle inputs turn into zero reflectance via toInt.
+            if (sentinel2 && (isNoData(refl) || isNoData(sza) || isNoData(vza) || isNoData(raa))) Double.NaN
+            else if (refl != NODATA) {
+              val corrected = sensorDescriptor.correct(pattern, bandIdx, multibandtile._1.time, refl, sza, vza, raa, dem, aot, cwv, overrideParams.get(6), 0)
+              // For very low TOA reflectances, some algorithms (SMAC, ICOR) can return negative values.
+              (if (corrected < 0.0) 0.0 else corrected).toInt.toDouble
+            } else NODATA
+          }
           safeConvert(resultTile, multibandtile._2.cellType)
         }
         case _ => safeConvert(tile, multibandtile._2.cellType)
@@ -223,4 +224,78 @@ class AtmosphericCorrection extends Serializable {
 		return idx
 	}  
   
+}
+
+object AtmosphericCorrection {
+  private[icor] final class Sentinel2Angles(bandIds: Seq[String], sza: Double, vza: Double, raa: Double)
+    extends Serializable {
+
+    private val indices = bandIds.iterator.map(_.toLowerCase(Locale.ROOT)).zipWithIndex.toMap
+    private def candidates(names: String*): Seq[Int] = names.flatMap(name => indices.get(name.toLowerCase(Locale.ROOT)))
+
+    private val sunZenith = candidates("sunZenithAngles", "sza", "sunZenithMean")
+    private val sunAzimuth = candidates("sunAzimuthAngles", "saa", "sunAzimuthMean")
+    private val viewZenith = candidates("viewZenithAngles", "vza", "viewZenithMean")
+    private val viewAzimuth = candidates("viewAzimuthAngles", "vaa", "viewAzimuthMean")
+    private val viewPairs = Seq(
+      "viewZenithAngles" -> "viewAzimuthAngles",
+      "vza" -> "vaa",
+      "viewZenithMean" -> "viewAzimuthMean",
+      // Preserve mixed names accepted by the old lookup, without mixing canonical per-pixel and mean bands.
+      "vza" -> "viewAzimuthMean",
+      "viewZenithMean" -> "vaa"
+    ).flatMap { case (zenith, azimuth) =>
+      for {
+        z <- indices.get(zenith.toLowerCase(Locale.ROOT))
+        a <- indices.get(azimuth.toLowerCase(Locale.ROOT))
+      } yield (z, a)
+    }
+
+    def select(key: SpaceTimeKey, tile: MultibandTile): (Tile, Tile, Tile, Tile) = {
+      def missing(angle: String, candidatesPresent: Boolean, help: String): Nothing = {
+        val problem = if (candidatesPresent) "No usable" else "Missing"
+        throw new IllegalArgumentException(
+          s"$problem Sentinel-2 $angle at $key. Loaded bands: ${bandIds.mkString(", ")}. $help"
+        )
+      }
+      def constant(value: Double): Tile = FloatConstantTile(value.toFloat, tile.cols, tile.rows)
+      def converted(band: Tile): Tile = safeConvert(band, FloatConstantNoDataCellType)
+      def selectOne(indices: Seq[Int], angle: String, mean: String, overrideName: String): Tile = {
+        val selected = indices.iterator.map(tile.band).find(band => hasValidPixel(band))
+        converted(selected.getOrElse(missing(angle, indices.nonEmpty, s"Load $mean or supply the $overrideName override.")))
+      }
+
+      val sunZenithTile = if (sza.isNaN) selectOne(sunZenith, "sun zenith", "sunZenithMean", "sza") else constant(sza)
+      val sunAzimuthTile = if (raa.isNaN) selectOne(sunAzimuth, "sun azimuth", "sunAzimuthMean", "raa") else constant(raa)
+      val (viewZenithTile, viewAzimuthTile) = if (vza.isNaN && raa.isNaN) {
+        val selected = viewPairs.iterator.map { case (z, a) => (tile.band(z), tile.band(a)) }
+          .find { case (z, a) => hasValidPixel(z, Some(a)) }
+        val (zenith, azimuth) = selected.getOrElse(missing("view angle pair", viewPairs.nonEmpty,
+          "Load viewZenithMean and viewAzimuthMean, or supply the vza and raa overrides."))
+        (converted(zenith), converted(azimuth))
+      } else {
+        (
+          if (vza.isNaN) selectOne(viewZenith, "view zenith", "viewZenithMean", "vza") else constant(vza),
+          if (raa.isNaN) selectOne(viewAzimuth, "view azimuth", "viewAzimuthMean", "raa") else constant(0.0)
+        )
+      }
+      (sunZenithTile, viewZenithTile, sunAzimuthTile, viewAzimuthTile)
+    }
+
+    private def hasValidPixel(first: Tile, second: Option[Tile] = None): Boolean = {
+      def emptyConstant(tile: Tile): Boolean = tile.isInstanceOf[ConstantTile] && isNoData(tile.getDouble(0, 0))
+      if (emptyConstant(first) || second.exists(emptyConstant)) return false
+
+      var row = 0
+      while (row < first.rows) {
+        var col = 0
+        while (col < first.cols) {
+          if (isData(first.getDouble(col, row)) && second.forall(tile => isData(tile.getDouble(col, row)))) return true
+          col += 1
+        }
+        row += 1
+      }
+      false
+    }
+  }
 }

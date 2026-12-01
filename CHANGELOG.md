@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `atmospheric_correction` on Sentinel-2 prefers per-pixel angle bands and falls back to tile means when needed. Legacy angle names and explicit overrides still work ([#965](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/965)).
 - Sentinel-2 angle bands: the per-pixel bands `granule_metadata##4` to `##7` are named `sunAzimuthAngles`, `sunZenithAngles`, `viewAzimuthAngles` and `viewZenithAngles`, and the tile-mean sun bands `##0` and `##1` are renamed to `sunAzimuthMean` and `sunZenithMean`, following the openEO federation naming convention. The values behind each index are unchanged, so selecting `sunAzimuthAngles` or `sunZenithAngles` now returns per-pixel values instead of tile means. The `SAA`, `SZA`, `VAA` and `VZA` aliases, and the `approximateViewAzimuth`/`approximateViewZenith` collective terms, now resolve to the accurate bands; the mean bands have no aliases. See [docs/sentinel2-angle-bands.md](docs/sentinel2-angle-bands.md) ([#916](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/916)).
 
 ## Before 2026-11-23
