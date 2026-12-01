@@ -1,12 +1,12 @@
 package org.openeo.geotrellis.zarr
-import geotrellis.vector.Extent
+import org.openeo.geotrellis.FormatOptions
+
 import java.util
 import scala.jdk.CollectionConverters._
 
-class ZarrOptions  extends Serializable {
+class ZarrOptions extends FormatOptions {
   var bandNames = Array.fill(1)("Undefined")
   var numberBands = 1
-  var cropBounds: Option[Extent] = Option.empty[Extent]
 
   /** Only used when writing a single shard of a larger output, see [[ZarrWriter.saveZarrShard]]. */
   var shardPlan: Option[ZarrShardPlan] = Option.empty
@@ -16,10 +16,6 @@ class ZarrOptions  extends Serializable {
    * Driver side only: it is not meant to be shipped to executors.
    */
   @transient var reference: Option[ZarrShardResult] = Option.empty
-
-  def setCropBounds(extent: Extent): Unit = {
-    cropBounds = Option(extent)
-  }
 
   def setShard(plan: ZarrShardPlan, shardInfo: ShardInfo): Unit = {
     shardPlan = Option(plan)

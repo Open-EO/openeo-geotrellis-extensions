@@ -2,7 +2,20 @@ package org.openeo.geotrellis
 
 import geotrellis.raster._
 
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
 package object stac {
+  object MediaType {
+    final val GeoTiff = "image/tiff; application=geotiff; profile=cloud-optimized"
+    final val NetCDF = "application/x-netcdf"
+    final val Png = "image/png"
+    final val Zarr = "application/vnd+zarr"
+  }
+
+
+  def formatDate(date: ZonedDateTime): String = DateTimeFormatter.ISO_INSTANT.format(date.toInstant)
+
   def dataType(cellType: CellType): String = cellType match {
     case _: BitCells | _: UByteCells => "uint8"
     case _: ByteCells => "int8"

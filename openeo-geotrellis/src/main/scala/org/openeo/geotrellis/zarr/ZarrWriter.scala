@@ -10,37 +10,46 @@ import geotrellis.raster.{CroppedTile, DoubleArrayTile, FloatArrayTile, GridBoun
 import geotrellis.vector.Extent
 import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType, ByteUserDefinedNoDataCellType, CellType, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatCellType, FloatConstantNoDataCellType, FloatUserDefinedNoDataCellType, IntCellType, IntConstantNoDataCellType, IntUserDefinedNoDataCellType, MultibandTile, NODATA, ShortCellType, ShortConstantNoDataCellType, ShortUserDefinedNoDataCellType, UByteCellType, UByteConstantNoDataCellType, UByteUserDefinedNoDataCellType, UShortCellType, UShortConstantNoDataCellType, UShortUserDefinedNoDataCellType, byteNODATA, doubleNODATA, floatNODATA, shortNODATA, ubyteNODATA, ushortNODATA}
 import geotrellis.spark._
+import geotrellis.vector.ProjectedExtent
 import org.apache.spark.storage.StorageLevel
 import org.openeo.geotrellis.GeneralUtils.gridBoundsFor
 import org.openeo.geotrellis.OutputPreprocessing
 import org.slf4j.LoggerFactory
 import ucar.ma2.Array.factory
 
+import org.openeo.geotrellis.GeneralUtils.fixBboxLargerThanWorld
+import org.openeo.geotrellis.stac.{Asset, Item, MediaType, formatDate}
+
 import java.io.OutputStreamWriter
 import java.nio.ByteOrder
 import java.nio.file.Paths
+import java.time.{Instant, ZoneOffset, ZonedDateTime}
+import java.util.{Collections, UUID}
 import scala.reflect.ClassTag
 
 object ZarrWriter {
 
   val logger = LoggerFactory.getLogger(ZarrWriter.getClass)
 
-  def saveZarr(rdd:MultibandTileLayerRDD[SpaceTimeKey],path:String, zarrOptions: ZarrOptions):Unit = {
+  def saveZarr(rdd:MultibandTileLayerRDD[SpaceTimeKey],path:String, zarrOptions: ZarrOptions): Item = {
     saveZarrGeneric(rdd,path,zarrOptions)
   }
 
-  def saveZarrSpatial(rdd:MultibandTileLayerRDD[SpatialKey],path:String, zarrOptions: ZarrOptions):Unit = {
+  def saveZarrSpatial(rdd:MultibandTileLayerRDD[SpatialKey],path:String, zarrOptions: ZarrOptions): Item = {
     saveZarrGeneric(rdd,path,zarrOptions)
   }
 
-  def saveZarrGeneric[K: SpatialComponent: Boundable : ClassTag](inputRdd:MultibandTileLayerRDD[K],path:String, zarrOptions: ZarrOptions):Unit= {
+  def saveZarrGeneric[K: SpatialComponent: Boundable : ClassTag](inputRdd:MultibandTileLayerRDD[K],path:String, zarrOptions: ZarrOptions): Item = {
     // Tiles are written by key index, so the layout must start at the (cropped) extent used for the coordinates.
     val (gridBounds, croppedExtent, preprocessed) = OutputPreprocessing.preProcess(inputRdd, zarrOptions.cropBounds, retainNoDataTiles = true, alignLayoutToCrop = true)
     val rdd: MultibandTileLayerRDD[K] = ContextRDD(preprocessed, preprocessed.metadata)
     rdd.persist(StorageLevel.MEMORY_AND_DISK)
-    val rows = gridBounds.height
-    val cols = gridBounds.width
+    try writeZarr(rdd, gridBounds.height, gridBounds.width, croppedExtent, path, zarrOptions)
+    finally rdd.unpersist()
+  }
 
+  private def writeZarr[K: SpatialComponent: Boundable : ClassTag](rdd: MultibandTileLayerRDD[K], rows: Int, cols: Int,
+                                                                   croppedExtent: Extent, path: String, zarrOptions: ZarrOptions): Item = {
     if (zarrOptions.numberBands > 1) {
       checkBandNames(zarrOptions.bandNames)
     }
@@ -61,6 +70,18 @@ object ZarrWriter {
     }
 
     writeConsolidatedMetadata(path, metadataContent)
+
+    val (startDatetime, endDatetime) = timeAxis match {
+      case Some(instants) =>
+        (formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(instants.head), ZoneOffset.UTC)),
+          formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(instants.last), ZoneOffset.UTC)))
+      case None => (zarrOptions.startDatetime, zarrOptions.endDatetime)
+    }
+    Item(id = UUID.randomUUID().toString, datetime = null,
+      projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(croppedExtent, metadata.crs), metadata.crs),
+      // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
+      assets = Collections.singletonMap("openEO", Asset(path, cellType, MediaType.Zarr)),
+      startDatetime = startDatetime, endDatetime = endDatetime)
   }
 
   /**
@@ -252,14 +273,14 @@ object ZarrWriter {
 
     val shapeOri = Array[Int](rows, cols)
     val chunkOri = Array[Int](metadata.tileRows, metadata.tileCols)
-    val (shape, chunk, hasTemp) = timeAxis match {
+    val (shape, chunk, isTemporal) = timeAxis match {
       case Some(instants) =>
         writeVariables(path, "time", instants, metadataContent)
         (instants.length +: shapeOri, 1 +: chunkOri, true)
       case None => (shapeOri, chunkOri, false)
     }
 
-    val attributes = new dataAttribute(metadata, extent, rows, cols, zarrOptions, hasTemp, if (timeAxisInAttributes) timeAxis else None)
+    val attributes = new dataAttribute(metadata, extent, rows, cols, zarrOptions, isTemporal, if (timeAxisInAttributes) timeAxis else None)
     if (zarrOptions.numberBands > 1) {
       for (bandName <- zarrOptions.bandNames){
         writeFile(path, bandName,FILENAME_DOT_ZATTRS, attributes, metadataContent)

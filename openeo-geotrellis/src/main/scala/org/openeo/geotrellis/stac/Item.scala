@@ -1,7 +1,108 @@
 package org.openeo.geotrellis.stac
 
-import geotrellis.vector.Extent
+import com.fasterxml.jackson.databind.ObjectMapper
+import geotrellis.proj4.{CRS, LatLng}
+import geotrellis.vector._
+import org.slf4j.{Logger, LoggerFactory}
 
 import java.util
+import scala.jdk.CollectionConverters._
 
-case class Item(id: String, datetime: String, bbox: Extent, assets: util.Map[String, Asset]) // TODO: order assets by key?
+/**
+ * A STAC 1.1 item, as written next to the data.
+ *
+ * @param datetime      explicit `properties.datetime`; if null it is derived from `startDatetime`/`endDatetime`
+ * @param projectedExtent bounding box together with the CRS it is expressed in
+ * @param startDatetime start of the temporal extent (ISO instant), can be null
+ * @param endDatetime   end of the temporal extent (ISO instant), can be null
+ */
+case class Item(id: String, datetime: String, projectedExtent: ProjectedExtent, assets: util.Map[String, Asset], // TODO: order assets by key?
+                startDatetime: String = null, endDatetime: String = null) {
+
+  Item.warnIfIncompleteTemporalExtent(this)
+
+  def bbox: Extent = projectedExtent.extent
+
+  def crs: CRS = projectedExtent.crs
+
+  /** Envelope of the EPSG:4326 `geometry`. */
+  private def bbox4326: Extent = polygon4326.extent
+
+  /** `bbox` as a polygon in EPSG:4326, with a counter-clockwise exterior ring as RFC 7946 (GeoJSON) recommends. */
+  private def polygon4326: Polygon = {
+    // Extent.toPolygon() is clockwise
+    val polygon = Polygon(
+      Point(bbox.xmin, bbox.ymin), Point(bbox.xmax, bbox.ymin), Point(bbox.xmax, bbox.ymax),
+      Point(bbox.xmin, bbox.ymax), Point(bbox.xmin, bbox.ymin))
+    if (crs == LatLng) polygon else polygon.reproject(crs, LatLng)
+  }
+
+  private def hasTemporalRange: Boolean =
+    startDatetime != null && endDatetime != null && startDatetime != endDatetime
+
+  /** Null if there is no date, or if the dates are described by `start_datetime`/`end_datetime`. */
+  def effectiveDatetime: String = {
+    if (datetime != null) datetime
+    else if (hasTemporalRange) null
+    else if (startDatetime != null) startDatetime
+    else endDatetime
+  }
+
+  def properties: util.Map[String, Any] = {
+    val result = new util.LinkedHashMap[String, Any]()
+    if (hasTemporalRange) {
+      result.put("datetime", effectiveDatetime)
+      result.put("start_datetime", startDatetime)
+      result.put("end_datetime", endDatetime)
+    } else {
+      Option(effectiveDatetime).foreach(result.put("datetime", _))
+    }
+    result
+  }
+
+  def geometry: util.Map[String, Any] = {
+    val coordinates = polygon4326.getCoordinates.toSeq
+      .map(c => util.Arrays.asList(c.x, c.y)).asJava
+
+    val geometry = new util.LinkedHashMap[String, Any]()
+    geometry.put("type", "Polygon")
+    geometry.put("coordinates", util.Arrays.asList(coordinates))
+    geometry
+  }
+
+  def toStacMap: util.Map[String, Any] = {
+    val Extent(xmin, ymin, xmax, ymax) = bbox4326
+    val itemBbox = util.Arrays.asList(xmin, ymin, xmax, ymax)
+    val itemGeometry = geometry
+    val itemProperties = properties
+
+    val stacAssets = new util.LinkedHashMap[String, Any]()
+    assets.forEach { (key, asset) => stacAssets.put(key, asset.toStacMap(projectedExtent)) }
+
+    val result = new util.LinkedHashMap[String, Any]()
+    result.put("type", "Feature")
+    result.put("stac_version", "1.1.0")
+    result.put("id", id)
+    result.put("geometry", itemGeometry)
+    result.put("bbox", itemBbox)
+    if (!itemProperties.isEmpty) result.put("properties", itemProperties)
+    result.put("links", util.Collections.emptyList[util.Map[String, Any]]())
+    result.put("assets", stacAssets)
+    result
+  }
+
+  def toJson: String = Item.mapper.writeValueAsString(toStacMap)
+}
+
+object Item {
+  private val mapper = new ObjectMapper()
+  private val logger: Logger = LoggerFactory.getLogger(classOf[Item])
+
+  private def warnIfIncompleteTemporalExtent(item: Item): Unit = {
+    if (item.datetime == null && (item.startDatetime == null || item.endDatetime == null)) {
+      logger.warn(s"STAC item ${item.id} has no complete temporal extent (start_datetime=${item.startDatetime}, " +
+        s"end_datetime=${item.endDatetime}): the item is not valid STAC. " +
+        "The driver should call setTemporalExtent(start, end) with both ends on the output options.")
+    }
+  }
+}
