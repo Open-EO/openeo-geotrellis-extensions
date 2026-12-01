@@ -10,6 +10,8 @@ import java.util
  * A STAC asset.
  *
  * @param href           location of the asset
+ * @param cellType       GeoTrellis cell type of the asset's data, emitted as `data_type` and `nodata`
+ *                       unsupported cell types throw an `IllegalArgumentException`
  * @param mediaType      STAC `type` of the asset
  * @param bandNames      names of the bands in the asset, emitted as `bands`
  * @param bandStatistics statistics per band name, added to the matching entry of `bands`

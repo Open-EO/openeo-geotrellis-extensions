@@ -13,12 +13,12 @@ trait FormatOptions extends Serializable {
    * Temporal extent requested for the result (e.g. from `load_collection` or `filter_temporal`).
    * Used for the item's dates when the result itself carries no date (e.g. spatial cubes).
    */
-  var temporalExtent: Option[(String, String)] = Option.empty
+  var temporalExtent: Option[(String, String)] = None
 
   // TODO: the GTiff and PNG writers take the crop bounds as a separate `cropBounds` parameter, duplicating this
   //  option. Switching them to `options.cropBounds` changes method signatures called by openeo-geopyspark-driver,
   //  so coordinate with the driver.
-  var cropBounds: Option[Extent] = Option.empty[Extent]
+  var cropBounds: Option[Extent] = None
 
   var addBandStatistics: Boolean = true
 
