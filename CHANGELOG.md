@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `merge_cubes` of a spacetime and a spatial cube now uses a single full outer join with a partitioner that also covers right-only keys, instead of a left join followed by a key lookup (`withRightOnlyTiles`) that triggered an extra Spark job.
 - The `openeo-opensearch-client` library (formerly the separate [Open-EO/openeo-opensearch-client](https://github.com/Open-EO/openeo-opensearch-client) repository, moved from its `master` at `b34bfff6`) is now the `openeo-opensearch-client` module of this repository and shares its version (`${revision}`). Packages (`org.openeo.opensearch.*`) and the artifactId (`openeo-opensearch-client_2.13`) are unchanged, and it is still shaded into `geotrellis-extensions`. Changes to the client and to its users can now go into a single PR, and the client is built with this repository's Scala, GeoTrellis and AWS SDK versions.
 
 ### Fixed

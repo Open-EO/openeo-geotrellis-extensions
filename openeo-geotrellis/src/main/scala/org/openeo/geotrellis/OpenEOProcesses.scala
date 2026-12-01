@@ -1329,12 +1329,14 @@ class OpenEOProcesses extends Serializable {
     val mergedLayout = updatedMetadata.layout
 
     val resampledLeft = resampleCubeSpatial(leftCube,updatedMetadata, leftCube.partitioner,NearestNeighbor)._2
-    val rightPartitioner = mergeTargetPartitioner(rightCube.partitioner, rightMd.layout == mergedLayout && rightMd.crs == targetCrs, GeneralUtils.toSpatialBounds(updatedMetadata.bounds))
+    val rightLayoutUnchanged = rightMd.layout == mergedLayout && rightMd.crs == targetCrs
+    val rightPartitioner = mergeTargetPartitioner(rightCube.partitioner, rightLayoutUnchanged, GeneralUtils.toSpatialBounds(updatedMetadata.bounds))
     val resampledRight = resampleCubeSpatial_spatial(rightCube,targetCrs,mergedLayout,ResampleMethods.NearestNeighbor,rightPartitioner)._2
     checkMetadataCompatible(resampledLeft.metadata,resampledRight.metadata)
 
-    // the keys of a sparse partitioner refer to the original layout, they can only be used if it is unchanged
-    val rightKeys = if (rightMd.layout == mergedLayout && rightMd.crs == targetCrs) findPartitionerSpatialKeys(resampledRight) else None
+    // The keys of a sparse partitioner refer to the original layout, they can only be used if it is unchanged.
+    // This check is required: mergeTargetPartitioner keeps a stale SparseSpatialPartitioner after a layout change (see its TODO).
+    val rightKeys = if (rightLayoutUnchanged) findPartitionerSpatialKeys(resampledRight) else None
     val joined = fullOuterJoinSpacetimeSpatial(resampledLeft, resampledRight, rightKeys, updatedMetadata.bounds)
     // the left operand of merge_cubes comes first, both for the band order and for the overlap resolver
     if (swapOperands) mergeCubesGeneric(joined.mapValues(_.swap), operator, updatedMetadata, rightCube, leftCube)
@@ -1388,7 +1390,7 @@ class OpenEOProcesses extends Serializable {
    * can only be reused if the keys of `right` (replicated over the timestamps) are covered by it.
    *
    *  - sparse index with keys: extended with the keys of right, or with all keys within the bounds of right if its
-   *    keys are unknown (the keys of the result are unknown then as well),
+   *    keys are unknown (the keys of the result are unknown then as well, unless they are all keys of left),
    *  - ByTileSpacetimePartitioner with keys: extended with the keys of right, or without keys if those are unknown,
    *  - indices that cover all keys within their bounds: the same index on the target bounds,
    *  - otherwise: a ConfigurableSpaceTimePartitioner on the target bounds.
@@ -1419,9 +1421,13 @@ class OpenEOProcesses extends Serializable {
         case None =>
           keysWithinRightBounds(MAX_ENUMERATED_KEYS / math.max(ts.size, 1)) match {
             case Some(candidates) =>
-              val extended = mutable.HashSet[BigInt]() ++= indices
-              for (k <- candidates; t <- ts) extended += toIndex(SpaceTimeKey(k, t))
-              withIndex(create(extended.toArray.sorted, None))
+              val extra = for (k <- candidates; t <- ts.iterator; key = SpaceTimeKey(k, t) if !leftKeySet.contains(key)) yield key
+              if (!extra.hasNext) current // all keys within the bounds of right are keys of left, so are the keys of the result
+              else {
+                val extended = mutable.HashSet[BigInt]() ++= indices
+                for (key <- extra) extended += toIndex(key)
+                withIndex(create(extended.toArray.sorted, None))
+              }
             case None => dense
           }
       }
@@ -1483,6 +1489,12 @@ class OpenEOProcesses extends Serializable {
   /**
    * Partitioner for a spatial cube that is resampled into the (merged) layout of a merge_cubes result.
    * An existing partitioner is defined on the old key numbering, so it is rebuilt on the target bounds if the layout changed.
+   *
+   * TODO: the sparse check below never matches: SparseSpaceOnlyPartitioner is a SpaceTimeKey index, while this is a
+   *  SpatialKey partitioner. A SparseSpatialPartitioner is therefore reused after a layout change, with `indices` and
+   *  `theKeys` that still refer to the old layout: keys end up in overflow partitions and its `spatialKeys` are wrong.
+   *  Callers must not trust partitioner keys after a layout change (see mergeCubes_SpaceTime_Spatial) until this
+   *  excludes SparseSpatialPartitioner instead.
    */
   private def mergeTargetPartitioner(partitioner: Option[Partitioner], layoutUnchanged: Boolean, targetBounds: Bounds[SpatialKey]): Partitioner = {
     if (layoutUnchanged) partitioner.orNull
