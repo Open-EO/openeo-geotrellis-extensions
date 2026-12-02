@@ -785,10 +785,16 @@ class MergeCubesSpec {
   private def jobsStartedBy[T](f: => T): (T, Seq[String]) = {
     val started = new ConcurrentLinkedQueue[String]()
     val listener = new SparkListener {
-      override def onJobStart(jobStart: SparkListenerJobStart): Unit =
-        // Stage names hold the call site; spark.job.description may be stale, set by an earlier test on this thread.
-        started.add(s"job ${jobStart.jobId}: ${jobStart.stageInfos.map(_.name).mkString(", ")}")
+      override def onJobStart(jobStart: SparkListenerJobStart): Unit = {
+        val description = Option(jobStart.properties).flatMap(p => Option(p.getProperty("spark.job.description")))
+        // stage names hold the call site
+        started.add(description.filter(_.startsWith("marker ")).getOrElse(
+          s"job ${jobStart.jobId}: ${jobStart.stageInfos.map(_.name).mkString(", ")}"))
+      }
     }
+    // an earlier test on this thread may have left a job description or call site behind
+    sc.setJobDescription(null)
+    sc.clearCallSite()
     sc.addSparkListener(listener)
     try {
       val result = f
