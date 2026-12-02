@@ -8,17 +8,17 @@ import geotrellis.spark.partition.SpacePartitioner
 import geotrellis.spark.testkit.TileLayerRDDBuilders
 import geotrellis.util.withGetComponentMethods
 import geotrellis.vector.Extent
-import org.apache.spark.rdd.RDD
-import org.apache.spark.scheduler.{SparkListener, SparkListenerStageCompleted, SparkListenerStageSubmitted, SparkListenerTaskEnd}
-import org.apache.spark.{NarrowDependency, OneToOneDependency, ShuffleDependency, SparkConf, SparkContext, SparkTestHelper}
+import org.apache.spark.rdd.{RDD, ShuffledRDD}
+import org.apache.spark.scheduler._
+import org.apache.spark.{NarrowDependency, SparkConf, SparkContext, SparkTestHelper}
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.{Arguments, MethodSource}
+import org.junit.jupiter.params.provider.{Arguments, MethodSource, ValueSource}
 import org.openeo.geotrellis.GeneralUtils.safeConvert
 import org.openeo.geotrellis.LayerFixtures._
 import org.openeo.geotrellis.geotiff.saveRDD
-import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, OpenEORasterCube, OpenEORasterCubeMetadata, SparseSpaceTimePartitioner, SpatialKeysProvider}
+import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, OpenEORasterCube, OpenEORasterCubeMetadata, SparseSpaceTimePartitioner, SparseSpatialPartitioner, SpatialKeysProvider}
 
 import java.nio.file.{Files, Paths}
 import java.time.ZonedDateTime
@@ -93,15 +93,15 @@ object MergeCubesSpec {
     ).toArray)
 
   /**
-   * Partitioner index variants that mergeCubes_SpaceTime_Spatial (and its underlying
-   * leftJoinSpacetimeSpatial join implementation) needs to support on the left (SpaceTimeKey) side.
+   * Partitioner variants of the left (SpaceTimeKey) cube of mergeCubes_SpaceTime_Spatial, plus
+   * "sparseWithKeysRightKeys": a sparse left partitioner with keys and a right cube with a sparse partitioner with keys,
+   * so the keys of both cubes are known. Each variant is combined with a right cube that lies within the left cube
+   * (rightBeyondLeft = false) and a right cube with keys outside of the left cube (rightBeyondLeft = true).
    */
-  def mergeCubesSpaceTimeSpatialPartitionerVariants: java.util.stream.Stream[Arguments] = util.Arrays.stream(Array(
-    Arguments.of("configurable"),
-    Arguments.of("byTile"),
-    Arguments.of("sparseWithKeys"),
-    Arguments.of("sparseNoKeys"),
-  ))
+  def mergeCubesSpaceTimeSpatialPartitionerVariants: java.util.stream.Stream[Arguments] = util.Arrays.stream((for {
+    variant <- Seq("configurable", "byTile", "sparseWithKeys", "sparseNoKeys", "sparseWithKeysRightKeys")
+    rightBeyondLeft <- Seq(false, true)
+  } yield Arguments.of(variant, Boolean.box(rightBeyondLeft))).toArray)
 }
 
 class MergeCubesSpec {
@@ -638,6 +638,7 @@ class MergeCubesSpec {
     assertTrue(rightOnlyKeys.subsetOf(tiles.map(_._1.spatialKey).toSet))
     assertEquals(dates.size, tiles.map(_._1.temporalKey).distinct.length)
     assertTrue(merged.partitioner.isDefined)
+    assertKeysInOwnRegion(merged)
     for ((key, tile) <- tiles if rightOnlyKeys.contains(key.spatialKey)) {
       assertEquals(4, tile.bandCount)
       assertTrue(isNoData(tile.band(0).get(0, 0)))
@@ -739,151 +740,220 @@ class MergeCubesSpec {
     None
   }
 
+  /** RDD ids reachable from `rdd` through narrow dependencies only, i.e. without crossing a shuffle. */
+  private def narrowLineageIds(rdd: RDD[_]): Set[Int] = {
+    val visited = mutable.Set[Int]()
+    def go(r: RDD[_]): Unit = if (visited.add(r.id)) r.dependencies.collect { case d: NarrowDependency[_] => go(d.rdd) }
+    go(rdd)
+    visited.toSet
+  }
+
   /**
-   * Asserts the shuffle/lineage characteristics that mergeCubes_SpaceTime_Spatial is expected
-   * to produce for a given left-cube partitioner `variant`:
+   * Asserts the shuffle/lineage characteristics that mergeCubes_SpaceTime_Spatial is expected to produce for a given
+   * left-cube partitioner `variant`. The cubes are joined with a full outer join, SpatialToSpacetimeJoinRdd is not used.
    *
-   *  - "configurable": the left cube's index is already a ConfigurableSpaceTimePartitioner, so
-   *    SpatialToSpacetimeJoinRdd re-uses the left cube unchanged (no re-partition/shuffle of the
-   *    left side) and joins it to the right cube using its custom narrow Dependency machinery.
-   *  - "sparseNoKeys": SparseSpaceTimePartitioner without known keys can't be reused, so
-   *    SpatialToSpacetimeJoinRdd is still used, but the left cube first needs an extra shuffle to
-   *    a ConfigurableSpaceTimePartitioner.
-   *  - "byTile" / "sparseWithKeys": leftJoinSpacetimeSpatial takes the plain-join fast path; no
-   *    SpatialToSpacetimeJoinRdd is created at all, and the left cube's own partitioner/index is
-   *    preserved as-is (only the right, spatial cube gets shuffled to align with it).
+   *  - sparse partitioner with keys and a right cube within the left cube: the timestamps are known from the
+   *    partitioner and the partitioner of the left cube covers all keys, so the left cube is joined without a shuffle.
+   *    If the right cube extends beyond the left cube, the partitioner is extended, which may or may not change its
+   *    regions, so the shuffle is not asserted.
+   *  - other variants: the timestamps are unknown, so the left cube is shuffled and the timestamps are read from the
+   *    shuffle output, which avoids evaluating the left cube twice.
    */
-  private def assertShuffleBehaviour(variant: String, leftCube: MultibandTileLayerRDD[SpaceTimeKey], merged: RDD[_]): Unit = {
-    val leftLineage = lineageIds(leftCube)
-    val leftIndexClass = leftCube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.getClass
-    val mergedIndexClass = merged.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.getClass
-
-    val joinRddOpt = findJoinRdd(merged)
-
+  private def assertShuffleBehaviour(variant: String, rightBeyondLeft: Boolean, leftCube: MultibandTileLayerRDD[SpaceTimeKey], merged: RDD[_]): Unit = {
+    assertTrue(findJoinRdd(merged).isEmpty, "the full outer join should not construct a SpatialToSpacetimeJoinRdd")
+    assertTrue(lineageIds(merged).contains(leftCube.id), "the left cube should be part of the lineage")
     variant match {
-      case "configurable" =>
-        val j = joinRddOpt.getOrElse(fail("expected a SpatialToSpacetimeJoinRdd in the lineage"))
-        assertTrue(leftLineage.contains(j.spatiallyPartitionedRdd.id),
-          "left cube should be reused as-is (no extra shuffle) when its index is already Configurable")
-        assertEquals(leftIndexClass, mergedIndexClass, "left partitioner index class should be preserved")
-
-        val deps = j.dependencies
-        assertEquals(2, deps.size, "SpatialToSpacetimeJoinRdd should have exactly 2 dependencies")
-        assertTrue(deps.forall(_.isInstanceOf[NarrowDependency[_]]),
-          "both dependencies of SpatialToSpacetimeJoinRdd must be narrow: it should never shuffle the left cube itself")
-        assertFalse(deps.exists(_.isInstanceOf[ShuffleDependency[_, _, _]]),
-          "no ShuffleDependency should be directly attached to SpatialToSpacetimeJoinRdd")
-        assertTrue(deps.exists(_.isInstanceOf[OneToOneDependency[_]]),
-          "the (already-partitioned) left cube must be wired in via a OneToOneDependency")
-
-        val spatialDep = deps.find(_.getClass.getSimpleName == "SpatialDependency")
-          .getOrElse(fail("expected the custom SpatialDependency among SpatialToSpacetimeJoinRdd's dependencies"))
-          .asInstanceOf[NarrowDependency[_]]
-        // Every output partition of the join must map to exactly one partition of the (broadcast-like)
-        // spatially-reshuffled right-hand side: this is the core narrow-dependency contract.
-        for (p <- j.partitions.indices) {
-          assertEquals(1, spatialDep.getParents(p).size,
-            s"SpatialDependency.getParents($p) should resolve to exactly one parent partition")
-        }
-
-      case "sparseNoKeys" =>
-        val j = joinRddOpt.getOrElse(fail("expected a SpatialToSpacetimeJoinRdd in the lineage"))
-        assertFalse(leftLineage.contains(j.spatiallyPartitionedRdd.id),
-          "left cube should have been re-partitioned (extra shuffle) since its index isn't reusable")
-        assertNotEquals(leftIndexClass, mergedIndexClass,
-          "the re-partition should have replaced the original index with a ConfigurableSpaceTimePartitioner")
-        assertEquals(classOf[ConfigurableSpaceTimePartitioner], mergedIndexClass)
-
-      case "byTile" | "sparseWithKeys" =>
-        assertTrue(joinRddOpt.isEmpty,
-          "the plain-join fast path should not construct a SpatialToSpacetimeJoinRdd")
-        assertEquals(leftIndexClass, mergedIndexClass,
-          "left partitioner index class should be preserved by the plain-join fast path")
-
+      case "sparseWithKeys" | "sparseWithKeysRightKeys" =>
+        if (!rightBeyondLeft) assertTrue(narrowLineageIds(merged).contains(leftCube.id), "the left cube should be joined without a shuffle")
+      case "configurable" | "byTile" | "sparseNoKeys" =>
+        assertFalse(narrowLineageIds(merged).contains(leftCube.id), "the left cube should be shuffled")
       case other =>
         fail(s"Unknown partitioner variant: $other")
     }
   }
 
-  /**
-   * Covers mergeCubes_SpaceTime_Spatial (and the underlying leftJoinSpacetimeSpatial join)
-   * across the different SpacePartitioner index implementations that can occur on the
-   * left (SpaceTimeKey) cube: ConfigurableSpaceTimePartitioner, ByTileSpacetimePartitioner,
-   * and SparseSpaceTimePartitioner with and without known keys.
-   *
-   * The left cube is a dense/continuous 4x4 grid (16 spatial keys), while the right
-   * (spatial) cube only has values for a sparse, non-adjacent subset of those spatial keys.
-   * This verifies that all left spacetime keys are preserved in the result (left outer join
-   * semantics): keys with a matching right spatial key get the overlap resolver applied, while
-   * keys without a match on the right simply keep their left-hand values unchanged, regardless
-   * of the left partitioner implementation.
-   */
-  @ParameterizedTest
-  @MethodSource(Array("mergeCubesSpaceTimeSpatialPartitionerVariants"))
-  def testMergeCubeSpaceTimeSpatialPartialOverlap(variant: String): Unit = {
-    val leftBand1: ByteArrayTile = ByteArrayTile.fill(10.toByte, 256, 256)
-    val leftBand2: ByteArrayTile = ByteArrayTile.fill(20.toByte, 256, 256)
-    val dates = Seq("2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z")
-    val leftCubeBase: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] =
-      buildSpatioTemporalDataCube(util.Arrays.asList(leftBand1, leftBand2), dates, tilingFactor = 4)
+  /** Asserts that every key is in the partition that its SpacePartitioner assigns to it, and not in an overflow partition. */
+  private def assertKeysInOwnRegion(rdd: RDD[(SpaceTimeKey, MultibandTile)]): Unit = {
+    val partitioner = rdd.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]]
+    val misplaced = rdd.mapPartitionsWithIndex { (i, it) =>
+      it.map(_._1).filter(k => !partitioner.containsKey(k) || partitioner.getPartition(k) != i)
+    }.collect()
+    assertTrue(misplaced.isEmpty, s"keys outside of the regions of the partitioner ${partitioner.index}: ${misplaced.mkString(", ")}")
+  }
 
-    val allLeftSpatialKeys = leftCubeBase.map(_._1.spatialKey).distinct().collect().toSet
-    assertEquals(16, allLeftSpatialKeys.size) // sanity check: dense/continuous 4x4 grid
-
-    val rightBand1: ByteArrayTile = ByteArrayTile.fill(3.toByte, 256, 256)
-    val rightBand2: ByteArrayTile = ByteArrayTile.fill(4.toByte, 256, 256)
-    val fullRight: MultibandTileLayerRDD[SpatialKey] =
-      TileLayerRDDBuilders.createMultibandTileLayerRDD(sc, MultibandTile(rightBand1, rightBand2), leftCubeBase.metadata.tileLayout)
-
-    // Sparse, non-adjacent subset of the left grid: the right cube does NOT fully overlap the left cube.
-    val desiredRightKeys = Set(SpatialKey(0, 0), SpatialKey(1, 1), SpatialKey(2, 3), SpatialKey(3, 0))
-    assertTrue(desiredRightKeys.subsetOf(allLeftSpatialKeys))
-    val sparseRight: MultibandTileLayerRDD[SpatialKey] = fullRight.withContext(_.filter { case (k, _) => desiredRightKeys.contains(k) })
-
-    val leftCube = withPartitionerVariant(leftCubeBase, variant)
-
-    val processes = new OpenEOProcesses()
-    val merged = processes.mergeCubes_SpaceTime_Spatial(leftCube, sparseRight, "subtract", swapOperands = false)
-
-    // Strategy 1: statically inspect the RDD lineage/dependency chain to verify that
-    // shuffle-avoiding partitioner variants really do avoid shuffling the left cube, and that
-    // SpatialToSpacetimeJoinRdd's custom narrow Dependency is wired up correctly when it's used.
-    assertShuffleBehaviour(variant, leftCube, merged)
-
-    // Strategy 2: explicitly verify the overarching partitioner-index invariant across all
-    // variants: the left cube's index class must be retained in the merged result, EXCEPT for
-    // "sparseNoKeys", whose index (SparseSpaceTimePartitioner without known keys) can't be
-    // reused and is therefore replaced (with a ConfigurableSpaceTimePartitioner).
-    val leftIndexClass = leftCube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.getClass
-    val mergedIndexClass = merged.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.getClass
-    if (variant == "sparseNoKeys") {
-      assertNotEquals(leftIndexClass, mergedIndexClass,
-        s"variant '$variant': partitioner index class should NOT be retained (its index isn't reusable)")
-    } else {
-      assertEquals(leftIndexClass, mergedIndexClass,
-        s"variant '$variant': partitioner index class should be retained as-is")
-    }
-
-    val collected = merged.collect()
-
-    // All left spacetime keys must be preserved in the result, regardless of right-side overlap.
-    assertEquals(allLeftSpatialKeys.size * dates.size, collected.length)
-    assertEquals(allLeftSpatialKeys, collected.map(_._1.spatialKey).toSet)
-
-    for ((key, tile) <- collected) {
-      assertEquals(2, tile.bandCount)
-      if (desiredRightKeys.contains(key.spatialKey)) {
-        // Overlapping keys: the overlap resolver ("subtract") is applied.
-        assertEquals(10 - 3, tile.band(0).get(0, 0))
-        assertEquals(20 - 4, tile.band(1).get(0, 0))
-      } else {
-        // Non-overlapping keys: the left-hand values are preserved unchanged.
-        assertEquals(10, tile.band(0).get(0, 0))
-        assertEquals(20, tile.band(1).get(0, 0))
+  /** Evaluates `f` and returns the descriptions of the Spark jobs that it started. */
+  private def jobsStartedBy[T](f: => T): (T, Seq[String]) = {
+    val started = new ConcurrentLinkedQueue[String]()
+    val listener = new SparkListener {
+      override def onJobStart(jobStart: SparkListenerJobStart): Unit = {
+        val description = Option(jobStart.properties).flatMap(p => Option(p.getProperty("spark.job.description")))
+        // stage names hold the call site
+        started.add(description.filter(_.startsWith("marker ")).getOrElse(
+          s"job ${jobStart.jobId}: ${jobStart.stageInfos.map(_.name).mkString(", ")}"))
       }
+    }
+    // an earlier test on this thread may have left a job description or call site behind
+    sc.setJobDescription(null)
+    sc.clearCallSite()
+    sc.addSparkListener(listener)
+    try {
+      val result = f
+      // listener events are delivered asynchronously but in order: once the marker job is seen, so are all earlier jobs
+      val marker = s"marker ${java.util.UUID.randomUUID()}"
+      sc.setJobDescription(marker)
+      sc.parallelize(Seq(1)).count()
+      sc.setJobDescription(null)
+      val deadline = System.currentTimeMillis() + 30000
+      while (!started.contains(marker) && System.currentTimeMillis() < deadline) Thread.sleep(10)
+      assertTrue(started.contains(marker), "marker job was not observed")
+      (result, started.asScala.filterNot(_ == marker).toSeq)
+    } finally {
+      sc.removeSparkListener(listener)
     }
   }
 
+  /**
+   * Full outer join of mergeCubes_SpaceTime_Spatial, for all partitioner variants of the left (SpaceTimeKey) cube:
+   * ConfigurableSpaceTimePartitioner, ByTileSpacetimePartitioner, SparseSpaceTimePartitioner with and without keys,
+   * and a sparse partitioner with keys on both cubes.
+   *
+   *  - rightBeyondLeft = false: the left cube is a dense 4x4 grid, the right cube a sparse, non-adjacent subset of it.
+   *    The partitioner of the left cube covers all keys, so it is reused where possible.
+   *  - rightBeyondLeft = true: the left cube only covers columns 0 and 1 and misses a timestamp at a spatial key that the
+   *    right cube has. The partitioner of the result needs to cover these right-only keys, otherwise they end up in an
+   *    arbitrary (overflow) partition.
+   *
+   * In both cases, merging must not start Spark jobs (e.g. to look up keys), and each key of the result gets the overlap
+   * resolver ("subtract") if both cubes have it, and the value of the cube that has it otherwise.
+   */
+  @ParameterizedTest
+  @MethodSource(Array("mergeCubesSpaceTimeSpatialPartitionerVariants"))
+  def testMergeCubeSpaceTimeSpatialPartialOverlap(variant: String, rightBeyondLeft: Boolean): Unit = {
+    val dates = Seq("2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z")
+    val denseLeft = buildSpatioTemporalDataCube(util.Arrays.asList(ByteArrayTile.fill(10.toByte, 256, 256), ByteArrayTile.fill(20.toByte, 256, 256)), dates, tilingFactor = 4)
+    val instants = denseLeft.keys.map(_.instant).distinct().collect().sorted
+    assertEquals(dates.size, instants.length)
+    assertEquals(16, denseLeft.map(_._1.spatialKey).distinct().count()) // sanity check: dense/continuous 4x4 grid
+
+    val (leftCubeBase, rightKeys) =
+      if (rightBeyondLeft) {
+        val missingLeftKey = SpaceTimeKey(0, 0, instants(1))
+        val leftBounds = KeyBounds(SpaceTimeKey(0, 0, instants.head), SpaceTimeKey(1, 3, instants.last))
+        (ContextRDD(denseLeft.filter { case (k, _) => k.col <= 1 && k != missingLeftKey }, denseLeft.metadata.copy(bounds = leftBounds)),
+          Set(SpatialKey(0, 0), SpatialKey(1, 1), SpatialKey(2, 0), SpatialKey(3, 2)))
+      } else {
+        (denseLeft, Set(SpatialKey(0, 0), SpatialKey(1, 1), SpatialKey(2, 3), SpatialKey(3, 0)))
+      }
+    val leftKeys = leftCubeBase.keys.collect().toSet
+    val leftCube = withPartitionerVariant(leftCubeBase, if (variant == "sparseWithKeysRightKeys") "sparseWithKeys" else variant)
+
+    val fullRight: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(sc,
+      MultibandTile(ByteArrayTile.fill(3.toByte, 256, 256), ByteArrayTile.fill(4.toByte, 256, 256)), denseLeft.metadata.tileLayout)
+    val sparseRight = fullRight.withContext(_.filter { case (k, _) => rightKeys.contains(k) })
+    val rightCube: MultibandTileLayerRDD[SpatialKey] =
+      if (variant == "sparseWithKeysRightKeys") {
+        val keys = rightKeys.toArray
+        val indices = keys.map(new SparseSpatialPartitioner(Array.empty, 0).toIndex).distinct.sorted
+        val partitioner = SpacePartitioner[SpatialKey](sparseRight.metadata.bounds)(implicitly, implicitly, new SparseSpatialPartitioner(indices, 0, Some(keys)))
+        ContextRDD(new ShuffledRDD[SpatialKey, MultibandTile, MultibandTile](sparseRight, partitioner), sparseRight.metadata)
+      } else sparseRight
+
+    val processes = new OpenEOProcesses()
+    val (merged, jobs) = jobsStartedBy(processes.mergeCubes_SpaceTime_Spatial(leftCube, rightCube, "subtract", swapOperands = false))
+    assertEquals(Seq.empty, jobs, "merging should not start Spark jobs, e.g. to look up keys")
+
+    assertShuffleBehaviour(variant, rightBeyondLeft, leftCube, merged)
+
+    // the index class of the left cube is retained, except for a sparse index without keys, which can't be extended
+    val leftIndex = leftCube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
+    val mergedIndex = merged.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
+    if (variant == "sparseNoKeys") assertEquals(classOf[ConfigurableSpaceTimePartitioner], mergedIndex.getClass)
+    else assertEquals(leftIndex.getClass, mergedIndex.getClass)
+
+    val expectedKeys = leftKeys ++ (for (k <- rightKeys; t <- instants) yield SpaceTimeKey(k, TemporalKey(t)))
+    variant match {
+      // the keys of both cubes are known, so are the keys of the result
+      case "sparseWithKeysRightKeys" => assertEquals(Some(expectedKeys), OpenEOProcesses.findPartitionerKeys(merged).map(_.toSet))
+      // the keys of the right cube are unknown: the keys of the result are only known if all keys within the bounds of
+      // the right cube are keys of the left cube
+      case "sparseWithKeys" =>
+        if (rightBeyondLeft) assertEquals(None, OpenEOProcesses.findPartitionerKeys(merged))
+        else assertEquals(Some(expectedKeys), OpenEOProcesses.findPartitionerKeys(merged).map(_.toSet))
+      case _ =>
+    }
+
+    assertKeysInOwnRegion(merged)
+    val collected = merged.collect()
+    assertEquals(expectedKeys.size, collected.length)
+    assertEquals(expectedKeys, collected.map(_._1).toSet)
+    for ((key, tile) <- collected) {
+      assertEquals(2, tile.bandCount)
+      val expected = (leftKeys.contains(key), rightKeys.contains(key.spatialKey)) match {
+        case (true, true) => (10 - 3, 20 - 4)
+        case (true, false) => (10, 20)
+        case (false, true) => (3, 4)
+        case _ => fail(s"unexpected key $key")
+      }
+      assertEquals(expected, (tile.band(0).get(0, 0), tile.band(1).get(0, 0)), s"values at $key")
+    }
+  }
+
+  /**
+   * The right cube has a sparse partitioner with keys in another layout (smaller tiles) than the merged cube, so it is
+   * retiled. The keys of its partitioner are remapped to the merged layout, so they remain known: merging starts no
+   * Spark jobs, every key is in its own partition, and for a sparse left partitioner with keys, the keys of the result
+   * are exactly the keys of the merged cube.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = Array("sparseWithKeys", "configurable", "byTile"))
+  def testMergeCubeSpaceTimeSpatialSparseRightOtherLayout(variant: String): Unit = {
+    val dates = Seq("2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z")
+    // 4x4 tiles of 64x64 pixels, the left cube only covers columns 0 and 1
+    val denseLeft = buildSpatioTemporalDataCube(util.Arrays.asList(ByteArrayTile.fill(10.toByte, 256, 256), ByteArrayTile.fill(20.toByte, 256, 256)), dates, tilingFactor = 4)
+    val instants = denseLeft.keys.map(_.instant).distinct().collect().sorted
+    val leftBounds = KeyBounds(SpaceTimeKey(0, 0, instants.head), SpaceTimeKey(1, 3, instants.last))
+    val leftCube = withPartitionerVariant(ContextRDD(denseLeft.filter(_._1.col <= 1), denseLeft.metadata.copy(bounds = leftBounds)), variant)
+    val leftKeys = leftCube.keys.collect().toSet
+
+    // 8x8 tiles of 32x32 pixels over the same extent: each right tile is the upper left quarter of a merged tile
+    val fineRight: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(sc,
+      MultibandTile(ByteArrayTile.fill(3.toByte, 256, 256), ByteArrayTile.fill(4.toByte, 256, 256)), TileLayout(8, 8, 32, 32))
+    assertNotEquals(denseLeft.metadata.layout, fineRight.metadata.layout)
+    val fineKeys = Array(SpatialKey(0, 0), SpatialKey(2, 2), SpatialKey(4, 0), SpatialKey(6, 4))
+    val mergedRightKeys = Set(SpatialKey(0, 0), SpatialKey(1, 1), SpatialKey(2, 0), SpatialKey(3, 2))
+    val sparseRight = fineRight.withContext(_.filter { case (k, _) => fineKeys.contains(k) })
+    val indices = fineKeys.map(new SparseSpatialPartitioner(Array.empty, 0).toIndex).distinct.sorted
+    val rightPartitioner = SpacePartitioner[SpatialKey](sparseRight.metadata.bounds)(implicitly, implicitly, new SparseSpatialPartitioner(indices, 0, Some(fineKeys)))
+    val rightCube = ContextRDD(new ShuffledRDD[SpatialKey, MultibandTile, MultibandTile](sparseRight, rightPartitioner), sparseRight.metadata)
+
+    val processes = new OpenEOProcesses()
+    val (merged, jobs) = jobsStartedBy(processes.mergeCubes_SpaceTime_Spatial(leftCube, rightCube, "subtract", swapOperands = false))
+    // The relayout itself runs one metadata-only job (TileRDDReproject.matchReprojectRasterExtent, a parallelize over
+    // grid bounds); it never evaluates the input cubes. Any other job would mean the merge looks up keys.
+    val dataJobs = jobs.filterNot(_.contains("TileRDDReproject.scala"))
+    assertEquals(Seq.empty, dataJobs, "merging should not start Spark jobs on the cubes, e.g. to look up keys")
+    assertEquals(denseLeft.metadata.layout, merged.metadata.layout)
+
+    assertKeysInOwnRegion(merged)
+    val collected = merged.collect()
+    val collectedKeys = collected.map(_._1).toSet
+    assertEquals(collected.length, collectedKeys.size)
+    val expectedRightKeys = for (k <- mergedRightKeys; t <- instants) yield SpaceTimeKey(k, TemporalKey(t))
+    assertTrue((leftKeys ++ expectedRightKeys).subsetOf(collectedKeys), s"missing keys: ${(leftKeys ++ expectedRightKeys) -- collectedKeys}")
+    if (variant == "sparseWithKeys") {
+      // the remapped keys of the right cube are the keys that resampling produces, so the keys of the result are exact
+      assertEquals(Some(collectedKeys), OpenEOProcesses.findPartitionerKeys(merged).map(_.toSet))
+    }
+
+    for ((key, tile) <- collected if leftKeys.contains(key) || mergedRightKeys.contains(key.spatialKey)) {
+      val expected = (leftKeys.contains(key), mergedRightKeys.contains(key.spatialKey)) match {
+        case (true, true) => (10 - 3, 20 - 4)
+        case (true, false) => (10, 20)
+        case _ => (3, 4)
+      }
+      assertEquals(expected, (tile.band(0).get(0, 0), tile.band(1).get(0, 0)), s"values at $key")
+    }
+  }
 
   @Test def testMergeCubeSpaceTimeSpatialPartialOverlapNoOp(): Unit = {
     val leftBand1: ByteArrayTile = ByteArrayTile.fill(10.toByte, 256, 256)
@@ -911,6 +981,7 @@ class MergeCubesSpec {
     val merged = processes.mergeCubes_SpaceTime_Spatial(leftCubeBase, sparseRight, null, swapOperands = false)
 
 
+    assertKeysInOwnRegion(merged)
     val collected = merged.collect()
 
     // All left spacetime keys must be preserved in the result, regardless of right-side overlap.

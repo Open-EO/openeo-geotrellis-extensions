@@ -1329,52 +1329,157 @@ class OpenEOProcesses extends Serializable {
     val mergedLayout = updatedMetadata.layout
 
     val resampledLeft = resampleCubeSpatial(leftCube,updatedMetadata, leftCube.partitioner,NearestNeighbor)._2
-    val rightPartitioner = mergeTargetPartitioner(rightCube.partitioner, rightMd.layout == mergedLayout && rightMd.crs == targetCrs, GeneralUtils.toSpatialBounds(updatedMetadata.bounds))
+    val rightPartitioner = mergeTargetSpatialPartitioner(rightCube.partitioner, rightMd, targetCrs, mergedLayout, GeneralUtils.toSpatialBounds(updatedMetadata.bounds))
     val resampledRight = resampleCubeSpatial_spatial(rightCube,targetCrs,mergedLayout,ResampleMethods.NearestNeighbor,rightPartitioner)._2
     checkMetadataCompatible(resampledLeft.metadata,resampledRight.metadata)
 
-    // Outer join: every spacetime key of the left cube is kept, tiles of the right cube at spatial keys without
-    // left data are replicated over the timestamps of the left cube.
-    val leftJoined = leftJoinSpacetimeSpatial(resampledLeft, resampledRight, leftOuterJoin = true).mapValues { case (l, r) => (Option(l), r) }
-    val joined = withRightOnlyTiles(leftJoined, resampledLeft, resampledRight) 
+    // The keys of the right cube in the merged layout, if its partitioner has keys. They are taken from rightPartitioner
+    // rather than from resampledRight: TileRDDReproject may replace the partitioner when downsampling significantly, and
+    // then remaps the (already remapped) keys once more.
+    val rightKeys = rightPartitioner match {
+      case sp: SpacePartitioner[SpatialKey @unchecked] => sp.index match {
+        case provider: SpatialKeysProvider => provider.spatialKeys
+        case _ => None
+      }
+      case _ => None
+    }
+    val joined = fullOuterJoinSpacetimeSpatial(resampledLeft, resampledRight, rightKeys, updatedMetadata.bounds)
     // the left operand of merge_cubes comes first, both for the band order and for the overlap resolver
     if (swapOperands) mergeCubesGeneric(joined.mapValues(_.swap), operator, updatedMetadata, rightCube, leftCube)
     else mergeCubesGeneric(joined, operator, updatedMetadata, leftCube, rightCube)
   }
 
-  /**   
-   * Adds the tiles of the spatial cube `right` at spatial keys where the spacetime cube `left` has no tiles to `joined`,   
-   * replicated over all timestamps of `left`, as (None, Some(right)). Both cubes must be in the same layout.   
-   * Returns `joined` unchanged if there are no such tiles. The partitioner of `joined` is kept.   
+  /**
+   * Full outer join of a spacetime cube with a spatial cube in the same layout: every key of `left` is kept, and the
+   * tiles of `right` are replicated over all timestamps of `left`, also at spatial keys where `left` has no data.
+   *
+   * No Spark job is started to look up keys. The timestamps of `left` come from its sparse partitioner if it has
+   * keys. Otherwise they are derived lazily from `left` after shuffling it, so that `left` is only evaluated once.
+   *
+   * The result is partitioned with a partitioner that covers the keys of both cubes, see [[fullOuterJoinPartitioner]].
+   *
+   * @param rightKeys    the spatial keys of `right`, if known without evaluating it (e.g. from its partitioner)
+   * @param targetBounds bounds of the result: the spatial bounds cover both cubes, the temporal bounds those of `left`
    */
-  private def withRightOnlyTiles(
-                                  joined: RDD[(SpaceTimeKey, (Option[MultibandTile], Option[MultibandTile]))],
-                                  left: MultibandTileLayerRDD[SpaceTimeKey], 
-                                  right: MultibandTileLayerRDD[SpatialKey]
-                                ): RDD[(SpaceTimeKey, (Option[MultibandTile], Option[MultibandTile]))] = {
-    val sc = left.sparkContext
-    sc.setJobDescription(s"Merge cubes: get keys of ${right.name}")
-    val rightKeys = right.keys.collect().toSet
-    if (rightKeys.isEmpty) {
-      sc.clearJobGroup()
-      return joined
+  private[geotrellis] def fullOuterJoinSpacetimeSpatial[T: ClassTag](left: MultibandTileLayerRDD[SpaceTimeKey],
+                                                                     right: RDD[(SpatialKey, T)] with Metadata[TileLayerMetadata[SpatialKey]],
+                                                                     rightKeys: Option[Array[SpatialKey]],
+                                                                     targetBounds: Bounds[SpaceTimeKey]
+                                                                    ): RDD[(SpaceTimeKey, (Option[MultibandTile], Option[T]))] = {
+    val leftKeys = findPartitionerKeys(left)
+    val timestamps = leftKeys.map(_.map(_.temporalKey).toSet)
+    targetBounds match {
+      // without left bounds, left is empty
+      case EmptyBounds => left.mapValues(l => (Option(l), Option.empty[T]))
+      case kb: KeyBounds[SpaceTimeKey] =>
+        val partitioner = fullOuterJoinPartitioner(left.partitioner, leftKeys, rightKeys, right.metadata.bounds, timestamps, kb)
+        logger.info(s"fullOuterJoinSpacetimeSpatial: partitioner ${left.partitioner.orNull} of ${left.name} -> ${partitioner.index} with ${partitioner.numPartitions} partitions, timestamps known: ${timestamps.isDefined}")
+        timestamps match {
+          case Some(ts) =>
+            val rightAsSpacetime = right.flatMap { case (key, tile) => ts.iterator.map(t => (SpaceTimeKey(key, t), tile)) }
+            alignPartitioning(left, partitioner).fullOuterJoin(rightAsSpacetime, partitioner)
+          case None =>
+            // Left is always shuffled here: the timestamps are read from the shuffle output, otherwise left would be evaluated twice.
+            val shuffledLeft = new ShuffledRDD[SpaceTimeKey, MultibandTile, MultibandTile](left, partitioner)
+            val timestampsRdd = shuffledLeft.map(_._1.temporalKey).distinct(1).glom()
+            val rightAsSpacetime = timestampsRdd.cartesian(right).flatMap { case (ts, (key, tile)) => ts.iterator.map(t => (SpaceTimeKey(key, t), tile)) }
+            shuffledLeft.fullOuterJoin(rightAsSpacetime, partitioner)
+        }
     }
-    sc.setJobDescription(s"Merge cubes: get keys of ${left.name}")
-    val leftKeys = findPartitionerKeys(left).getOrElse(left.keys.collect())
-    sc.clearJobGroup()
+  }
 
-    val timestamps = leftKeys.map(_.temporalKey).distinct
-    val rightOnlyKeys = rightKeys -- leftKeys.map(_.spatialKey)
-    if (timestamps.isEmpty || rightOnlyKeys.isEmpty) return joined
+  private val MAX_ENUMERATED_KEYS: Long = 1L << 20
 
-    val extra = right
-      .filter { case (key, _) => rightOnlyKeys.contains(key) }
-      .flatMap { case (key, tile) => timestamps.map(t => (SpaceTimeKey(key, t), (Option.empty[MultibandTile], Option(tile)))) }
+  /**
+   * Partitioner for the result of [[fullOuterJoinSpacetimeSpatial]], it needs to cover the keys of both cubes:
+   * SpacePartitioner silently puts keys outside of its regions in an arbitrary partition, so the partitioner of `left`
+   * can only be reused if the keys of `right` (replicated over the timestamps) are covered by it.
+   *
+   *  - sparse index with keys: extended with the keys of right, or with all keys within the bounds of right if its
+   *    keys are unknown (the keys of the result are unknown then as well, unless they are all keys of left),
+   *  - ByTileSpacetimePartitioner with keys: extended with the keys of right, or without keys if those are unknown,
+   *  - indices that cover all keys within their bounds: the same index on the target bounds,
+   *  - otherwise: a ConfigurableSpaceTimePartitioner on the target bounds.
+   */
+  private def fullOuterJoinPartitioner(leftPartitioner: Option[Partitioner], leftKeys: Option[Array[SpaceTimeKey]],
+                                       rightKeys: Option[Array[SpatialKey]], rightBounds: Bounds[SpatialKey],
+                                       timestamps: Option[Set[TemporalKey]], targetBounds: KeyBounds[SpaceTimeKey]): SpacePartitioner[SpaceTimeKey] = {
+    def withIndex(index: PartitionerIndex[SpaceTimeKey]): SpacePartitioner[SpaceTimeKey] =
+      SpacePartitioner[SpaceTimeKey](targetBounds)(SpaceTimeKey.Boundable, ClassTag(classOf[SpaceTimeKey]), index)
+    lazy val dense = withIndex(new ConfigurableSpaceTimePartitioner)
 
-    joined.partitioner match {
-      // partitioning with the same partitioner lets Spark use a PartitionerAwareUnionRDD, which keeps the partitioner
-      case Some(partitioner) => joined.union(extra.partitionBy(partitioner))
-      case None => joined.union(extra)
+    def keysWithinRightBounds(maxKeys: Long): Option[Iterator[SpatialKey]] = rightBounds match {
+      case EmptyBounds => Some(Iterator.empty)
+      case KeyBounds(min, max) if (max.col - min.col + 1).toLong * (max.row - min.row + 1) <= maxKeys =>
+        Some(for (col <- Iterator.range(min.col, max.col + 1); row <- Iterator.range(min.row, max.row + 1)) yield SpatialKey(col, row))
+      case _ => None
+    }
+
+    def extendSparse(current: SpacePartitioner[SpaceTimeKey], indices: Array[BigInt], toIndex: SpaceTimeKey => BigInt,
+                     create: (Array[BigInt], Option[Array[SpaceTimeKey]]) => PartitionerIndex[SpaceTimeKey],
+                     lk: Array[SpaceTimeKey], ts: Set[TemporalKey]): SpacePartitioner[SpaceTimeKey] = {
+      val leftKeySet = lk.toSet
+      rightKeys match {
+        case Some(rk) =>
+          val extra = for (k <- rk.distinct; t <- ts.toArray; key = SpaceTimeKey(k, t) if !leftKeySet.contains(key)) yield key
+          if (extra.isEmpty) current
+          else withIndex(create((indices ++ extra.map(toIndex)).distinct.sorted, Some(lk ++ extra)))
+        case None =>
+          keysWithinRightBounds(MAX_ENUMERATED_KEYS / math.max(ts.size, 1)) match {
+            case Some(candidates) =>
+              val extra = for (k <- candidates; t <- ts.iterator; key = SpaceTimeKey(k, t) if !leftKeySet.contains(key)) yield key
+              if (!extra.hasNext) current // all keys within the bounds of right are keys of left, so are the keys of the result
+              else {
+                val extended = mutable.HashSet[BigInt]() ++= indices
+                for (key <- extra) extended += toIndex(key)
+                withIndex(create(extended.toArray.sorted, None))
+              }
+            case None => dense
+          }
+      }
+    }
+
+    leftPartitioner match {
+      case Some(sp: SpacePartitioner[SpaceTimeKey @unchecked]) => (sp.index, leftKeys, timestamps) match {
+        case (index: SparseSpaceTimePartitioner, Some(lk), Some(ts)) =>
+          extendSparse(sp, index.indices, SparseSpaceTimePartitioner.toIndex(_, index.indexReduction),
+            (indices, keys) => new SparseSpaceTimePartitioner(indices, index.indexReduction, keys), lk, ts)
+        case (index: SparseSpaceOnlyPartitioner, Some(lk), Some(ts)) =>
+          extendSparse(sp, index.indices, SparseSpaceOnlyPartitioner.toIndex(_, index.indexReduction),
+            (indices, keys) => new SparseSpaceOnlyPartitioner(indices, index.indexReduction, keys), lk, ts)
+        case (index: ByTileSpacetimePartitioner, _, _) if index.theKeys.isDefined =>
+          rightKeys match {
+            case Some(rk) =>
+              val extra = rk.distinct.filterNot(index.theKeys.get.toSet)
+              if (extra.isEmpty) sp else withIndex(new ByTileSpacetimePartitioner(Some(index.theKeys.get ++ extra)))
+            case None => withIndex(new ByTileSpacetimePartitioner())
+          }
+        case (index @ (_: ByTileSpacetimePartitioner | _: ConfigurableSpaceTimePartitioner | SpaceTimeByMonthPartitioner), _, _) =>
+          withIndex(index)
+        case _ => dense
+      }
+      case _ => dense
+    }
+  }
+
+  /**
+   * Partitions `rdd` with `partitioner`, without a shuffle if its current partitioner assigns all keys to the same
+   * partition ids. The shuffle is explicit because SpacePartitioner equality ignores the index.
+   */
+  private def alignPartitioning(rdd: RDD[(SpaceTimeKey, MultibandTile)], partitioner: SpacePartitioner[SpaceTimeKey]): RDD[(SpaceTimeKey, MultibandTile)] = {
+    def sameKeyToRegion(a: PartitionerIndex[SpaceTimeKey], b: PartitionerIndex[SpaceTimeKey]): Boolean = (a, b) match {
+      case _ if a eq b => true
+      case (x: SparseSpaceTimePartitioner, y: SparseSpaceTimePartitioner) => x.indexReduction == y.indexReduction
+      case (x: SparseSpaceOnlyPartitioner, y: SparseSpaceOnlyPartitioner) => x.indexReduction == y.indexReduction
+      case (_: ByTileSpacetimePartitioner, _: ByTileSpacetimePartitioner) => true
+      case _ => false
+    }
+    rdd.partitioner match {
+      case Some(current) if current eq partitioner => rdd
+      case Some(current: SpacePartitioner[SpaceTimeKey @unchecked])
+        if sameKeyToRegion(current.index, partitioner.index) && current.regions.sameElements(partitioner.regions) =>
+        new PartitionerOverrideRDD(rdd, partitioner)
+      case _ => new ShuffledRDD[SpaceTimeKey, MultibandTile, MultibandTile](rdd, partitioner)
     }
   }
 
@@ -1389,13 +1494,20 @@ class OpenEOProcesses extends Serializable {
 
   /**
    * Partitioner for a spatial cube that is resampled into the (merged) layout of a merge_cubes result.
-   * An existing partitioner is defined on the old key numbering, so it is rebuilt on the target bounds if the layout changed.
+   *
+   * An existing partitioner is defined on the old key numbering. If the layout changes, its index is mapped to the target
+   * layout: the keys of a sparse index are remapped with the same key mapping as the reprojection (negative keys, which
+   * are filtered after resampling, are dropped), so the remapped keys are the keys that the resampled cube can have.
+   * Other indices are rebuilt on the target bounds.
    */
-  private def mergeTargetPartitioner(partitioner: Option[Partitioner], layoutUnchanged: Boolean, targetBounds: Bounds[SpatialKey]): Partitioner = {
-    if (layoutUnchanged) partitioner.orNull
+  private def mergeTargetSpatialPartitioner(partitioner: Option[Partitioner], sourceMetadata: TileLayerMetadata[SpatialKey],
+                                            targetCrs: CRS, targetLayout: LayoutDefinition, targetBounds: Bounds[SpatialKey]): Partitioner = {
+    if (sourceMetadata.layout == targetLayout && sourceMetadata.crs == targetCrs) partitioner.orNull
     else partitioner match {
-      case Some(sp: SpacePartitioner[SpatialKey]) if !sp.index.isInstanceOf[SparseSpaceOnlyPartitioner] && targetBounds.nonEmpty =>
-        SpacePartitioner[SpatialKey](targetBounds)(implicitly, implicitly, sp.index)
+      case Some(sp: SpacePartitioner[SpatialKey @unchecked]) if targetBounds.nonEmpty =>
+        val remap = org.openeo.geotrellis.reproject.TileRDDReproject.spatialKeyRemapper(sourceMetadata.layout, sourceMetadata.crs, targetLayout, targetCrs)
+        val remapNonNegative: SpatialKey => Iterable[SpatialKey] = key => remap(key).filter(k => k.col >= 0 && k.row >= 0)
+        SpacePartitioner[SpatialKey](targetBounds)(implicitly, implicitly, org.openeo.geotrellis.reproject.TileRDDReproject.retargetPartitionerIndex(sp.index, remapNonNegative))
       case _ if targetBounds.nonEmpty => SpacePartitioner[SpatialKey](targetBounds)
       case _ => null
     }
@@ -1407,8 +1519,8 @@ class OpenEOProcesses extends Serializable {
    */
   def mergeSpatialCubes(leftCube: MultibandTileLayerRDD[SpatialKey], rightCube: MultibandTileLayerRDD[SpatialKey], operator:String): ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] = {
     val mergedMd = GeneralUtils.mergedMetadata(leftCube.metadata, rightCube.metadata)
-    // the partitioner of the left cube is defined on the old key numbering, rebuild it on the merged bounds if needed
-    val targetPartitioner = mergeTargetPartitioner(leftCube.partitioner, mergedMd.layout == leftCube.metadata.layout, mergedMd.bounds)
+    // the partitioner of the left cube is defined on the old key numbering, map it to the merged layout if needed
+    val targetPartitioner = mergeTargetSpatialPartitioner(leftCube.partitioner, leftCube.metadata, mergedMd.crs, mergedMd.layout, mergedMd.bounds)
     val resampledRight = resampleCubeSpatial_spatial(rightCube,mergedMd.crs,mergedMd.layout,NearestNeighbor,targetPartitioner)._2
     val resampledLeft = resampleCubeSpatial_spatial(leftCube,mergedMd.crs,mergedMd.layout,NearestNeighbor,targetPartitioner)._2
     checkMetadataCompatible(resampledLeft.metadata,resampledRight.metadata)
