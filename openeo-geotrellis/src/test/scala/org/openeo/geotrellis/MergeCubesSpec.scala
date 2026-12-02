@@ -14,7 +14,7 @@ import org.apache.spark.{NarrowDependency, SparkConf, SparkContext, SparkTestHel
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.{Arguments, MethodSource}
+import org.junit.jupiter.params.provider.{Arguments, MethodSource, ValueSource}
 import org.openeo.geotrellis.GeneralUtils.safeConvert
 import org.openeo.geotrellis.LayerFixtures._
 import org.openeo.geotrellis.geotiff.saveRDD
@@ -786,7 +786,8 @@ class MergeCubesSpec {
     val started = new ConcurrentLinkedQueue[String]()
     val listener = new SparkListener {
       override def onJobStart(jobStart: SparkListenerJobStart): Unit =
-        started.add(Option(jobStart.properties).flatMap(p => Option(p.getProperty("spark.job.description"))).getOrElse(s"job ${jobStart.jobId}"))
+        // Stage names hold the call site; spark.job.description may be stale, set by an earlier test on this thread.
+        started.add(s"job ${jobStart.jobId}: ${jobStart.stageInfos.map(_.name).mkString(", ")}")
     }
     sc.addSparkListener(listener)
     try {
@@ -886,6 +887,63 @@ class MergeCubesSpec {
         case (true, false) => (10, 20)
         case (false, true) => (3, 4)
         case _ => fail(s"unexpected key $key")
+      }
+      assertEquals(expected, (tile.band(0).get(0, 0), tile.band(1).get(0, 0)), s"values at $key")
+    }
+  }
+
+  /**
+   * The right cube has a sparse partitioner with keys in another layout (smaller tiles) than the merged cube, so it is
+   * retiled. The keys of its partitioner are remapped to the merged layout, so they remain known: merging starts no
+   * Spark jobs, every key is in its own partition, and for a sparse left partitioner with keys, the keys of the result
+   * are exactly the keys of the merged cube.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = Array("sparseWithKeys", "configurable", "byTile"))
+  def testMergeCubeSpaceTimeSpatialSparseRightOtherLayout(variant: String): Unit = {
+    val dates = Seq("2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z")
+    // 4x4 tiles of 64x64 pixels, the left cube only covers columns 0 and 1
+    val denseLeft = buildSpatioTemporalDataCube(util.Arrays.asList(ByteArrayTile.fill(10.toByte, 256, 256), ByteArrayTile.fill(20.toByte, 256, 256)), dates, tilingFactor = 4)
+    val instants = denseLeft.keys.map(_.instant).distinct().collect().sorted
+    val leftBounds = KeyBounds(SpaceTimeKey(0, 0, instants.head), SpaceTimeKey(1, 3, instants.last))
+    val leftCube = withPartitionerVariant(ContextRDD(denseLeft.filter(_._1.col <= 1), denseLeft.metadata.copy(bounds = leftBounds)), variant)
+    val leftKeys = leftCube.keys.collect().toSet
+
+    // 8x8 tiles of 32x32 pixels over the same extent: each right tile is the upper left quarter of a merged tile
+    val fineRight: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(sc,
+      MultibandTile(ByteArrayTile.fill(3.toByte, 256, 256), ByteArrayTile.fill(4.toByte, 256, 256)), TileLayout(8, 8, 32, 32))
+    assertNotEquals(denseLeft.metadata.layout, fineRight.metadata.layout)
+    val fineKeys = Array(SpatialKey(0, 0), SpatialKey(2, 2), SpatialKey(4, 0), SpatialKey(6, 4))
+    val mergedRightKeys = Set(SpatialKey(0, 0), SpatialKey(1, 1), SpatialKey(2, 0), SpatialKey(3, 2))
+    val sparseRight = fineRight.withContext(_.filter { case (k, _) => fineKeys.contains(k) })
+    val indices = fineKeys.map(new SparseSpatialPartitioner(Array.empty, 0).toIndex).distinct.sorted
+    val rightPartitioner = SpacePartitioner[SpatialKey](sparseRight.metadata.bounds)(implicitly, implicitly, new SparseSpatialPartitioner(indices, 0, Some(fineKeys)))
+    val rightCube = ContextRDD(new ShuffledRDD[SpatialKey, MultibandTile, MultibandTile](sparseRight, rightPartitioner), sparseRight.metadata)
+
+    val processes = new OpenEOProcesses()
+    val (merged, jobs) = jobsStartedBy(processes.mergeCubes_SpaceTime_Spatial(leftCube, rightCube, "subtract", swapOperands = false))
+    // The relayout itself runs one metadata-only job (TileRDDReproject.matchReprojectRasterExtent, a parallelize over
+    // grid bounds); it never evaluates the input cubes. Any other job would mean the merge looks up keys.
+    val dataJobs = jobs.filterNot(_.contains("TileRDDReproject.scala"))
+    assertEquals(Seq.empty, dataJobs, "merging should not start Spark jobs on the cubes, e.g. to look up keys")
+    assertEquals(denseLeft.metadata.layout, merged.metadata.layout)
+
+    assertKeysInOwnRegion(merged)
+    val collected = merged.collect()
+    val collectedKeys = collected.map(_._1).toSet
+    assertEquals(collected.length, collectedKeys.size)
+    val expectedRightKeys = for (k <- mergedRightKeys; t <- instants) yield SpaceTimeKey(k, TemporalKey(t))
+    assertTrue((leftKeys ++ expectedRightKeys).subsetOf(collectedKeys), s"missing keys: ${(leftKeys ++ expectedRightKeys) -- collectedKeys}")
+    if (variant == "sparseWithKeys") {
+      // the remapped keys of the right cube are the keys that resampling produces, so the keys of the result are exact
+      assertEquals(Some(collectedKeys), OpenEOProcesses.findPartitionerKeys(merged).map(_.toSet))
+    }
+
+    for ((key, tile) <- collected if leftKeys.contains(key) || mergedRightKeys.contains(key.spatialKey)) {
+      val expected = (leftKeys.contains(key), mergedRightKeys.contains(key.spatialKey)) match {
+        case (true, true) => (10 - 3, 20 - 4)
+        case (true, false) => (10, 20)
+        case _ => (3, 4)
       }
       assertEquals(expected, (tile.band(0).get(0, 0), tile.band(1).get(0, 0)), s"values at $key")
     }

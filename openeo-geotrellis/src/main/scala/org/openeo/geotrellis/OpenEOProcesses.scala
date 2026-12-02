@@ -1329,14 +1329,20 @@ class OpenEOProcesses extends Serializable {
     val mergedLayout = updatedMetadata.layout
 
     val resampledLeft = resampleCubeSpatial(leftCube,updatedMetadata, leftCube.partitioner,NearestNeighbor)._2
-    val rightLayoutUnchanged = rightMd.layout == mergedLayout && rightMd.crs == targetCrs
-    val rightPartitioner = mergeTargetPartitioner(rightCube.partitioner, rightLayoutUnchanged, GeneralUtils.toSpatialBounds(updatedMetadata.bounds))
+    val rightPartitioner = mergeTargetSpatialPartitioner(rightCube.partitioner, rightMd, targetCrs, mergedLayout, GeneralUtils.toSpatialBounds(updatedMetadata.bounds))
     val resampledRight = resampleCubeSpatial_spatial(rightCube,targetCrs,mergedLayout,ResampleMethods.NearestNeighbor,rightPartitioner)._2
     checkMetadataCompatible(resampledLeft.metadata,resampledRight.metadata)
 
-    // The keys of a sparse partitioner refer to the original layout, they can only be used if it is unchanged.
-    // This check is required: mergeTargetPartitioner keeps a stale SparseSpatialPartitioner after a layout change (see its TODO).
-    val rightKeys = if (rightLayoutUnchanged) findPartitionerSpatialKeys(resampledRight) else None
+    // The keys of the right cube in the merged layout, if its partitioner has keys. They are taken from rightPartitioner
+    // rather than from resampledRight: TileRDDReproject may replace the partitioner when downsampling significantly, and
+    // then remaps the (already remapped) keys once more.
+    val rightKeys = rightPartitioner match {
+      case sp: SpacePartitioner[SpatialKey @unchecked] => sp.index match {
+        case provider: SpatialKeysProvider => provider.spatialKeys
+        case _ => None
+      }
+      case _ => None
+    }
     val joined = fullOuterJoinSpacetimeSpatial(resampledLeft, resampledRight, rightKeys, updatedMetadata.bounds)
     // the left operand of merge_cubes comes first, both for the band order and for the overlap resolver
     if (swapOperands) mergeCubesGeneric(joined.mapValues(_.swap), operator, updatedMetadata, rightCube, leftCube)
@@ -1488,19 +1494,20 @@ class OpenEOProcesses extends Serializable {
 
   /**
    * Partitioner for a spatial cube that is resampled into the (merged) layout of a merge_cubes result.
-   * An existing partitioner is defined on the old key numbering, so it is rebuilt on the target bounds if the layout changed.
    *
-   * TODO: the sparse check below never matches: SparseSpaceOnlyPartitioner is a SpaceTimeKey index, while this is a
-   *  SpatialKey partitioner. A SparseSpatialPartitioner is therefore reused after a layout change, with `indices` and
-   *  `theKeys` that still refer to the old layout: keys end up in overflow partitions and its `spatialKeys` are wrong.
-   *  Callers must not trust partitioner keys after a layout change (see mergeCubes_SpaceTime_Spatial) until this
-   *  excludes SparseSpatialPartitioner instead.
+   * An existing partitioner is defined on the old key numbering. If the layout changes, its index is mapped to the target
+   * layout: the keys of a sparse index are remapped with the same key mapping as the reprojection (negative keys, which
+   * are filtered after resampling, are dropped), so the remapped keys are the keys that the resampled cube can have.
+   * Other indices are rebuilt on the target bounds.
    */
-  private def mergeTargetPartitioner(partitioner: Option[Partitioner], layoutUnchanged: Boolean, targetBounds: Bounds[SpatialKey]): Partitioner = {
-    if (layoutUnchanged) partitioner.orNull
+  private def mergeTargetSpatialPartitioner(partitioner: Option[Partitioner], sourceMetadata: TileLayerMetadata[SpatialKey],
+                                            targetCrs: CRS, targetLayout: LayoutDefinition, targetBounds: Bounds[SpatialKey]): Partitioner = {
+    if (sourceMetadata.layout == targetLayout && sourceMetadata.crs == targetCrs) partitioner.orNull
     else partitioner match {
-      case Some(sp: SpacePartitioner[SpatialKey]) if !sp.index.isInstanceOf[SparseSpaceOnlyPartitioner] && targetBounds.nonEmpty =>
-        SpacePartitioner[SpatialKey](targetBounds)(implicitly, implicitly, sp.index)
+      case Some(sp: SpacePartitioner[SpatialKey @unchecked]) if targetBounds.nonEmpty =>
+        val remap = org.openeo.geotrellis.reproject.TileRDDReproject.spatialKeyRemapper(sourceMetadata.layout, sourceMetadata.crs, targetLayout, targetCrs)
+        val remapNonNegative: SpatialKey => Iterable[SpatialKey] = key => remap(key).filter(k => k.col >= 0 && k.row >= 0)
+        SpacePartitioner[SpatialKey](targetBounds)(implicitly, implicitly, org.openeo.geotrellis.reproject.TileRDDReproject.retargetPartitionerIndex(sp.index, remapNonNegative))
       case _ if targetBounds.nonEmpty => SpacePartitioner[SpatialKey](targetBounds)
       case _ => null
     }
@@ -1512,8 +1519,8 @@ class OpenEOProcesses extends Serializable {
    */
   def mergeSpatialCubes(leftCube: MultibandTileLayerRDD[SpatialKey], rightCube: MultibandTileLayerRDD[SpatialKey], operator:String): ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] = {
     val mergedMd = GeneralUtils.mergedMetadata(leftCube.metadata, rightCube.metadata)
-    // the partitioner of the left cube is defined on the old key numbering, rebuild it on the merged bounds if needed
-    val targetPartitioner = mergeTargetPartitioner(leftCube.partitioner, mergedMd.layout == leftCube.metadata.layout, mergedMd.bounds)
+    // the partitioner of the left cube is defined on the old key numbering, map it to the merged layout if needed
+    val targetPartitioner = mergeTargetSpatialPartitioner(leftCube.partitioner, leftCube.metadata, mergedMd.crs, mergedMd.layout, mergedMd.bounds)
     val resampledRight = resampleCubeSpatial_spatial(rightCube,mergedMd.crs,mergedMd.layout,NearestNeighbor,targetPartitioner)._2
     val resampledLeft = resampleCubeSpatial_spatial(leftCube,mergedMd.crs,mergedMd.layout,NearestNeighbor,targetPartitioner)._2
     checkMetadataCompatible(resampledLeft.metadata,resampledRight.metadata)

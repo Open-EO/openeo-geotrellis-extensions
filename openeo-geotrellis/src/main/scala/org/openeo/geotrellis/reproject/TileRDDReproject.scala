@@ -16,25 +16,24 @@
 
 package org.openeo.geotrellis.reproject
 
-import geotrellis.proj4._
 import geotrellis.layer._
+import geotrellis.proj4._
 import geotrellis.raster._
 import geotrellis.raster.buffer.{BufferSizes, BufferedTile}
 import geotrellis.raster.crop._
 import geotrellis.raster.merge._
 import geotrellis.raster.prototype._
-import geotrellis.raster.reproject.{ReprojectRasterExtent}
-import org.openeo.geotrellis.reproject.RasterRegionReproject
+import geotrellis.raster.reproject.ReprojectRasterExtent
 import geotrellis.raster.stitch._
 import geotrellis.spark._
 import geotrellis.spark.buffer.BufferTilesRDD
 import geotrellis.spark.partition.{PartitionerIndex, SpacePartitioner}
 import geotrellis.spark.reproject.Reproject
-import geotrellis.vector._
 import geotrellis.util._
-import org.log4s._
-import org.apache.spark.rdd._
+import geotrellis.vector._
 import org.apache.spark._
+import org.apache.spark.rdd._
+import org.log4s._
 import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitionerReduceZ, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner, SparseSpatialPartitioner}
 
 import scala.reflect.ClassTag
@@ -174,8 +173,7 @@ object TileRDDReproject {
     val targetPartitioner: Option[Partitioner] = {
       val sourceNumPartitions = bufferedTiles.getNumPartitions
       val tileCountRatio = targetToSourceTileCountRatio(reprojectSummary, tileLayout, newLayout)
-      val remapSpatialKey: SpatialKey => Iterable[SpatialKey] = key =>
-        maptrans.keysForGeometry(ProjectedExtent(key.extent(layout), crs).reprojectAsPolygon(destCrs, 0.05))
+      val remapSpatialKey = spatialKeyRemapper(layout, crs, newLayout, destCrs)
 
       adaptPartitionerToDownsampling(
         partitioner.orElse(bufferedTiles.partitioner), sourceNumPartitions, tileCountRatio, newMetadata.bounds,
@@ -385,9 +383,19 @@ object TileRDDReproject {
     } else partitioner
   }
 
+  /**
+   * The keys of the target layout that the tile with the given key in the source layout is reprojected into: the same
+   * keys as the tiles that the reprojection produces for it (including negative keys, which callers may filter).
+   */
+  private[geotrellis] def spatialKeyRemapper(sourceLayout: LayoutDefinition, sourceCrs: CRS,
+                                             targetLayout: LayoutDefinition, targetCrs: CRS): SpatialKey => Iterable[SpatialKey] = {
+    val maptrans = targetLayout.mapTransform
+    key => maptrans.keysForGeometry(ProjectedExtent(key.extent(sourceLayout), sourceCrs).reprojectAsPolygon(targetCrs, 0.05))
+  }
+
   /** Sparse indices refer to keys in the source layout; map them to the target layout. */
-  private def retargetPartitionerIndex[K](index: PartitionerIndex[K],
-                                          remapSpatialKey: SpatialKey => Iterable[SpatialKey]): PartitionerIndex[K] = {
+  private[geotrellis] def retargetPartitionerIndex[K](index: PartitionerIndex[K],
+                                                      remapSpatialKey: SpatialKey => Iterable[SpatialKey]): PartitionerIndex[K] = {
     def remapSpaceTimeKeys(keys: Array[SpaceTimeKey]): Array[SpaceTimeKey] = {
       val remappedSpatialKeys = keys.map(_.spatialKey).distinct.map(k => k -> remapSpatialKey(k)).toMap
       keys.flatMap(key => remappedSpatialKeys(key.spatialKey).map(SpaceTimeKey(_, key.time))).distinct
@@ -454,8 +462,8 @@ object TileRDDReproject {
     sc.parallelize(chunks, chunks.length)
       .map { boundsChunk =>
         import scala.concurrent._
-        import scala.concurrent.duration._
         import ExecutionContext.Implicits.global
+        import scala.concurrent.duration._
 
         val splitWork: Iterator[Future[ReprojectSummary]] =
           boundsChunk.split(128,128) // large enough to be worth a Future
