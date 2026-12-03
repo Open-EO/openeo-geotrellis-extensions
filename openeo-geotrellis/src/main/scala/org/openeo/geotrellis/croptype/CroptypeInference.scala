@@ -105,6 +105,8 @@ object CroptypeInference {
       "At least one of output_embeddings, output_probabilities, output_classification must be true")
     // Optional: append one NDVI band per monthly timestep, scaled to fit the uint8 output cube.
     val outputNdvi = scalaContext.getOrElse("output_ndvi", true).asInstanceOf[Boolean]
+    // Optional: prepend the landcover probabilities (one band per landcover class) to the probability bands.
+    val outputLandcoverProbabilities = scalaContext.getOrElse("output_landcover_probabilities", false).asInstanceOf[Boolean]
     val numLcClasses = scalaContext.get("num_landcover_classes").map(_.asInstanceOf[Int])
     val numCtClasses = scalaContext.get("num_croptype_classes").map(_.asInstanceOf[Int])
     val numSeasons = scalaContext.getOrElse("num_seasons", 2).asInstanceOf[Int]
@@ -135,6 +137,7 @@ object CroptypeInference {
     val outputProbabilitiesBC = sc.broadcast(outputProbabilities)
     val outputClassificationBC = sc.broadcast(outputClassification)
     val outputNdviBC = sc.broadcast(outputNdvi)
+    val outputLandcoverProbabilitiesBC = sc.broadcast(outputLandcoverProbabilities)
     val crsBC          = sc.broadcast(crs)
     val layoutBC       = sc.broadcast(layout)
     val numSeasonsBC   = sc.broadcast(numSeasons)
@@ -161,6 +164,7 @@ object CroptypeInference {
           outputProbabilities = outputProbabilitiesBC.value,
           outputClassification = outputClassificationBC.value,
           outputNdvi = outputNdviBC.value,
+          outputLandcoverProbabilities = outputLandcoverProbabilitiesBC.value,
           numLcClassesOverride = numLcClassesBC.value,
           numCtClassesOverride = numCtClassesBC.value,
           numSeasons = numSeasonsBC.value,
@@ -215,6 +219,7 @@ object CroptypeInference {
     outputProbabilities: Boolean,
     outputClassification: Boolean,
     outputNdvi:          Boolean,
+    outputLandcoverProbabilities: Boolean,
     numLcClassesOverride: Option[Int],
     numCtClassesOverride: Option[Int],
     numSeasons:          Int,
@@ -534,7 +539,7 @@ object CroptypeInference {
     }
     if (outputProbabilities) {
       outputTiles ++= buildProbabilityTile(landcoverFull, croptypeFull, cols, rows,
-        detectedLcClasses, detectedCtClasses, numSeasons, targetDatatype, validPixel).bands
+        detectedLcClasses, detectedCtClasses, numSeasons, targetDatatype, validPixel, outputLandcoverProbabilities).bands
       logger.info(s"CroptypeInference: added probabilities ${outputTiles.length} for ${numSeasons} seasons.")
     }
     if (outputNdvi) {
@@ -665,7 +670,7 @@ object CroptypeInference {
   /**
    * Output all raw probability values as bands for inspection, scaled from [0,1] to [0,100]
    * so the result fits a uint8 output cube.
-   * Bands: [lc_0 .. lc_N, ct_s0_0 .. ct_s0_M, ct_s1_0 .. ct_s1_M, ...]
+   * Bands: [lc_0 .. lc_N (only if includeLandcover), ct_s0_0 .. ct_s0_M, ct_s1_0 .. ct_s1_M, ...]
    */
   private def buildProbabilityTile(
     lcProbs:      Array[Float],
@@ -676,18 +681,21 @@ object CroptypeInference {
     numCtClasses: Int,
     numSeasons:   Int,
     targetDatatype: TargetDatatype,
-    validPixel:   Array[Boolean]
+    validPixel:   Array[Boolean],
+    includeLandcover: Boolean
   ): MultibandTile = {
     val B = rows * cols
-    val totalBands = numSeasons * numCtClasses
+    val lcBands = if (includeLandcover) numLcClasses else 0
+    val totalBands = lcBands + numSeasons * numCtClasses
     val bands = Array.tabulate(totalBands) { band =>
       val data = new Array[Byte](B)
       for (p <- 0 until B) {
         if (!validPixel(p)) {
           data(p) = 0.toByte
         } else {
-          val ctBand = band
-          val prob = ctProbs(p * numSeasons * numCtClasses + ctBand)
+          val prob =
+            if (band < lcBands) lcProbs(p * numLcClasses + band)
+            else ctProbs(p * numSeasons * numCtClasses + (band - lcBands))
           data(p) = scaleProbabilityToByte(prob)
         }
       }
