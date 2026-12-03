@@ -4,6 +4,7 @@ import geotrellis.layer.{Boundable, Bounds, KeyBounds, SpaceTimeKey, SpatialComp
 import geotrellis.proj4.CRS
 import geotrellis.vector.Extent
 
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import scala.reflect.ClassTag
 
@@ -12,12 +13,20 @@ trait ZarrAttributes extends Serializable {
   def toMap: java.util.Map[String,Object]
 }
 
+private object ZarrAttributes {
+  private val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'")
+
+  val timeUnits: String = "milliseconds since " + TemporalKey(0).time.format(DateTimeFormatter.ofPattern("MM/dd/yyyy - HH:mm:ss"))
+
+  def formatDateTime(time: ZonedDateTime): String = time.format(dateTimeFormatter)
+}
+
 class variableAttribute(name:String) extends ZarrAttributes {
   def toMap:java.util.Map[String,Object] ={
     val varMap = new java.util.HashMap[String,Object]()
     varMap.put("_ARRAY_DIMENSIONS",Array[String](name))
     if (name=="time"){
-      varMap.put("units","milliseconds since " + TemporalKey(0).time.format(DateTimeFormatter.ofPattern("MM/dd/yyyy - HH:mm:ss")))
+      varMap.put("units", ZarrAttributes.timeUnits)
       varMap.put("calendar", "proleptic_gregorian")
     }
     varMap
@@ -58,19 +67,14 @@ class dataAttribute[K: SpatialComponent: Boundable : ClassTag](metadata: TileLay
       val tempExtent =  new java.util.HashMap[String,Object]()
       if (timeAxis.exists(_.nonEmpty)) {
         // the metadata of a shard only knows about its own part of the data
-        def format(instant: Long): String = {
-          val time = TemporalKey(instant).time
-          time.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")) + "T" + time.format(DateTimeFormatter.ofPattern("HH:mm:ss")) + "Z"
-        }
+        def format(instant: Long): String = ZarrAttributes.formatDateTime(TemporalKey(instant).time)
         tempExtent.put("interval", Array(Array(format(timeAxis.get.min), format(timeAxis.get.max))))
         extent.put("temporal", tempExtent)
       } else if (metadata.bounds.nonEmpty) {
         val key = metadata.bounds.get.asInstanceOf[KeyBounds[SpaceTimeKey]]
-        key.minKey.temporalKey
-        val minTemp = key.minKey.temporalKey.time.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")) + "T" + key.minKey.temporalKey.time.format(DateTimeFormatter.ofPattern("HH:mm:ss")) + "Z"
-        val maxTemp = key.maxKey.temporalKey.time.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")) + "T" + key.maxKey.temporalKey.time.format(DateTimeFormatter.ofPattern("HH:mm:ss")) + "Z"
-        val tempArray = Array(minTemp, maxTemp)
-        tempExtent.put("interval", Array(tempArray))
+        val minTemp = ZarrAttributes.formatDateTime(key.minKey.temporalKey.time)
+        val maxTemp = ZarrAttributes.formatDateTime(key.maxKey.temporalKey.time)
+        tempExtent.put("interval", Array(Array(minTemp, maxTemp)))
         extent.put("temporal", tempExtent)
       }
     }
@@ -81,4 +85,3 @@ class dataAttribute[K: SpatialComponent: Boundable : ClassTag](metadata: TileLay
     attributes
   }
 }
-
