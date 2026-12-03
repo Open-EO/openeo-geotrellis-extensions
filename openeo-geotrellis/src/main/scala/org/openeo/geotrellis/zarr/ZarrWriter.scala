@@ -142,8 +142,8 @@ object ZarrWriter {
 
     zarrOptions.reference match {
       case Some(reference) =>
-        if (reference.zarrType != zarrType.toString || reference.fillValue != fillValueDescription) {
-          throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has data type ${zarrType.toString} with fill value '$fillValueDescription', but the output was initialised with ${reference.zarrType} with fill value '${reference.fillValue}'")
+        if (reference.dataType != zarrType.toString || reference.fillValue != fillValueDescription) {
+          throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has data type ${zarrType.toString} with fill value '$fillValueDescription', but the output was initialised with ${reference.dataType} with fill value '${reference.fillValue}'")
         }
         if (!reference.bandNames.sameElements(bandNames)) {
           throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has bands ${bandNames.mkString(",")}, but the output was initialised with ${reference.bandNames.mkString(",")}")
@@ -154,7 +154,7 @@ object ZarrWriter {
           writeData(multibandTile, k, path, numberBands, bandNames, tileRows, tileCols, zarrType, fillValue, timeValues, rowOffset, colOffset)
           chunkCounter.add(1)
         }
-        new ZarrShardResult(reference.zarrType, reference.fillValue, reference.bandNames, reference.hasTimeDimension, reference.timeAxis, metadataWritten = false, chunkCounter.sum, reference.metadataContent)
+        new ZarrShardResult(reference.dataType, reference.fillValue, reference.bandNames, reference.hasTimeDimension, reference.timeAxis, metadataWritten = false, chunkCounter.sum, reference.metadataContent)
 
       case None =>
         shardRdd.persist(StorageLevel.MEMORY_AND_DISK)
