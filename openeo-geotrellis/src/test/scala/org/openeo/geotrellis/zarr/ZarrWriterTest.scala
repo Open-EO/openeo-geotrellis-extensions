@@ -562,8 +562,8 @@ class ZarrWriterTest {
   private def shardOf(full: MultibandTileLayerRDD[SpaceTimeKey], plan: ShardPlan, shard: ShardInfo, shardLocalLayout: Boolean): MultibandTileLayerRDD[SpaceTimeKey] = {
     val bounds = shard.tileBounds
     val layout = full.metadata.layout
-    val tileWidth = plan.tileCols * plan.cellWidth
-    val tileHeight = plan.tileRows * plan.cellHeight
+    val tileWidth = plan.tileCols * full.metadata.cellwidth
+    val tileHeight = plan.tileRows * full.metadata.cellheight
     // position of the first tile of the layout in the chunk grid of the output
     val colOffset = math.rint((layout.extent.xmin - plan.outputExtent.xmin) / tileWidth).toInt
     val rowOffset = math.rint((plan.outputExtent.ymax - layout.extent.ymax) / tileHeight).toInt

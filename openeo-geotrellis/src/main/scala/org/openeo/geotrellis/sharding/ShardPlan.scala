@@ -21,8 +21,6 @@ class ShardPlan(val outputExtent: Extent,
                 val cols: Int,
                 val tileRows: Int,
                 val tileCols: Int,
-                val cellWidth: Double,
-                val cellHeight: Double,
                 val epsg: Int,
                 val aligned: Boolean,
                 val shards: java.util.List[ShardInfo]) extends Serializable {
