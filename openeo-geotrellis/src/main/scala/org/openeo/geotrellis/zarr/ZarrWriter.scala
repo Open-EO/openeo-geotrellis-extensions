@@ -4,7 +4,7 @@ import com.bc.zarr.ZarrConstants.{FILENAME_DOT_ZARRAY, FILENAME_DOT_ZATTRS, FILE
 import com.bc.zarr.chunk.ChunkReaderWriter
 import com.bc.zarr.{CompressorFactory, DataType, ZarrHeader, ZarrUtils}
 import com.bc.zarr.storage.FileSystemStore
-import geotrellis.layer.{Boundable, LayoutDefinition, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
+import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
 import geotrellis.raster.crop.Crop.Options
 import geotrellis.raster.{CroppedTile, DoubleArrayTile, FloatArrayTile, GridBounds, Tile}
 import geotrellis.vector.Extent
@@ -12,8 +12,8 @@ import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType,
 import geotrellis.spark._
 import geotrellis.vector.ProjectedExtent
 import org.apache.spark.storage.StorageLevel
-import org.openeo.geotrellis.GeneralUtils.gridBoundsFor
 import org.openeo.geotrellis.OutputPreprocessing
+import org.openeo.geotrellis.sharding.{ShardPlan, ShardPlanner}
 import org.slf4j.LoggerFactory
 import ucar.ma2.Array.factory
 
@@ -86,7 +86,7 @@ object ZarrWriter {
 
   /**
    * Writes one shard of a larger Zarr output: only the chunks of the shard are written, at the position they have in
-   * the grid of the complete output (see [[planShards]]), without realigning the layout.
+   * the grid of the complete output (see [[ShardPlanner.planShards]]), without realigning the layout.
    *
    * The first shard that has data (no `reference` in the options) also creates the structure and metadata of the store
    * and determines the time axis. The result of that shard has to be set as `reference` of all other shards, which are
@@ -110,7 +110,7 @@ object ZarrWriter {
     if (metadata.tileCols != plan.tileCols || metadata.tileRows != plan.tileRows) {
       throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has ${metadata.tileCols}x${metadata.tileRows} pixel tiles, but ${plan.tileCols}x${plan.tileRows} was planned")
     }
-    val (rowOffset, colOffset) = chunkOffset(metadata.layout, plan.outputExtent).getOrElse(
+    val (rowOffset, colOffset) = plan.tileOffset(metadata.layout).getOrElse(
       throw new IllegalStateException(s"save_result zarr: the layout ${metadata.layout.extent} of shard ${shard.index} is not aligned with the output grid at ${plan.outputExtent}"))
 
     if (zarrOptions.numberBands > 1) {
@@ -118,12 +118,12 @@ object ZarrWriter {
     }
     val (zarrType: DataType, fillValue: Option[Number]) = toZarrType(metadata.cellType)
     val fillValueDescription = fillValue.map(_.toString).getOrElse("")
-    logger.info(s"Writing Zarr shard ${shard.index} (chunks ${shard.chunkBounds}, offset ($rowOffset, $colOffset)) with cellType: ${metadata.cellType}, zarrType: $zarrType, fillValue: $fillValue")
+    logger.info(s"Writing Zarr shard ${shard.index} (chunks ${shard.tileBounds}, offset ($rowOffset, $colOffset)) with cellType: ${metadata.cellType}, zarrType: $zarrType, fillValue: $fillValue")
 
     val tileRows = metadata.tileRows
     val tileCols = metadata.tileCols
     val tileLayout = metadata.tileLayout
-    val chunkBounds = shard.chunkBounds
+    val chunkBounds = shard.tileBounds
     val bandNames = zarrOptions.bandNames
     val numberBands = zarrOptions.numberBands
 
@@ -189,63 +189,9 @@ object ZarrWriter {
     writeConsolidatedMetadata(path, initialisingShard.metadataContent)
   }
 
-  /**
-   * Divides the output of a single save of the layer with the given metadata into shards of `shardSizePixels` x `shardSizePixels`
-   * pixels (smaller at the border). Shards are aligned with the chunks of the output.
-   *
-   * @param cropBounds the extent that is saved, in the CRS of the layer; null for the extent of the layer
-   */
-  def planShards(metadata: TileLayerMetadata[_], cropBounds: Extent, shardSizePixels: Int): ZarrShardPlan = {
-    val tileCols = metadata.tileCols
-    val tileRows = metadata.tileRows
-    if (shardSizePixels <= 0 || shardSizePixels % tileCols != 0 || shardSizePixels % tileRows != 0) {
-      throw new IllegalArgumentException(s"save_result zarr: the shard size $shardSizePixels is not a multiple of the chunk size ${tileCols}x$tileRows")
-    }
-
-    // same grid as OutputPreprocessing.preProcess
-    val re = metadata.toRasterExtent()
-    val gridBounds = gridBoundsFor(re, Option(cropBounds).getOrElse(metadata.extent), clamp = true)
-    val outputExtent = re.extentFor(gridBounds, clamp = false)
-    val rows = gridBounds.height
-    val cols = gridBounds.width
-    val cellWidth = metadata.cellwidth
-    val cellHeight = metadata.cellheight
-
-    val chunkCols = (cols + tileCols - 1) / tileCols
-    val chunkRows = (rows + tileRows - 1) / tileRows
-    val shardCols = shardSizePixels / tileCols
-    val shardRows = shardSizePixels / tileRows
-
-    val shards = new java.util.ArrayList[ShardInfo]()
-    for (rowMin <- 0 until chunkRows by shardRows; colMin <- 0 until chunkCols by shardCols) {
-      val colMax = math.min(colMin + shardCols, chunkCols) - 1
-      val rowMax = math.min(rowMin + shardRows, chunkRows) - 1
-      val extent = Extent(
-        outputExtent.xmin + colMin * tileCols * cellWidth,
-        math.max(outputExtent.ymin, outputExtent.ymax - (rowMax + 1) * tileRows * cellHeight),
-        math.min(outputExtent.xmax, outputExtent.xmin + (colMax + 1) * tileCols * cellWidth),
-        outputExtent.ymax - rowMin * tileRows * cellHeight
-      )
-      shards.add(new ShardInfo(shards.size(), GridBounds(colMin, rowMin, colMax, rowMax), extent))
-    }
-
-    new ZarrShardPlan(outputExtent, rows, cols, tileRows, tileCols, cellWidth, cellHeight,
-      metadata.crs.epsgCode.getOrElse(-1), chunkOffset(metadata.layout, outputExtent).isDefined, shards)
-  }
-
-  /** Position (row, column), in chunks, of the first tile of the layout in the grid starting at the upper left corner of the output. */
-  private def chunkOffset(layout: LayoutDefinition, outputExtent: Extent): Option[(Int, Int)] = {
-    val tileWidth = layout.cellSize.width * layout.tileCols
-    val tileHeight = layout.cellSize.height * layout.tileRows
-    val colOffset = (layout.extent.xmin - outputExtent.xmin) / tileWidth
-    val rowOffset = (outputExtent.ymax - layout.extent.ymax) / tileHeight
-    val tolerance = 1e-6
-    if (math.abs(colOffset - math.rint(colOffset)) < tolerance && math.abs(rowOffset - math.rint(rowOffset)) < tolerance) {
-      Some((math.rint(rowOffset).toInt, math.rint(colOffset).toInt))
-    } else {
-      None
-    }
-  }
+  /** Kept for openeo-geopyspark-driver versions that do not use [[ShardPlanner.planShards]] yet. */
+  def planShards(metadata: TileLayerMetadata[_], cropBounds: Extent, shardSizePixels: Int): ShardPlan =
+    ShardPlanner.planShards(metadata, cropBounds, shardSizePixels)
 
   private def spatialKeyOf[K](k: K): SpatialKey = k match {
     case key: SpatialKey => key
@@ -454,4 +400,3 @@ object ZarrWriter {
     }
   }
 }
-

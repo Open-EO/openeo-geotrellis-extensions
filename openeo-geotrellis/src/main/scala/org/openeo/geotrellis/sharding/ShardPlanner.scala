@@ -1,0 +1,70 @@
+package org.openeo.geotrellis.sharding
+
+import geotrellis.layer.{LayoutDefinition, TileLayerMetadata}
+import geotrellis.raster.GridBounds
+import geotrellis.vector.Extent
+import org.openeo.geotrellis.GeneralUtils.gridBoundsFor
+
+object ShardPlanner {
+
+  /**
+   * Divides the output of a single save of the layer with the given metadata into shards of `shardSizePixels` x `shardSizePixels`
+   * pixels (smaller at the border). Shards are aligned with the tiles of the output.
+   *
+   * @param cropBounds the extent that is saved, in the CRS of the layer; null for the extent of the layer
+   */
+  def planShards(metadata: TileLayerMetadata[_], cropBounds: Extent, shardSizePixels: Int): ShardPlan = {
+    val tileCols = metadata.tileCols
+    val tileRows = metadata.tileRows
+    if (shardSizePixels <= 0 || shardSizePixels % tileCols != 0 || shardSizePixels % tileRows != 0) {
+      throw new IllegalArgumentException(s"the shard size $shardSizePixels is not a multiple of the tile size ${tileCols}x$tileRows")
+    }
+
+    // same grid as OutputPreprocessing.preProcess
+    val re = metadata.toRasterExtent()
+    val gridBounds = gridBoundsFor(re, Option(cropBounds).getOrElse(metadata.extent), clamp = true)
+    val outputExtent = re.extentFor(gridBounds, clamp = false)
+    val rows = gridBounds.height
+    val cols = gridBounds.width
+    val cellWidth = metadata.cellwidth
+    val cellHeight = metadata.cellheight
+
+    val tileGridCols = (cols + tileCols - 1) / tileCols
+    val tileGridRows = (rows + tileRows - 1) / tileRows
+    val shardCols = shardSizePixels / tileCols
+    val shardRows = shardSizePixels / tileRows
+
+    val shards = new java.util.ArrayList[ShardInfo]()
+    for (rowMin <- 0 until tileGridRows by shardRows; colMin <- 0 until tileGridCols by shardCols) {
+      val colMax = math.min(colMin + shardCols, tileGridCols) - 1
+      val rowMax = math.min(rowMin + shardRows, tileGridRows) - 1
+      val extent = Extent(
+        outputExtent.xmin + colMin * tileCols * cellWidth,
+        math.max(outputExtent.ymin, outputExtent.ymax - (rowMax + 1) * tileRows * cellHeight),
+        math.min(outputExtent.xmax, outputExtent.xmin + (colMax + 1) * tileCols * cellWidth),
+        outputExtent.ymax - rowMin * tileRows * cellHeight
+      )
+      shards.add(new ShardInfo(shards.size(), GridBounds(colMin, rowMin, colMax, rowMax), extent))
+    }
+
+    new ShardPlan(outputExtent, rows, cols, tileRows, tileCols, cellWidth, cellHeight,
+      metadata.crs.epsgCode.getOrElse(-1), tileOffset(metadata.layout, outputExtent).isDefined, shards)
+  }
+
+  /**
+   * Position (row, column), in tiles, of the first tile of the layout in the grid of tiles starting at the upper left corner
+   * of the output; None if the tiles of the layout are not on that grid.
+   */
+  def tileOffset(layout: LayoutDefinition, outputExtent: Extent): Option[(Int, Int)] = {
+    val tileWidth = layout.cellSize.width * layout.tileCols
+    val tileHeight = layout.cellSize.height * layout.tileRows
+    val colOffset = (layout.extent.xmin - outputExtent.xmin) / tileWidth
+    val rowOffset = (outputExtent.ymax - layout.extent.ymax) / tileHeight
+    val tolerance = 1e-6
+    if (math.abs(colOffset - math.rint(colOffset)) < tolerance && math.abs(rowOffset - math.rint(rowOffset)) < tolerance) {
+      Some((math.rint(rowOffset).toInt, math.rint(colOffset).toInt))
+    } else {
+      None
+    }
+  }
+}
