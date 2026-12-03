@@ -47,8 +47,8 @@ object ShardPlanner {
       shards.add(new ShardInfo(shards.size(), GridBounds(colMin, rowMin, colMax, rowMax), extent))
     }
 
-    new ShardPlan(outputExtent, rows, cols, tileRows, tileCols,
-      metadata.crs.epsgCode.getOrElse(-1), tileOffset(metadata.layout, outputExtent).isDefined, shards)
+    new ShardPlan(outputExtent, rows, cols, tileRows, tileCols, metadata.crs,
+      tileOffset(metadata.layout, outputExtent).isDefined, shards)
   }
 
   /**

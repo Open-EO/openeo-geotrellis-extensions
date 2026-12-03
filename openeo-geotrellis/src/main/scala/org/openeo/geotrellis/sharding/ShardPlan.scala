@@ -1,6 +1,7 @@
 package org.openeo.geotrellis.sharding
 
 import geotrellis.layer.LayoutDefinition
+import geotrellis.proj4.CRS
 import geotrellis.vector.Extent
 
 /**
@@ -13,7 +14,7 @@ import geotrellis.vector.Extent
  * @param cols         number of pixel columns of the complete output
  * @param tileRows     tile height in pixels
  * @param tileCols     tile width in pixels
- * @param epsg         EPSG code of the output, or -1 if it has none
+ * @param crs          CRS of the output
  * @param aligned      whether the tiles of the layout used for planning are on the tile grid of the output
  */
 class ShardPlan(val outputExtent: Extent,
@@ -21,10 +22,13 @@ class ShardPlan(val outputExtent: Extent,
                 val cols: Int,
                 val tileRows: Int,
                 val tileCols: Int,
-                val epsg: Int,
+                val crs: CRS,
                 val aligned: Boolean,
                 val shards: java.util.List[ShardInfo]) extends Serializable {
   def shardCount: Int = shards.size()
+
+  /** EPSG code of the output, or -1 if its CRS has none. */
+  def epsg: Int = crs.epsgCode.getOrElse(-1)
 
   /** See [[ShardPlanner.tileOffset]]. */
   def tileOffset(layout: LayoutDefinition): Option[(Int, Int)] = ShardPlanner.tileOffset(layout, outputExtent)

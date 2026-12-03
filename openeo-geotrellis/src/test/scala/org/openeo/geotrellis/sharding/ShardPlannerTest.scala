@@ -69,6 +69,14 @@ class ShardPlannerTest {
   }
 
   @Test
+  def testCrsWithoutEpsgCode(): Unit = {
+    val crs = CRS.fromString("+proj=laea +lat_0=10 +lon_0=17 +x_0=1234 +y_0=0 +ellps=GRS80 +units=m +no_defs")
+    val plan = ShardPlanner.planShards(metadata.copy(crs = crs), null, 128)
+    assertEquals(crs, plan.crs)
+    assertEquals(-1, plan.epsg)
+  }
+
+  @Test
   def testTileOffset(): Unit = {
     val outputExtent = Extent(0, 0, 640, 640)
     val shardLayout = LayoutDefinition(Extent(256, 128, 512, 384), TileLayout(2, 2, 64, 64))
