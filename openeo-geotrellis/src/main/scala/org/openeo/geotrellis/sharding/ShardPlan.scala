@@ -15,7 +15,11 @@ import geotrellis.vector.Extent
  * @param tileRows     tile height in pixels
  * @param tileCols     tile width in pixels
  * @param crs          CRS of the output
- * @param aligned      whether the tiles of the layout used for planning are on the tile grid of the output
+ * @param aligned      whether the tile edges of the planned layer's layout coincide with those of the output grid: the
+ *                     upper left corner of the layout is a whole number of tiles away from that of the output (see
+ *                     [[ShardPlanner.tileOffset]]). Only then can each tile of a shard be written as exactly one tile of
+ *                     the output, without retiling. It is false if the output is cropped (e.g. by `filter_bbox`) at a
+ *                     pixel that is not on a tile edge of the layout; such an output can not be computed shard by shard.
  */
 class ShardPlan(val outputExtent: Extent,
                 val rows: Int,
