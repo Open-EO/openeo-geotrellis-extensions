@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `load_stac` from Microsoft Planetary Computer: reads renew the SAS token of the asset URLs when it is about to expire, or after an HTTP 403, instead of failing once the token (valid for about 45 minutes) expires. Jobs that read for longer than that, e.g. large areas or busy clusters, failed with `403 Server failed to authenticate the request`. The new `PlanetaryComputerRangeReaderProvider` only claims Azure Blob URLs with a SAS token and wraps `CustomizableHttpRangeReader`; tokens come from `PC_SDK_SAS_URL` (default `https://planetarycomputer.microsoft.com/api/sas/v1/token`), like the planetary-computer Python SDK.
+
 - `openeo-logging`: `log4j-layout-template-json` and `log4j-core` are pinned to 2.24.3 (the log4j version shipped by Spark 4.0.x) again. The 2.25.4 layout introduced in #978 failed on Spark's log4j-core 2.24.3 with `NoClassDefFoundError: org/apache/logging/log4j/core/util/internal/instant/InstantFormatter`, so JSON logging was not initialised on YARN ([#1004](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1004)).
 
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` and `compute_generic_timeseries_from_spatial_datacube`: added overloads taking a `SparkAggregateScriptBuilder` together with `output_path`, `output_format` and `output_filesystem`. The Python driver's `aggregate_spatial` always passes a process-graph builder, so the parquet/distributed options were unreachable without them ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
