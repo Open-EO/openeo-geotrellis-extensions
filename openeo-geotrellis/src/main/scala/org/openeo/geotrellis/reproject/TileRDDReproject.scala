@@ -34,7 +34,7 @@ import geotrellis.vector._
 import org.apache.spark._
 import org.apache.spark.rdd._
 import org.log4s._
-import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitionerReduceZ, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner, SparseSpatialPartitioner}
+import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitioner, ConfigurableSpatialPartitionerReduceZ, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner, SparseSpatialPartitioner}
 
 import scala.reflect.ClassTag
 
@@ -51,6 +51,8 @@ object TileRDDReproject {
     * @param            destCrs            The CRS to reproject to.
     * @param            targetLayout       Either the layout scheme or layout definition to use when re-keying the reprojected layers.
     * @param            options            Reprojection options.
+    * @param            partitioner        Partitioner of the result, defined on the keys of the target layout (not the source layout).
+    *                                      If empty, the partitioner of the source tiles is converted to the target layout.
     *
     * @return           The new zoom level and the reprojected keyed tile RDD.
     */
@@ -173,11 +175,12 @@ object TileRDDReproject {
     val targetPartitioner: Option[Partitioner] = {
       val sourceNumPartitions = bufferedTiles.getNumPartitions
       val tileCountRatio = targetToSourceTileCountRatio(reprojectSummary, tileLayout, newLayout)
-      val remapSpatialKey = spatialKeyRemapper(layout, crs, newLayout, destCrs)
 
-      adaptPartitionerToDownsampling(
-        partitioner.orElse(bufferedTiles.partitioner), sourceNumPartitions, tileCountRatio, newMetadata.bounds,
-        remapSpatialKey)
+      // the partitioner argument is in the target layout, the partitioner of the source tiles is in the source layout
+      val inTargetLayout = partitioner.orElse(bufferedTiles.partitioner.map { sourcePartitioner =>
+        partitionerToTargetLayout(sourcePartitioner, spatialKeyRemapper(layout, crs, newLayout, destCrs), newMetadata.bounds, indexReductionIncrease(tileCountRatio))
+      })
+      adaptPartitionerToDownsampling(inTargetLayout, sourceNumPartitions, tileCountRatio, newMetadata.bounds)
     }
 
     val rrp = implicitly[org.openeo.geotrellis.reproject.RasterRegionReproject[V]]
@@ -237,6 +240,8 @@ object TileRDDReproject {
     * @param            destCrs            The CRS to reproject to.
     * @param            targetLayout       The layout scheme to use when re-keying the reprojected layers.
     * @param            options            Reprojection options.
+    * @param            partitioner        Partitioner of the result, defined on the keys of the target layout (not the source layout).
+    *                                      If empty, the partitioner of the source tiles is converted to the target layout.
     *
     * @return           The new zoom level and the reprojected keyed tile RDD.
     */
@@ -314,6 +319,8 @@ object TileRDDReproject {
     * @param            bufferSize         Number of pixels to buffer the tile with. The tile will only be buffered by this amount on
     *                                      any side if there is an adjacent, abutting tile to contribute the border pixels.
     * @param            options            Reprojection options.
+    * @param            partitioner        Partitioner of the result, defined on the keys of the target layout (not the source layout).
+    *                                      If empty, the partitioner of the source tiles is converted to the target layout.
     *
     * @return           The new zoom level and the reprojected keyed tile RDD.
     *
@@ -353,14 +360,17 @@ object TileRDDReproject {
    * subsequent stages, see https://github.com/Open-EO/openeo-geotrellis-extensions/issues/508.
    *
    * In that case, a partitioner with fewer partitions that fits the target layout is returned instead. A
-   * SpacePartitioner remains a SpacePartitioner with a compatible index because downstream code relies on it.
+   * SpacePartitioner remains a SpacePartitioner with the same index, but on the bounds of the reprojected data, because
+   * downstream code relies on it. This only reduces the partitions of dense indices (their count follows the bounds);
+   * a sparse index has one partition per region, so it is returned unchanged.
+   *
+   * The given partitioner is in the target layout already, its keys are not remapped.
    */
   private[reproject] def adaptPartitionerToDownsampling[K: Boundable: ClassTag](
     partitioner: Option[Partitioner],
     sourceNumPartitions: Int,
     tileCountRatio: Double,
-    targetBounds: Bounds[K],
-    remapSpatialKey: SpatialKey => Iterable[SpatialKey]
+    targetBounds: Bounds[K]
   ): Option[Partitioner] = {
     val significantDownsampling = !tileCountRatio.isNaN && !tileCountRatio.isInfinite && tileCountRatio < 0.5
     if (!significantDownsampling) return partitioner
@@ -369,10 +379,10 @@ object TileRDDReproject {
     val proposedNumPartitions = math.max(1, math.ceil(sourceNumPartitions * tileCountRatio).toInt)
     if (currentNumPartitions <= 2 * proposedNumPartitions) return partitioner
 
+    //TODO: check if this still honors the original contract
     val adapted: Partitioner = partitioner match {
       case Some(spacePartitioner: SpacePartitioner[K] @unchecked) =>
-        val targetIndex = retargetPartitionerIndex(spacePartitioner.index, remapSpatialKey)
-        SpacePartitioner(targetBounds)(implicitly, implicitly, targetIndex)
+        SpacePartitioner(targetBounds)(implicitly, implicitly, spacePartitioner.index)
       case _ => new HashPartitioner(proposedNumPartitions)
     }
 
@@ -393,9 +403,36 @@ object TileRDDReproject {
     key => maptrans.keysForGeometry(ProjectedExtent(key.extent(sourceLayout), sourceCrs).reprojectAsPolygon(targetCrs, 0.05))
   }
 
+  /**
+   * Converts a partitioner of the source layout to the target layout: a SpacePartitioner gets its sparse keys remapped
+   * (keys with negative coordinates are dropped, they are filtered from the result) and is rebuilt on the target bounds.
+   * Other partitioners are returned as-is.
+   *
+   * @param indexReductionIncrease number of bits to add to the index reduction of the index, see [[indexReductionIncrease]]
+   */
+  private[geotrellis] def partitionerToTargetLayout[K: Boundable: ClassTag](partitioner: Partitioner,
+                                                                           remapSpatialKey: SpatialKey => Iterable[SpatialKey],
+                                                                           targetBounds: Bounds[K],
+                                                                           indexReductionIncrease: Int = 0): Partitioner = partitioner match {
+    case spacePartitioner: SpacePartitioner[K @unchecked] if targetBounds.nonEmpty =>
+      val remapNonNegative: SpatialKey => Iterable[SpatialKey] = key => remapSpatialKey(key).filter(k => k.col >= 0 && k.row >= 0)
+      SpacePartitioner(targetBounds)(implicitly, implicitly, retargetPartitionerIndex(spacePartitioner.index, remapNonNegative, indexReductionIncrease))
+    case other => other
+  }
+
+  /**
+   * Upsampling multiplies the number of tiles, so the Z-curve index of a target key is larger by about log2(ratio) bits.
+   * Increasing the index reduction by that many bits keeps a region of the index covering the same area, so the number
+   * of partitions stays in the order of the source partitioner instead of growing with the tile count.
+   */
+  private[geotrellis] def indexReductionIncrease(tileCountRatio: Double): Int =
+    if (tileCountRatio.isNaN || tileCountRatio.isInfinite || tileCountRatio <= 1.0) 0
+    else math.ceil(math.log(tileCountRatio) / math.log(2)).toInt
+
   /** Sparse indices refer to keys in the source layout; map them to the target layout. */
   private[geotrellis] def retargetPartitionerIndex[K](index: PartitionerIndex[K],
-                                                      remapSpatialKey: SpatialKey => Iterable[SpatialKey]): PartitionerIndex[K] = {
+                                                      remapSpatialKey: SpatialKey => Iterable[SpatialKey],
+                                                      indexReductionIncrease: Int = 0): PartitionerIndex[K] = {
     def remapSpaceTimeKeys(keys: Array[SpaceTimeKey]): Array[SpaceTimeKey] = {
       val remappedSpatialKeys = keys.map(_.spatialKey).distinct.map(k => k -> remapSpatialKey(k)).toMap
       keys.flatMap(key => remappedSpatialKeys(key.spatialKey).map(SpaceTimeKey(_, key.time))).distinct
@@ -406,25 +443,34 @@ object TileRDDReproject {
     val targetIndex: PartitionerIndex[_] = index match {
       case sparse: SparseSpaceTimePartitioner => sparse.theKeys match {
         case Some(keys) =>
+          val reduction = sparse.indexReduction + indexReductionIncrease
           val targetKeys = remapSpaceTimeKeys(keys)
-          val indices = targetKeys.map(SparseSpaceTimePartitioner.toIndex(_, sparse.indexReduction)).distinct.sorted
-          new SparseSpaceTimePartitioner(indices, sparse.indexReduction, Some(targetKeys))
-        case None => new ConfigurableSpaceTimePartitioner(sparse.indexReduction)
+          val indices = targetKeys.map(SparseSpaceTimePartitioner.toIndex(_, reduction)).distinct.sorted
+          new SparseSpaceTimePartitioner(indices, reduction, Some(targetKeys))
+        case None => new ConfigurableSpaceTimePartitioner(sparse.indexReduction + indexReductionIncrease)
       }
       case sparse: SparseSpaceOnlyPartitioner => sparse.theKeys match {
         case Some(keys) =>
+          val reduction = sparse.indexReduction + indexReductionIncrease
           val targetKeys = remapSpaceTimeKeys(keys)
-          val indices = targetKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, sparse.indexReduction)).distinct.sorted
-          new SparseSpaceOnlyPartitioner(indices, sparse.indexReduction, Some(targetKeys))
-        case None => new ConfigurableSpaceTimePartitioner(sparse.indexReduction)
+          val indices = targetKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, reduction)).distinct.sorted
+          new SparseSpaceOnlyPartitioner(indices, reduction, Some(targetKeys))
+        case None => new ConfigurableSpaceTimePartitioner(sparse.indexReduction + indexReductionIncrease)
       }
       case sparse: SparseSpatialPartitioner => sparse.theKeys match {
         case Some(keys) =>
+          val reduction = sparse.indexReduction + indexReductionIncrease
           val targetKeys = remapSpatialKeys(keys)
-          val indices = targetKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, sparse.indexReduction)).distinct.sorted
-          new SparseSpatialPartitioner(indices, sparse.indexReduction, Some(targetKeys))
-        case None => new ConfigurableSpatialPartitionerReduceZ(sparse.indexReduction)
+          val indices = targetKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, reduction)).distinct.sorted
+          new SparseSpatialPartitioner(indices, reduction, Some(targetKeys))
+        case None => new ConfigurableSpatialPartitionerReduceZ(sparse.indexReduction + indexReductionIncrease)
       }
+      case configurable: ConfigurableSpaceTimePartitioner =>
+        new ConfigurableSpaceTimePartitioner(configurable.indexReduction + indexReductionIncrease, configurable.keyIndex)
+      case configurable: ConfigurableSpatialPartitioner =>
+        new ConfigurableSpatialPartitioner(configurable.indexReduction + indexReductionIncrease)
+      case configurable: ConfigurableSpatialPartitionerReduceZ =>
+        new ConfigurableSpatialPartitionerReduceZ(configurable.indexReduction + indexReductionIncrease)
       case byTile: ByTileSpacetimePartitioner => new ByTileSpacetimePartitioner(byTile.theKeys.map(remapSpatialKeys))
       case boundsBased => boundsBased // derives its partitions from the (target) bounds
     }

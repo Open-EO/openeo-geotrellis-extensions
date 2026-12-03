@@ -221,35 +221,46 @@ object DatacubeSupport {
   }
 
 
+  /** Pairs every tile of the datacube with the tile of the mask of the same key, preserving the partitioner of the datacube. */
+  private def cogroupWithMask[K: Boundable : ClassTag, M: GetComponent[*, Bounds[K]]](datacube: RDD[(K, MultibandTile)],
+                                                       mask: RDD[(K, MultibandTile)] with Metadata[M],
+                                                       part: SpacePartitioner[K],
+                                                       keepKeysWithoutMask: Boolean): RDD[(K, (MultibandTile, Option[MultibandTile]))] = {
+    new CoGroupedRDD[K](List(datacube, part(mask)), part)
+      .flatMapValues { case Array(l, r) =>
+        if (l.isEmpty) {
+          Iterator.empty
+        } else if (r.isEmpty) {
+          if (keepKeysWithoutMask) for (v <- l.iterator) yield (v, None) else Iterator.empty
+        } else {
+          for (v <- l.iterator; w <- r.iterator) yield (v, Some(w))
+        }
+      }.asInstanceOf[RDD[(K, (MultibandTile, Option[MultibandTile]))]]
+  }
+
   def rasterMaskGeneric[K: Boundable : PartitionerIndex : ClassTag, M: GetComponent[*, Bounds[K]]]
                        (datacube: RDD[(K, MultibandTile)] with Metadata[M],
                         mask: RDD[(K, MultibandTile)] with Metadata[M],
                         replacement: java.lang.Double,
                         ignoreKeysWithoutMask: Boolean = false,
                        ): RDD[(K, MultibandTile)] with Metadata[M] = {
+    val maybeSpacePartitioner: Option[SpacePartitioner[K]] = datacube.partitioner.collect {
+      case part: SpacePartitioner[K @unchecked] => part
+    }
     val joined = if (ignoreKeysWithoutMask) {
       //inner join, try to preserve partitioner
-      val tmpRdd: RDD[(K, (MultibandTile, Option[MultibandTile]))] =
-        if (datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[K]]) {
-          val part = datacube.partitioner.get.asInstanceOf[SpacePartitioner[K]]
-          new CoGroupedRDD[K](List(datacube, part(mask)), part)
-            .flatMapValues { case Array(l, r) =>
-              if (l.isEmpty) {
-                Seq.empty[(MultibandTile, Option[MultibandTile])]
-              }
-              else if (r.isEmpty)
-                Seq.empty[(MultibandTile, Option[MultibandTile])]
-              else
-                for (v <- l.iterator; w <- r.iterator) yield (v, Some(w))
-            }.asInstanceOf[RDD[(K, (MultibandTile, Option[MultibandTile]))]]
-        } else {
-          SpatialJoin.join(datacube, mask).mapValues(v => (v._1, Option(v._2)))
-        }
-
+      val tmpRdd: RDD[(K, (MultibandTile, Option[MultibandTile]))] = maybeSpacePartitioner match {
+        case Some(part) => cogroupWithMask(datacube, mask, part, keepKeysWithoutMask = false)
+        case None => SpatialJoin.join(datacube, mask).mapValues(v => (v._1, Option(v._2)))
+      }
 
       ContextRDD(tmpRdd, datacube.metadata)
     } else {
-      SpatialJoin.leftOuterJoin(datacube, mask)
+      maybeSpacePartitioner match {
+        // SpatialJoin would repartition the datacube with the default partitioner index, losing the (sparse) index of the datacube
+        case Some(part) => ContextRDD(cogroupWithMask(datacube, mask, part, keepKeysWithoutMask = true), datacube.metadata)
+        case None => SpatialJoin.leftOuterJoin(datacube, mask)
+      }
     }
     val replacementInt: Int = if (replacement == null) NODATA else replacement.intValue()
     val replacementDouble: Double = if (replacement == null) doubleNODATA else replacement

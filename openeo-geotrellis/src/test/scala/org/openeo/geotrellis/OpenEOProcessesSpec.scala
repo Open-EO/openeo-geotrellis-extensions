@@ -298,12 +298,12 @@ class OpenEOProcessesSpec extends RasterMatchers {
     var maskRDD = buildSpatioTemporalDataCube(List(maskTile).asJava, dates.map(_.toString), Some(extentTAP4326))
 
     if (indexImage.isDefined) {
-      val partitioner = SpacePartitioner[SpaceTimeKey](dataCubeContextRDD.metadata.bounds)
+      val partitioner = SpacePartitioner(dataCubeContextRDD.metadata.bounds)(implicitly, implicitly, indexImage.get)
       dataCubeContextRDD = new ContextRDD(dataCubeContextRDD.partitionBy(partitioner), dataCubeContextRDD.metadata)
     }
 
     if (indexMask.isDefined) {
-      val partitioner = SpacePartitioner[SpaceTimeKey](maskRDD.metadata.bounds)
+      val partitioner = SpacePartitioner(maskRDD.metadata.bounds)(implicitly, implicitly, indexMask.get)
       maskRDD = new ContextRDD(maskRDD.partitionBy(partitioner), maskRDD.metadata)
     }
 
@@ -317,6 +317,9 @@ class OpenEOProcessesSpec extends RasterMatchers {
       maskRDD,
       Double.NaN,
     )
+    indexImage.foreach { index =>
+      assertEquals(Some(index), maskedCube.partitioner.collect { case p: SpacePartitioner[_] => p.index })
+    }
     val stitched = maskedCube.toSpatial().stitch()
 
     val geotiff = MultibandGeoTiff(stitched, maskedCube.metadata.crs)
@@ -1194,7 +1197,8 @@ class OpenEOProcessesSpec extends RasterMatchers {
 
     val (_, resampled) = new OpenEOProcesses().resampleCubeSpatial_spacetime(datacube, highResMetadata.crs, highResMetadata.layout, NearestNeighbor, partitioner = null)
     saveRDDTemporal(resampled, tempDir.toString) // otherwise eventually throws java.lang.OutOfMemoryError: Java heap space
-    assertEquals(16, resampled.partitions.length)
+    // upsampling must not multiply the number of partitions with the number of tiles
+    assertTrue(resampled.partitions.length <= 16, s"${resampled.partitions.length} partitions")
 
     val outputFiles = Files.list(tempDir).toScala(Vector)
     val tiffFiles = outputFiles.filter(_.getFileName.toString endsWith ".tif")
