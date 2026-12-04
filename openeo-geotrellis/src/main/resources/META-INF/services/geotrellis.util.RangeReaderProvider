@@ -1,3 +1,4 @@
 org.openeo.geotrellis.MultiClientRangeReaderProvider
+org.openeo.geotrellis.PlanetaryComputerRangeReaderProvider
 org.openeo.geotrellis.CustomizableHttpRangeReaderProvider
 geotrellis.util.FileRangeReaderProvider
