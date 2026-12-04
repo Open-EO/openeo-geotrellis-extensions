@@ -167,6 +167,21 @@ class TileRDDReprojectTest {
   }
 
   @Test
+  def negativeTargetKeysAreDroppedFromPartitionerKeys(): Unit = {
+    val keys = spaceTimeKeys.toArray
+    val bounds = KeyBounds(keys.min, keys.max)
+    val indices = keys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = 0)).distinct.sorted
+    val source = SpacePartitioner(bounds)(implicitly, implicitly, new SparseSpaceTimePartitioner(indices, 0, Some(keys)))
+    // one column to the left: the keys of column 0 get a negative column
+    val shiftLeft: SpatialKey => Iterable[SpatialKey] = key => Seq(SpatialKey(key.col - 1, key.row))
+
+    val converted = TileRDDReproject.partitionerToTargetLayout[SpaceTimeKey](source, shiftLeft, bounds)
+
+    val targetKeys = converted.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.asInstanceOf[SparseSpaceTimePartitioner].theKeys.get
+    assertEquals(keys.filter(_.col > 0).map(key => key.copy(col = key.col - 1)).toSet, targetKeys.toSet)
+  }
+
+  @Test
   def sourcePartitionerIsConvertedToTargetLayoutWithoutDownsampling(): Unit = {
     val keys = spaceTimeKeys.toArray
     val indices = keys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = 0)).distinct.sorted

@@ -405,8 +405,8 @@ object TileRDDReproject {
 
   /**
    * Converts a partitioner of the source layout to the target layout: a SpacePartitioner gets its sparse keys remapped
-   * (keys with negative coordinates are dropped, they are filtered from the result) and is rebuilt on the target bounds.
-   * Other partitioners are returned as-is.
+   * (keys with negative coordinates are dropped and logged, they are filtered from the result) and is rebuilt on the
+   * target bounds. Other partitioners are returned as-is.
    *
    * @param indexReductionIncrease number of bits to add to the index reduction of the index, see [[indexReductionIncrease]]
    */
@@ -415,8 +415,18 @@ object TileRDDReproject {
                                                                            targetBounds: Bounds[K],
                                                                            indexReductionIncrease: Int = 0): Partitioner = partitioner match {
     case spacePartitioner: SpacePartitioner[K @unchecked] if targetBounds.nonEmpty =>
-      val remapNonNegative: SpatialKey => Iterable[SpatialKey] = key => remapSpatialKey(key).filter(k => k.col >= 0 && k.row >= 0)
-      SpacePartitioner(targetBounds)(implicitly, implicitly, retargetPartitionerIndex(spacePartitioner.index, remapNonNegative, indexReductionIncrease))
+      val negativeKeys = scala.collection.mutable.Set[SpatialKey]()
+      val remapNonNegative: SpatialKey => Iterable[SpatialKey] = key => {
+        val (nonNegative, negative) = remapSpatialKey(key).partition(k => k.col >= 0 && k.row >= 0)
+        negativeKeys ++= negative
+        nonNegative
+      }
+      val targetIndex = retargetPartitionerIndex(spacePartitioner.index, remapNonNegative, indexReductionIncrease)
+      if (negativeKeys.nonEmpty) {
+        logger.info(s"Dropping ${negativeKeys.size} target keys with negative coordinates (e.g. ${negativeKeys.head}) from " +
+          s"the keys of ${spacePartitioner.index}; their tiles are filtered from the result")
+      }
+      SpacePartitioner(targetBounds)(implicitly, implicitly, targetIndex)
     case other => other
   }
 
@@ -441,30 +451,33 @@ object TileRDDReproject {
     def remapSpatialKeys(keys: Array[SpatialKey]): Array[SpatialKey] = keys.flatMap(remapSpatialKey).distinct
 
     val targetIndex: PartitionerIndex[_] = index match {
-      case sparse: SparseSpaceTimePartitioner => sparse.theKeys match {
-        case Some(keys) =>
-          val reduction = sparse.indexReduction + indexReductionIncrease
-          val targetKeys = remapSpaceTimeKeys(keys)
-          val indices = targetKeys.map(SparseSpaceTimePartitioner.toIndex(_, reduction)).distinct.sorted
-          new SparseSpaceTimePartitioner(indices, reduction, Some(targetKeys))
-        case None => new ConfigurableSpaceTimePartitioner(sparse.indexReduction + indexReductionIncrease)
-      }
-      case sparse: SparseSpaceOnlyPartitioner => sparse.theKeys match {
-        case Some(keys) =>
-          val reduction = sparse.indexReduction + indexReductionIncrease
-          val targetKeys = remapSpaceTimeKeys(keys)
-          val indices = targetKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, reduction)).distinct.sorted
-          new SparseSpaceOnlyPartitioner(indices, reduction, Some(targetKeys))
-        case None => new ConfigurableSpaceTimePartitioner(sparse.indexReduction + indexReductionIncrease)
-      }
-      case sparse: SparseSpatialPartitioner => sparse.theKeys match {
-        case Some(keys) =>
-          val reduction = sparse.indexReduction + indexReductionIncrease
-          val targetKeys = remapSpatialKeys(keys)
-          val indices = targetKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, reduction)).distinct.sorted
-          new SparseSpatialPartitioner(indices, reduction, Some(targetKeys))
-        case None => new ConfigurableSpatialPartitionerReduceZ(sparse.indexReduction + indexReductionIncrease)
-      }
+      case sparse: SparseSpaceTimePartitioner =>
+        val reduction = sparse.indexReduction + indexReductionIncrease
+        sparse.theKeys match {
+          case Some(keys) =>
+            val targetKeys = remapSpaceTimeKeys(keys)
+            val indices = targetKeys.map(SparseSpaceTimePartitioner.toIndex(_, reduction)).distinct.sorted
+            new SparseSpaceTimePartitioner(indices, reduction, Some(targetKeys))
+          case None => new ConfigurableSpaceTimePartitioner(reduction)
+        }
+      case sparse: SparseSpaceOnlyPartitioner =>
+        val reduction = sparse.indexReduction + indexReductionIncrease
+        sparse.theKeys match {
+          case Some(keys) =>
+            val targetKeys = remapSpaceTimeKeys(keys)
+            val indices = targetKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, reduction)).distinct.sorted
+            new SparseSpaceOnlyPartitioner(indices, reduction, Some(targetKeys))
+          case None => new ConfigurableSpaceTimePartitioner(reduction)
+        }
+      case sparse: SparseSpatialPartitioner =>
+        val reduction = sparse.indexReduction + indexReductionIncrease
+        sparse.theKeys match {
+          case Some(keys) =>
+            val targetKeys = remapSpatialKeys(keys)
+            val indices = targetKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, reduction)).distinct.sorted
+            new SparseSpatialPartitioner(indices, reduction, Some(targetKeys))
+          case None => new ConfigurableSpatialPartitionerReduceZ(reduction)
+        }
       case configurable: ConfigurableSpaceTimePartitioner =>
         new ConfigurableSpaceTimePartitioner(configurable.indexReduction + indexReductionIncrease, configurable.keyIndex)
       case configurable: ConfigurableSpatialPartitioner =>
