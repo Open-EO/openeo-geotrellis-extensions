@@ -1,5 +1,6 @@
 package org.openeo.geotrellis.zarr
 import org.openeo.geotrellis.FormatOptions
+import org.openeo.geotrellis.sharding.{ShardInfo, ShardPlan}
 
 import java.util
 import scala.jdk.CollectionConverters._
@@ -9,7 +10,7 @@ class ZarrOptions extends FormatOptions {
   var numberBands = 1
 
   /** Only used when writing a single shard of a larger output, see [[ZarrWriter.saveZarrShard]]. */
-  var shardPlan: Option[ZarrShardPlan] = Option.empty
+  var shardPlan: Option[ShardPlan] = Option.empty
   var shard: Option[ShardInfo] = Option.empty
   /**
    * Result of the shard that initialised the store; if set, this shard validates against it instead of initialising.
@@ -17,7 +18,7 @@ class ZarrOptions extends FormatOptions {
    */
   @transient var reference: Option[ZarrShardResult] = Option.empty
 
-  def setShard(plan: ZarrShardPlan, shardInfo: ShardInfo): Unit = {
+  def setShard(plan: ShardPlan, shardInfo: ShardInfo): Unit = {
     shardPlan = Option(plan)
     shard = Option(shardInfo)
   }
