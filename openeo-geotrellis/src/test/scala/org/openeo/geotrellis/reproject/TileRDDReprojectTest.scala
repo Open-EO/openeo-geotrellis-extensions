@@ -12,7 +12,7 @@ import org.apache.spark.{HashPartitioner, SparkConf, SparkContext}
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
 import org.openeo.geotrellis.OpenEOProcesses
-import org.openeo.geotrelliscommon.{ConfigurableSpaceTimePartitioner, SparseSpaceTimePartitioner}
+import org.openeo.geotrelliscommon.{ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitioner, SparseSpaceTimePartitioner}
 
 import java.time.ZonedDateTime
 
@@ -147,6 +147,23 @@ class TileRDDReprojectTest {
 
     val index = converted.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.asInstanceOf[ConfigurableSpaceTimePartitioner]
     assertEquals(8, index.indexReduction)
+  }
+
+  /**
+   * ConfigurableSpatialPartitioner shifts each axis (Z2(col >> r, row >> r)) instead of the Z value, so a region covers
+   * 4^r tiles instead of 2^r: upsampling must increase its reduction by half the bits of the tile count ratio.
+   */
+  @Test
+  def upsamplingKeepsPartitionCountOfConfigurableSpatialPartitioner(): Unit = {
+    val source = SpacePartitioner(KeyBounds(SpatialKey(0, 0), SpatialKey(63, 63)))(implicitly, implicitly, new ConfigurableSpatialPartitioner(indexReduction = 4))
+    // 4x finer in both directions: 16x more tiles
+    val remap: SpatialKey => Iterable[SpatialKey] = key => for (dc <- 0 until 4; dr <- 0 until 4) yield SpatialKey(key.col * 4 + dc, key.row * 4 + dr)
+    val targetBounds = KeyBounds(SpatialKey(0, 0), SpatialKey(255, 255))
+
+    val converted = TileRDDReproject.partitionerToTargetLayout[SpatialKey](source, remap, targetBounds, TileRDDReproject.indexReductionIncrease(16.0))
+
+    assertEquals(16, source.numPartitions)
+    assertEquals(source.numPartitions, converted.numPartitions)
   }
 
   @Test
