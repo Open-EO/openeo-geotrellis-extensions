@@ -1088,7 +1088,7 @@ class OpenEOProcesses extends Serializable {
     val minKey = data.metadata.bounds.get.minKey
     val minSpatial: SpatialKey = minKey.getComponent[SpatialKey]
     if (minSpatial.col < 0 || minSpatial.row < 0) {
-      logger.info(s"Filtering tiles with negative spatial keys: key bounds ${data.metadata.bounds} extend beyond the layout")
+      logger.warn(s"Filtering tiles with negative spatial keys: key bounds ${data.metadata.bounds} extend beyond the layout")
     }
     val res = minKey.setComponent[SpatialKey](SpatialKey(math.max(0,minSpatial._1),math.max(0,minSpatial._2)))
     val newBounds = KeyBounds(res, data.metadata.bounds.get.maxKey)

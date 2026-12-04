@@ -423,7 +423,7 @@ object TileRDDReproject {
       }
       val targetIndex = retargetPartitionerIndex(spacePartitioner.index, remapNonNegative, indexReductionIncrease)
       if (negativeKeys.nonEmpty) {
-        logger.info(s"Dropping ${negativeKeys.size} target keys with negative coordinates (e.g. ${negativeKeys.head}) from " +
+        logger.warn(s"Dropping ${negativeKeys.size} target keys with negative coordinates (e.g. ${negativeKeys.head}) from " +
           s"the keys of ${spacePartitioner.index}; their tiles are filtered from the result")
       }
       SpacePartitioner(targetBounds)(implicitly, implicitly, targetIndex)
