@@ -167,8 +167,9 @@ object OpenEOProcesses{
         sparse.theKeys.map(keys => new SparseSpatialPartitioner(sparse.indices, sparse.indexReduction, Some(keys.map(_.spatialKey).distinct)))
       case byTile: ByTileSpacetimePartitioner =>
         byTile.theKeys.map { keys =>
-          val indices = keys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = 0)).distinct.sorted
-          new SparseSpatialPartitioner(indices, 0, Some(keys))
+          // a SpacePartitioner numbers its partitions by the position of their region, so keep the order of theKeys
+          val indices = keys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = 0))
+          new SparseSpatialPartitioner(indices, 0, Some(keys.distinct))
         }
       case _ => None
     }

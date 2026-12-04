@@ -9,7 +9,7 @@ import geotrellis.spark.{MultibandTileLayerRDD, _}
 import geotrellis.util.GetComponent
 import geotrellis.vector.{Extent, MultiPolygon, ProjectedExtent}
 import org.apache.spark.Partitioner
-import org.apache.spark.rdd.{CoGroupedRDD, RDD}
+import org.apache.spark.rdd.{CoGroupedRDD, RDD, ShuffledRDD}
 import org.openeo.geotrelliscommon.zcurve.SfCurveZSpaceTimeKeyIndex
 import org.slf4j.LoggerFactory
 
@@ -226,7 +226,10 @@ object DatacubeSupport {
                                                        mask: RDD[(K, MultibandTile)] with Metadata[M],
                                                        part: SpacePartitioner[K],
                                                        keepKeysWithoutMask: Boolean): RDD[(K, (MultibandTile, Option[MultibandTile]))] = {
-    new CoGroupedRDD[K](List(datacube, part(mask)), part)
+    // not part(mask): that drops the mask keys that part doesn't contain, while the datacube can have such keys
+    val partitionedMask: RDD[(K, MultibandTile)] =
+      if (mask.partitioner.exists(_ eq part)) mask else new ShuffledRDD[K, MultibandTile, MultibandTile](mask, part)
+    new CoGroupedRDD[K](List(datacube, partitionedMask), part)
       .flatMapValues { case Array(l, r) =>
         if (l.isEmpty) {
           Iterator.empty

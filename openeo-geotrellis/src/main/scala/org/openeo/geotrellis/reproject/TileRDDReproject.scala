@@ -468,7 +468,8 @@ object TileRDDReproject {
       case configurable: ConfigurableSpaceTimePartitioner =>
         new ConfigurableSpaceTimePartitioner(configurable.indexReduction + indexReductionIncrease, configurable.keyIndex)
       case configurable: ConfigurableSpatialPartitioner =>
-        new ConfigurableSpatialPartitioner(configurable.indexReduction + indexReductionIncrease)
+        // shifts each axis instead of the Z value (a region covers 4^r tiles), so half the bits keep the partition count
+        new ConfigurableSpatialPartitioner(configurable.indexReduction + (indexReductionIncrease + 1) / 2)
       case configurable: ConfigurableSpatialPartitionerReduceZ =>
         new ConfigurableSpatialPartitionerReduceZ(configurable.indexReduction + indexReductionIncrease)
       case byTile: ByTileSpacetimePartitioner => new ByTileSpacetimePartitioner(byTile.theKeys.map(remapSpatialKeys))
