@@ -2,7 +2,7 @@ package org.openeo.geotrellis.layers
 
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.vector.{Extent, Geometry}
-import org.junit.jupiter.api.Assertions.{assertEquals, assertTrue}
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.openeo.opensearch.OpenSearchResponses.Feature
 
@@ -33,24 +33,15 @@ class FeatureGeometryRefinementTest {
       nominalDate = ZonedDateTime.parse("2025-02-18T10:50:09Z"), links = Array(), resolution = Some(10.0),
       geometry = geometry, crs = Some(utm31n), rasterExtent = rasterExtent)
 
-  @Test
-  def usesRasterExtentAsExactBoundingBox(): Unit = {
-    val rasterExtent = Extent(600000, 5590200, 709800, 5700000)
-    val refined = FileLayerProvider.refineFeatureGeometry(feature(Some(rasterExtent))).geometry.get
-
-    // Result spans the full tile footprint (reprojected to lat/lon), which is larger than the nodata-trimmed STAC geometry.
-    val expected = rasterExtent.reproject(utm31n, LatLng)
-    val env = refined.getEnvelopeInternal
-    assertEquals(expected.xmin, env.getMinX, 1e-6)
-    assertEquals(expected.xmax, env.getMaxX, 1e-6)
-    assertEquals(expected.ymin, env.getMinY, 1e-6)
-    assertEquals(expected.ymax, env.getMaxY, 1e-6)
-    assertTrue(refined.getArea > stacGeometry.getArea)
+  private val nanGeometry: Geometry = {
+    import geotrellis.vector.{Point, Polygon}
+    Polygon(Seq(Point(5.0, 51.0), Point(Double.NaN, 51.0), Point(5.5, 51.4), Point(5.0, 51.0)))
   }
 
   @Test
-  def withoutRasterExtentFallsBackToGeometry(): Unit = {
-    val refined = FileLayerProvider.refineFeatureGeometry(feature(None)).geometry.get
+  def usesGeometryWhenAvailable(): Unit = {
+    val rasterExtent = Extent(600000, 5590200, 709800, 5700000)
+    val refined = FileLayerProvider.refineFeatureGeometry(feature(Some(rasterExtent))).geometry.get
     val env = refined.getEnvelopeInternal
     val stacEnv = stacGeometry.getEnvelopeInternal
     assertEquals(stacEnv.getMinX, env.getMinX, 1e-6)
@@ -60,10 +51,20 @@ class FeatureGeometryRefinementTest {
   }
 
   @Test
-  def failingRefinementKeepsOriginalGeometry(): Unit = {
-    // NaN extent triggers an exception during reprojection; must be a soft error.
-    val broken = feature(Some(Extent(Double.NaN, 5590200, 709800, 5700000)))
-    val result = FileLayerProvider.refineFeatureGeometry(broken)
-    assertEquals(stacGeometry.getEnvelopeInternal, result.geometry.get.getEnvelopeInternal)
+  def fallsBackToRasterExtentWhenGeometryFails(): Unit = {
+    val rasterExtent = Extent(600000, 5590200, 709800, 5700000)
+    val refined = FileLayerProvider.refineFeatureGeometry(feature(Some(rasterExtent), Some(nanGeometry))).geometry.get
+    val expected = rasterExtent.reproject(utm31n, LatLng)
+    val env = refined.getEnvelopeInternal
+    assertEquals(expected.xmin, env.getMinX, 1e-6)
+    assertEquals(expected.xmax, env.getMaxX, 1e-6)
+    assertEquals(expected.ymin, env.getMinY, 1e-6)
+    assertEquals(expected.ymax, env.getMaxY, 1e-6)
+  }
+
+  @Test
+  def keepsOriginalGeometryWhenEverythingFails(): Unit = {
+    val result = FileLayerProvider.refineFeatureGeometry(feature(None, Some(nanGeometry)))
+    assertEquals(nanGeometry.getNumPoints, result.geometry.get.getNumPoints)
   }
 }

@@ -105,19 +105,26 @@ object FileLayerProvider {
           crsAndZone.foreach { case (crs, zone) =>
             // The geom in the catalog does not take into account curvature.
             // Doing a basic projection and a refined projection back fixes this.
-            try {
-              // Use the raster extent as an exact bounding box in the feature CRS when available.
-              val inCrs = f.rasterExtent match {
-                case Some(re) => ProjectedPolygons(re.toPolygon(), crs)
-                case None => pp.safeReproject(crs, refine = false)
-              }
-              pp = inCrs
-                .safeReproject(LatLng, refine = true)
-                .splitPolygonsOnWrapPoint()
+            def refine(start: ProjectedPolygons): ProjectedPolygons = start
+              .safeReproject(LatLng, refine = true)
+              .splitPolygonsOnWrapPoint()
+
+            pp = try {
+              refine(originalPp.safeReproject(crs, refine = false))
             } catch {
               case e: Exception =>
-                logger.warn(s"load_collection/load_stac: could not compute accurate geometry of feature ${f.id}, continuing with original lat/lon geometry. This may cause edge pixels to be ommitted while reading. Error: ${e.getMessage}", e)
-                pp = originalPp
+                logger.warn(s"Soft error: could not refine geometry of feature ${f.id}, trying raster extent: ${e.getMessage}", e)
+                // Fall back to the raster extent as an exact bounding box in the feature CRS.
+                try {
+                  f.rasterExtent match {
+                    case Some(re) => refine(ProjectedPolygons(re.toPolygon(), crs))
+                    case None => originalPp
+                  }
+                } catch {
+                  case e2: Exception =>
+                    logger.warn(s"Soft error: could not refine raster extent of feature ${f.id}, continuing with original lat/lon geometry: ${e2.getMessage}", e2)
+                    originalPp
+                }
             }
 
             var ps = pp.getFlatMultiPolygon.polygons
