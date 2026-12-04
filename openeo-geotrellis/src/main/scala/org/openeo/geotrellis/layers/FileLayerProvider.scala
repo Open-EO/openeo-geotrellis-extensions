@@ -85,6 +85,61 @@ final case class RasterRegionContext(
 
 object FileLayerProvider {
 
+  private[geotrellis] def refineFeatureGeometry(f: Feature): Feature = {
+      f.geometry match {
+        case None => f
+        case Some(geom) =>
+          val originalPp = ProjectedPolygons(geom, LatLng)
+          var pp = originalPp
+          val fileIdPattern: Regex = "^.*_(\\d\\d)[^\\d]+_[^_]+_[^_]+$".r
+          val utmEpsgZone = (code: Int) => if ((code >= 32601 && code <= 32660) || (code >= 32701 && code <= 32760)) Some(f"${code % 100}%02d") else None
+          // Prefer the CRS provided by the feature, fall back to guessing the UTM zone from the id.
+          val crsAndZone: Option[(CRS, Option[String])] = f.crs.map(c => (c, c.epsgCode.flatMap(utmEpsgZone)))
+            .orElse(f.id match {
+              case fileIdPattern(zone) =>
+                Try(CRS.fromName("EPSG:326" + zone)).toOption.map(c => (c, Some(zone)))
+              case _ =>
+                logger.debug(s"${f.id} has no CRS and does not match UTM zone regex")
+                None
+            })
+          crsAndZone.foreach { case (crs, zone) =>
+            // The geom in the catalog does not take into account curvature.
+            // Doing a basic projection and a refined projection back fixes this.
+            def refine(start: ProjectedPolygons): ProjectedPolygons = start
+              .safeReproject(LatLng, refine = true)
+              .splitPolygonsOnWrapPoint()
+
+            pp = try {
+              refine(originalPp.safeReproject(crs, refine = false))
+            } catch {
+              case e: Exception =>
+                logger.warn(s"Soft error: could not refine geometry of feature ${f.id}, trying raster extent: ${e.getMessage}", e)
+                // Fall back to the raster extent as an exact bounding box in the feature CRS.
+                try {
+                  f.rasterExtent match {
+                    case Some(re) => refine(ProjectedPolygons(re.toPolygon(), crs))
+                    case None => originalPp
+                  }
+                } catch {
+                  case e2: Exception =>
+                    logger.warn(s"Soft error: could not refine raster extent of feature ${f.id}, continuing with original lat/lon geometry: ${e2.getMessage}", e2)
+                    originalPp
+                }
+            }
+
+            var ps = pp.getFlatMultiPolygon.polygons
+            // TODO: the antimeridian workaround below is UTM specific; find a more future proof way that also works for other CRSs
+            // This collection has huge chunks of nodata in tiles around the antimeridian, causing artifacts.
+            // Remove the polygons that cross the line to mitigate this
+            if (zone.contains("60")) ps = ps.filter(p => p.getCoordinate.x > 0)
+            if (zone.contains("01")) ps = ps.filter(p => p.getCoordinate.x < 0)
+            pp = ProjectedPolygons(MultiPolygon(ps), LatLng)
+          }
+          f.copy(geometry = Some(pp.getFlatMultiPolygon))
+      }
+  }
+
+
   private implicit val logger: Logger = LoggerFactory.getLogger(classOf[FileLayerProvider])
 
 
@@ -1280,41 +1335,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     }
 
     if (datacubeParams.getOrElse(new DataCubeParameters()).useNewFeatureExtentIntersection2) {
-      overlappingFeatures = overlappingFeatures.map(f => {
-        f.geometry match {
-          case None => f
-          case Some(geom) =>
-            var pp = ProjectedPolygons(geom, LatLng)
-            val fileIdPattern: Regex = "^.*_(\\d\\d)[^\\d]+_[^_]+_[^_]+$".r
-            val utmEpsgZone = (code: Int) => if ((code >= 32601 && code <= 32660) || (code >= 32701 && code <= 32760)) Some(f"${code % 100}%02d") else None
-            // Prefer the CRS provided by the feature, fall back to guessing the UTM zone from the id.
-            val crsAndZone: Option[(CRS, Option[String])] = f.crs.map(c => (c, c.epsgCode.flatMap(utmEpsgZone)))
-              .orElse(f.id match {
-                case fileIdPattern(zone) =>
-                  Try(CRS.fromName("EPSG:326" + zone)).toOption.map(c => (c, Some(zone)))
-                case _ =>
-                  logger.debug(s"${f.id} has no CRS and does not match UTM zone regex")
-                  None
-              })
-            crsAndZone.foreach { case (crs, zone) =>
-              // The geom in the catalog does not take into account curvature.
-              // Doing a basic projection and a refined projection back fixes this.
-              pp = pp
-                .safeReproject(crs, refine = false)
-                .safeReproject(LatLng, refine = true)
-                .splitPolygonsOnWrapPoint()
-
-              var ps = pp.getFlatMultiPolygon.polygons
-              // TODO: the antimeridian workaround below is UTM specific; find a more future proof way that also works for other CRSs
-              // This collection has huge chunks of nodata in tiles around the antimeridian, causing artifacts.
-              // Remove the polygons that cross the line to mitigate this
-              if (zone.contains("60")) ps = ps.filter(p => p.getCoordinate.x > 0)
-              if (zone.contains("01")) ps = ps.filter(p => p.getCoordinate.x < 0)
-              pp = ProjectedPolygons(MultiPolygon(ps), LatLng)
-            }
-            f.copy(geometry = Some(pp.getFlatMultiPolygon))
-        }
-      })
+      overlappingFeatures = overlappingFeatures.map(refineFeatureGeometry)
     }
 
     val reprojectedBoundingBox: ProjectedExtent = targetBoundingBox(boundingBox, layoutScheme)
