@@ -19,7 +19,7 @@ import java.util.{Collections, UUID}
 package object png {
   private final val PngCellType = UByteCellType
 
-  private[png] def saveStitchedInternal(srdd: SRDD, path: String, cropBounds: Extent, options: PngOptions): String = {
+  private[png] def saveStitchedInternal(srdd: SRDD, path: String, cropBounds: Extent = null, options: PngOptions = null): String = {
     val tilesByRow: RDD[(Int, Iterable[(SpatialKey, MultibandTile)])] = Option(cropBounds).foldLeft(srdd)(_ crop _)
         .groupBy(t=> t._1.row, srdd.partitioner.map(_.numPartitions).getOrElse(10))
 
@@ -72,10 +72,6 @@ package object png {
       } finally pngWriter.close()
     } finally if (s3Path) Files.delete(localPath)
   }
-
-  private[png] def saveStitchedInternal(srdd: SRDD, path: String, options: PngOptions): Unit = saveStitchedInternal(srdd, path, cropBounds = null, options)
-  private[png] def saveStitchedInternal(srdd: SRDD, path: String, cropBounds: Extent): Unit = saveStitchedInternal(srdd, path, cropBounds, options=null)
-  private[png] def saveStitchedInternal(srdd: SRDD, path: String): Unit = saveStitchedInternal(srdd, path, cropBounds = null)
 
   /** Saves the PNG and describes the written file as a STAC item. `cropBounds` can be null. */
   def saveStitched(srdd: SRDD, path: String, cropBounds: Extent, options: PngOptions): Item = {
