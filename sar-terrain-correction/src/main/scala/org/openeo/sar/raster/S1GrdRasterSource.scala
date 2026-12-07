@@ -126,7 +126,8 @@ object S1GrdRasterSource {
     val opened = scenes.get(key, (_: Key) => {
       logger.info(s"sar_backscatter: Opening ${spec.stacItemUrl}, pols=${spec.polarisations.map(_.code).mkString(",")}, " +
         s"crs=${spec.crs}, cellSize=${spec.cellSize}, coefficient=${spec.config.normalization}")
-      processor.openScene(spec.stacItemUrl, spec.cellSize, spec.crs, spec.polarisations, spec.config, spec.demSearchExtentWgs84)
+      processor.openScene(spec.stacItemUrl, spec.cellSize, spec.crs, spec.polarisations, spec.config, spec.demSearchExtentWgs84,
+        spec.assets)
     })
     // cellSize/crs are not part of the key: they do not affect what openScene parses.
     opened.copy(cellSize = spec.cellSize, crs = spec.crs)
