@@ -5,7 +5,7 @@ import com.bc.zarr.{ZarrArray, ZarrUtils}
 import com.bc.zarr.storage.FileSystemStore
 import geotrellis.layer.{KeyBounds, LayoutDefinition, SpaceTimeKey}
 import geotrellis.proj4.{CRS, LatLng}
-import geotrellis.raster.{CellSize, GridBounds, BitArrayTile, ByteArrayTile, DoubleArrayTile, FloatArrayTile, FloatConstantNoDataCellType, IntArrayTile, MultibandTile, ShortArrayTile, Tile, TileLayout, UByteArrayTile, UShortArrayTile}
+import geotrellis.raster.{CellSize, BitArrayTile, ByteArrayTile, DoubleArrayTile, FloatArrayTile, FloatConstantNoDataCellType, IntArrayTile, MultibandTile, ShortArrayTile, Tile, TileLayout, UByteArrayTile, UShortArrayTile}
 import geotrellis.spark._
 import geotrellis.spark.testkit.TileLayerRDDBuilders
 import geotrellis.vector.{Extent, ProjectedExtent}
@@ -17,6 +17,7 @@ import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.openeo.geotrellis.file.{FixedFeaturesOpenSearchClient, PyramidFactory}
+import org.openeo.geotrellis.sharding.{ShardInfo, ShardPlan, ShardPlanner}
 import org.openeo.geotrellis.{LayerFixtures, PixelType, ProjectedPolygons, zarr}
 import org.openeo.geotrelliscommon.DataCubeParameters
 import org.openeo.opensearch.OpenSearchResponses
@@ -558,11 +559,11 @@ class ZarrWriterTest {
     assertEquals("application/vnd+zarr", item.assets.values.iterator.next.mediaType)
   }
 
-  private def shardOf(full: MultibandTileLayerRDD[SpaceTimeKey], plan: ZarrShardPlan, shard: ShardInfo, shardLocalLayout: Boolean): MultibandTileLayerRDD[SpaceTimeKey] = {
-    val bounds = shard.chunkBounds
+  private def shardOf(full: MultibandTileLayerRDD[SpaceTimeKey], plan: ShardPlan, shard: ShardInfo, shardLocalLayout: Boolean): MultibandTileLayerRDD[SpaceTimeKey] = {
+    val bounds = shard.tileBounds
     val layout = full.metadata.layout
-    val tileWidth = plan.tileCols * plan.cellWidth
-    val tileHeight = plan.tileRows * plan.cellHeight
+    val tileWidth = plan.tileCols * full.metadata.cellwidth
+    val tileHeight = plan.tileRows * full.metadata.cellheight
     // position of the first tile of the layout in the chunk grid of the output
     val colOffset = math.rint((layout.extent.xmin - plan.outputExtent.xmin) / tileWidth).toInt
     val rowOffset = math.rint((plan.outputExtent.ymax - layout.extent.ymax) / tileHeight).toInt
@@ -600,44 +601,18 @@ class ZarrWriterTest {
   private def readJson(file: Path): java.util.Map[_, _] =
     ZarrUtils.fromJson(new InputStreamReader(Files.newInputStream(file)), classOf[java.util.Map[_, _]])
 
-  private def writeSharded(full: MultibandTileLayerRDD[SpaceTimeKey], path: String, plan: ZarrShardPlan, shardLocalLayout: Boolean, options: () => ZarrOptions = () => new ZarrOptions): Seq[ZarrShardResult] = {
+  private def writeSharded(full: MultibandTileLayerRDD[SpaceTimeKey], path: String, plan: ShardPlan, shardLocalLayout: Boolean, options: () => ZarrOptions = () => new ZarrOptions): Seq[ZarrShardResult] = {
     var leader: Option[ZarrShardResult] = None
     val results = plan.shards.asScala.map { shard =>
       val zarrOptions = options()
       zarrOptions.setShard(plan, shard)
       leader.foreach(zarrOptions.setReference)
       val result = zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, shard, shardLocalLayout), path, zarrOptions)
-      if (leader.isEmpty && result.metadataWritten) leader = Some(result)
+      if (leader.isEmpty && result.initialisedOutput) leader = Some(result)
       result
     }.toSeq
     zarr.ZarrWriter.finalizeZarr(path, leader.get)
     results
-  }
-
-  @Test
-  def testPlanShards(): Unit = {
-    val full = LayerFixtures.randomNoiseLayer(PixelType.Float, Extent(0, 0, 640, 640), CRS.fromEpsgCode(32631), dates = Some(List(ZonedDateTime.parse("1990-01-02T00:00:00Z"))), cols = 320, rows = 320)
-    // 5x5 chunks of 64 pixels
-    val plan = zarr.ZarrWriter.planShards(full.metadata, null, 128)
-    assertTrue(plan.aligned)
-    assertEquals(32631, plan.epsg)
-    assertEquals(320, plan.rows)
-    assertEquals(320, plan.cols)
-    assertEquals(9, plan.shardCount)
-    assertEquals(Extent(0, 0, 640, 640), plan.outputExtent)
-
-    val shards = plan.shards.asScala
-    assertEquals(GridBounds(0, 0, 1, 1), shards.head.chunkBounds)
-    assertEquals(Extent(0, 384, 256, 640), shards.head.extent)
-    // border shards only have the remaining chunk
-    assertEquals(GridBounds(4, 4, 4, 4), shards.last.chunkBounds)
-    assertEquals(Extent(512, 0, 640, 128), shards.last.extent)
-    // all chunks belong to exactly one shard
-    val chunks = shards.flatMap(s => for (c <- s.chunkBounds.colMin to s.chunkBounds.colMax; r <- s.chunkBounds.rowMin to s.chunkBounds.rowMax) yield (c, r))
-    assertEquals(25, chunks.distinct.size)
-    assertEquals(25, chunks.size)
-
-    assertThrows(classOf[IllegalArgumentException], () => zarr.ZarrWriter.planShards(full.metadata, null, 100))
   }
 
   @Test
@@ -658,12 +633,12 @@ class ZarrWriterTest {
       zarr.ZarrWriter.saveZarr(full, singleFile, singleOptions)
 
       val shardedFile = (tempDir / s"$name.zarr").toString()
-      val plan = zarr.ZarrWriter.planShards(full.metadata, cropBounds, shardSize)
+      val plan = ShardPlanner.planShards(full.metadata, cropBounds, shardSize)
       assertTrue(plan.aligned)
       val cachedBefore = ZarrWriterTest.sc.getPersistentRDDs.keySet
       val results = writeSharded(full, shardedFile, plan, shardLocalLayout)
-      assertEquals(1, results.count(_.metadataWritten))
-      assertEquals(expectedChunks * dates.size, results.map(_.chunksWritten).sum)
+      assertEquals(1, results.count(_.initialisedOutput))
+      assertEquals(expectedChunks * dates.size, results.map(_.tilesWritten).sum)
       assertTrue(ZarrWriterTest.sc.getPersistentRDDs.keySet.subsetOf(cachedBefore), "shards must not leave cached RDDs behind")
 
       val singlePath = Paths.get(singleFile)
@@ -702,17 +677,17 @@ class ZarrWriterTest {
     zarr.ZarrWriter.saveZarrSpatial(tileLayerRDD, singleFile, zarrOptions())
 
     val shardedFile = Files.createDirectories(tempDir.resolve("sharded")).resolve("out.zarr").toString
-    val plan = zarr.ZarrWriter.planShards(tileLayerRDD.metadata, null, 128)
+    val plan = ShardPlanner.planShards(tileLayerRDD.metadata, null, 128)
     assertEquals(2, plan.shardCount)
     var leader: Option[ZarrShardResult] = None
     for (shard <- plan.shards.asScala) {
       val options = zarrOptions()
       options.setShard(plan, shard)
       leader.foreach(options.setReference)
-      val bounds = shard.chunkBounds
+      val bounds = shard.tileBounds
       val inShard = tileLayerRDD.filter { case (k, _) => bounds.contains(k.col, k.row) }
       val result = zarr.ZarrWriter.saveZarrShardSpatial(ContextRDD(inShard, tileLayerRDD.metadata), shardedFile, options)
-      assertEquals(4L, result.chunksWritten)
+      assertEquals(4L, result.tilesWritten)
       if (leader.isEmpty) leader = Some(result)
     }
     zarr.ZarrWriter.finalizeZarr(shardedFile, leader.get)
@@ -728,14 +703,14 @@ class ZarrWriterTest {
   @Test
   def testEmptyShardDoesNotInitialise(@TempDir tempDir: Path): Unit = {
     val full = LayerFixtures.randomNoiseLayer(PixelType.Float, Extent(564389, 6659413, 565503, 6660301), CRS.fromName("EPSG:3857"), dates = Some(List(ZonedDateTime.parse("1990-01-02T00:00:00Z"))))
-    val plan = zarr.ZarrWriter.planShards(full.metadata, null, 128)
+    val plan = ShardPlanner.planShards(full.metadata, null, 128)
     val filename = (tempDir / "empty.zarr").toString()
     val options = new ZarrOptions
     options.setShard(plan, plan.shards.get(0))
     val none = ContextRDD(full.filter(_ => false), full.metadata)
     val result = zarr.ZarrWriter.saveZarrShard(none, filename, options)
     assertTrue(result.isEmpty)
-    assertFalse(result.metadataWritten)
+    assertFalse(result.initialisedOutput)
     assertFalse(Files.exists(Paths.get(filename)))
   }
 
@@ -744,13 +719,14 @@ class ZarrWriterTest {
     val dates = List(ZonedDateTime.parse("1990-01-02T00:00:00Z"), ZonedDateTime.parse("1990-01-04T00:00:00Z"))
     val extent = Extent(564389, 6659413, 564389 + 256, 6659413 + 256)
     val full = LayerFixtures.randomNoiseLayer(PixelType.Float, extent, CRS.fromName("EPSG:3857"), dates = Some(dates))
-    val plan = zarr.ZarrWriter.planShards(full.metadata, null, 128)
+    val plan = ShardPlanner.planShards(full.metadata, null, 128)
     val filename = (tempDir / "validated.zarr").toString()
 
     val first = new ZarrOptions
     first.setShard(plan, plan.shards.get(0))
     val leader = zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, plan.shards.get(0), shardLocalLayout = false), filename, first)
-    assertTrue(leader.metadataWritten)
+    assertTrue(leader.initialisedOutput)
+    assertEquals(full.metadata.cellType, leader.cellType)
     assertEquals(2, leader.timeAxis.length)
 
     // another data type
@@ -758,7 +734,8 @@ class ZarrWriterTest {
     val wrongType = new ZarrOptions
     wrongType.setShard(plan, plan.shards.get(1))
     wrongType.setReference(leader)
-    assertThrows(classOf[IllegalStateException], () => zarr.ZarrWriter.saveZarrShard(shardOf(other, plan, plan.shards.get(1), shardLocalLayout = false), filename, wrongType))
+    val typeException = assertThrows(classOf[IllegalStateException], () => zarr.ZarrWriter.saveZarrShard(shardOf(other, plan, plan.shards.get(1), shardLocalLayout = false), filename, wrongType))
+    assertTrue(typeException.getMessage.contains(s"initialised with ${full.metadata.cellType}"), typeException.getMessage)
 
     // a date that the time axis does not have
     val otherDates = LayerFixtures.randomNoiseLayer(PixelType.Float, extent, CRS.fromName("EPSG:3857"), dates = Some(List(dates.head, dates.last.plusDays(1))))
@@ -828,7 +805,7 @@ class ZarrWriterTest {
     singleOptions.setCropBounds(bbox)
     zarr.ZarrWriter.saveZarr(full, singleFile, singleOptions)
 
-    val plan = zarr.ZarrWriter.planShards(full.metadata, bbox, shardSize)
+    val plan = ShardPlanner.planShards(full.metadata, bbox, shardSize)
     assertTrue(plan.aligned)
     assertEquals(32631, plan.epsg)
     assertTrue(plan.shardCount > 1, plan.toString)
@@ -840,7 +817,7 @@ class ZarrWriterTest {
       options.setShard(plan, shard)
       leader.foreach(options.setReference)
       val result = zarr.ZarrWriter.saveZarrShard(load(shard.extent), shardedFile, options)
-      if (leader.isEmpty && result.metadataWritten) leader = Some(result)
+      if (leader.isEmpty && result.initialisedOutput) leader = Some(result)
     }
     zarr.ZarrWriter.finalizeZarr(shardedFile, leader.get)
 
