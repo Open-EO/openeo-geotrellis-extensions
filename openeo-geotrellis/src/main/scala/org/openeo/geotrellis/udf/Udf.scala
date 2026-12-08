@@ -25,6 +25,8 @@ class SpatialKeyPartitioner(numberOfPartitions: Int, rows: Int, minKeyCol: Int, 
   override def getPartition(key: Any): Int = {
       key match {
         case spatialKey: SpatialKey => rows * (spatialKey.col-minKeyCol) + (spatialKey.row-minKeyRow)
+        // (SpatialKey, temporal window index)
+        case (spatialKey: SpatialKey, _) => getPartition(spatialKey)
         case _ => throw new IllegalStateException(s"SpatialKeyPartitioner was used to partition non-spatial keys.")
       }
   }
@@ -562,109 +564,152 @@ object Udf {
   def runUserCodeSpatioTemporalWithBands(code: String, layer: MultibandTileLayerRDD[SpaceTimeKey],
                                 bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
                                 overlapX: Int = 0, overlapY: Int = 0
-                               ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) = {
-    // First group by SpatialKey.
+                               ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) =
+    runUserCodeSpatioTemporalWithBands(code, layer, bandNames, context, overlapX, overlapY, None)
+
+  /**
+   * Like `runUserCodeSpatioTemporalWithBands`, but instead of the full time dimension, the UDF gets the dates of
+   * one temporal window at a time (e.g. for `apply_neighborhood` with a temporal size "P1M"), see [[TemporalWindows]].
+   *
+   * With a temporal overlap, the UDF also gets the dates in the overlap, but only its results within the window are kept.
+   * Windows with only overlap data are skipped.
+   *
+   * @param windowBounds         Window bounds in epoch millis (one more than the number of windows).
+   * @param extendedWindowStarts Window starts minus the overlap, in epoch millis.
+   * @param extendedWindowEnds   Window ends plus the overlap, in epoch millis.
+   */
+  def runUserCodeSpatioTemporalWindowsWithBands(code: String, layer: MultibandTileLayerRDD[SpaceTimeKey],
+                                                bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
+                                                overlapX: Int, overlapY: Int,
+                                                windowBounds: util.List[_], extendedWindowStarts: util.List[_],
+                                                extendedWindowEnds: util.List[_]
+                                               ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) = {
+    val temporalWindows = TemporalWindows(windowBounds, extendedWindowStarts, extendedWindowEnds)
+    logger.info(s"Running UDF in $temporalWindows")
+    runUserCodeSpatioTemporalWithBands(code, layer, bandNames, context, overlapX, overlapY, Some(temporalWindows))
+  }
+
+  private def runUserCodeSpatioTemporalWithBands(code: String, layer: MultibandTileLayerRDD[SpaceTimeKey],
+                                                 bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
+                                                 overlapX: Int, overlapY: Int, temporalWindows: Option[TemporalWindows]
+                                                ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) = {
+    // First group by SpatialKey (and temporal window).
     val bounds: KeyBounds[SpaceTimeKey] = layer.metadata.bounds.get
     val rows = bounds.maxKey.row - bounds.minKey.row + 1
     val partitions = (bounds.maxKey.col - bounds.minKey.col + 1) * rows
 
     val partitioner = new SpatialKeyPartitioner(partitions, rows, bounds.minKey.col, bounds.minKey.row)
-    val spatiallyGrouped: RDD[(SpatialKey, Iterable[(SpaceTimeKey, MultibandTile)])] = layer.map(t => {
+    val spatiallyGrouped: RDD[((SpatialKey, Int), Iterable[(SpaceTimeKey, MultibandTile)])] = layer.flatMap(t => {
       val key: SpaceTimeKey = t._1
       val value: MultibandTile = t._2
-      (key.spatialKey, (key, value))
+      val windows: Seq[Int] = temporalWindows match {
+        case None => Seq(0)
+        case Some(tw) =>
+          val indices = tw.indices(key.instant)
+          if (indices.isEmpty) throw new IllegalArgumentException(s"Instant ${key.time} is outside $tw")
+          indices
+      }
+      windows.map(window => ((key.spatialKey, window), (key, value)))
     }).groupByKey(partitioner=partitioner)
 
-    // Then run the UDF for every SpatialKey. Each key is a (t,bands,y,x) datacube.
+    // Then run the UDF for every SpatialKey (and temporal window). Each key is a (t,bands,y,x) datacube.
     val newLayout: Option[(LayoutDefinition, util.ArrayList[String])] = callApplyMetadata(code, layer, context, bandNames)
 
-    val result: RDD[(SpaceTimeKey, MultibandTile)] = spatiallyGrouped.mapPartitions((iter: Iterator[(SpatialKey, Iterable[(SpaceTimeKey, MultibandTile)])]) => {
-      iter.flatMap((groupedBySpatialKey: (SpatialKey, Iterable[(SpaceTimeKey, MultibandTile)])) => {
-        val spatialKey = groupedBySpatialKey._1
+    val result: RDD[(SpaceTimeKey, MultibandTile)] = spatiallyGrouped.mapPartitions((iter: Iterator[((SpatialKey, Int), Iterable[(SpaceTimeKey, MultibandTile)])]) => {
+      iter.flatMap((groupedBySpatialKey: ((SpatialKey, Int), Iterable[(SpaceTimeKey, MultibandTile)])) => {
+        val (spatialKey, window) = groupedBySpatialKey._1
         val tiles = groupedBySpatialKey._2
 
         // Sort tiles by date.
         val sortedtiles = tiles.toList.sortBy(_._1.instant)
-        val dates: List[Long] = sortedtiles.map(_._1.instant)
-        val multibandTiles: Seq[MultibandTile] = sortedtiles.map(_._2)
+        if (temporalWindows.exists(tw => !sortedtiles.exists(t => tw.contains(window, t._1.instant)))) {
+          // Only overlap data, nothing to output for this window.
+          Nil
+        } else {
+          val dates: List[Long] = sortedtiles.map(_._1.instant)
+          val multibandTiles: Seq[MultibandTile] = sortedtiles.map(_._2)
 
-        // Initialize spatial extent.
-        // Only UDFs with DataSet as input use bands with different resolution, so we do not need to worry about it here.
-        val spatialExtent = createExtentFromSpatialKey(layer.metadata.layout, spatialKey)
+          // Initialize spatial extent.
+          // Only UDFs with DataSet as input use bands with different resolution, so we do not need to worry about it here.
+          val spatialExtent = createExtentFromSpatialKey(layer.metadata.layout, spatialKey)
 
-        val tileRows: Int = multibandTiles.head.bands(0).rows
-        val tileCols: Int = multibandTiles.head.bands(0).cols
-        val tileShape = List(dates.size, multibandTiles.head.bandCount, tileRows, tileCols)
-        val tileSize = tileRows * tileCols
-        val multiDateMultiBandTileSize = dates.size *  multibandTiles.head.bandCount * tileSize
+          val tileRows: Int = multibandTiles.head.bands(0).rows
+          val tileCols: Int = multibandTiles.head.bands(0).cols
+          val tileShape = List(dates.size, multibandTiles.head.bandCount, tileRows, tileCols)
+          val tileSize = tileRows * tileCols
+          val multiDateMultiBandTileSize = dates.size *  multibandTiles.head.bandCount * tileSize
 
-        var newTileRows: Int = tileRows
-        var newTileCols: Int = tileCols
-        val resultTiles = ListBuffer[(SpaceTimeKey, MultibandTile)]()
-        val interp: SharedInterpreter = SharedInterpreterFactory.create()
-        try {
-          initInterpreter(interp)
+          var newTileRows: Int = tileRows
+          var newTileCols: Int = tileCols
+          val resultTiles = ListBuffer[(SpaceTimeKey, MultibandTile)]()
+          val interp: SharedInterpreter = SharedInterpreterFactory.create()
+          try {
+            initInterpreter(interp)
 
-          // Convert multi-band tiles to one DirectNDArray with shape (#dates, #bands, #y-cells, #x-cells).
-          val buffer = ByteBuffer.allocateDirect(multiDateMultiBandTileSize * SIZE_OF_FLOAT).order(ByteOrder.nativeOrder()).asFloatBuffer()
-          multibandTiles.foreach(_.bands.foreach(tile => {
-            val tileFloats: Array[Float] =  tile.toArrayDouble.map(_.toFloat)
-            buffer.put(tileFloats, 0, tileFloats.length)
-          }))
-          val directTile = new DirectNDArray[FloatBuffer](buffer, tileShape: _*)
+            // Convert multi-band tiles to one DirectNDArray with shape (#dates, #bands, #y-cells, #x-cells).
+            val buffer = ByteBuffer.allocateDirect(multiDateMultiBandTileSize * SIZE_OF_FLOAT).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            multibandTiles.foreach(_.bands.foreach(tile => {
+              val tileFloats: Array[Float] =  tile.toArrayDouble.map(_.toFloat)
+              buffer.put(tileFloats, 0, tileFloats.length)
+            }))
+            val directTile = new DirectNDArray[FloatBuffer](buffer, tileShape: _*)
 
-          // Convert DirectNDArray to XarrayDatacube with shape (t,bands,y,x).
-          setXarraydatacubeInPython(interp, directTile, tileShape, spatialExtent, bandNames, overlapX, overlapY, dates)
-          // Convert context from jep.PyJMap to dict.
-          setContextInPython(interp, context)
+            // Convert DirectNDArray to XarrayDatacube with shape (t,bands,y,x).
+            setXarraydatacubeInPython(interp, directTile, tileShape, spatialExtent, bandNames, overlapX, overlapY, dates)
+            // Convert context from jep.PyJMap to dict.
+            setContextInPython(interp, context)
 
-          // Execute the UDF in python.
-          interp.exec("data = UdfData(proj={\"EPSG\": 900913}, datacube_list=[datacube], user_context=context)")
-          interp.exec(code)
-          interp.exec("result_cube = apply_datacube(data.get_datacube_list()[0], data.user_context)")
+            // Execute the UDF in python.
+            interp.exec("data = UdfData(proj={\"EPSG\": 900913}, datacube_list=[datacube], user_context=context)")
+            interp.exec(code)
+            interp.exec("result_cube = apply_datacube(data.get_datacube_list()[0], data.user_context)")
 
-          // Convert the result back to a list of multi-band tiles.
-          val resultDimensions = interp.getValue("result_cube.get_array().values.shape").asInstanceOf[java.util.List[Long]].asScala.toList.map(_.toInt)
-          val resultCube = interp.getValue("result_cube.get_array().values")
-          var resultBuffer: FloatBuffer = null
-          resultCube match {
-            case cube: DirectNDArray[FloatBuffer] =>
-              // The datacube was modified inplace.
-              resultBuffer = cube.getData
-            case cube: NDArray[Array[Float]] =>
-              // UDF created a new datacube.
-              if (resultDimensions.length != 4) {
-                throw new IllegalArgumentException((
-                  "UDF returned a datacube that does not have dimensions (#dates, #bands, #rows, #cols). " +
-                    "Actual dimensions: (%s).").format(resultDimensions.mkString(", "))
-                )
+            // Convert the result back to a list of multi-band tiles.
+            val resultDimensions = interp.getValue("result_cube.get_array().values.shape").asInstanceOf[java.util.List[Long]].asScala.toList.map(_.toInt)
+            val resultCube = interp.getValue("result_cube.get_array().values")
+            var resultBuffer: FloatBuffer = null
+            resultCube match {
+              case cube: DirectNDArray[FloatBuffer] =>
+                // The datacube was modified inplace.
+                resultBuffer = cube.getData
+              case cube: NDArray[Array[Float]] =>
+                // UDF created a new datacube.
+                if (resultDimensions.length != 4) {
+                  throw new IllegalArgumentException((
+                    "UDF returned a datacube that does not have dimensions (#dates, #bands, #rows, #cols). " +
+                      "Actual dimensions: (%s).").format(resultDimensions.mkString(", "))
+                  )
+                }
+                val dtype = interp.getValue("str(result_cube.get_array().values.dtype)").asInstanceOf[String]
+                checkOutputDtype(dtype)
+                if(newLayout.isEmpty)
+                  checkOutputSpatialDimensions(resultDimensions, tileRows, tileCols)
+                resultBuffer = FloatBuffer.wrap(cube.getData)
+            }
+
+            // Note: xarray instants are in nanoseconds, divide by 10**6 for milliseconds.
+            interp.exec("result_dates = result_cube.get_array().coords['t'].values.tolist()")
+            val resultDates = interp
+              .getValue("result_dates if isinstance(result_dates, list) else [result_dates]")
+              .asInstanceOf[java.util.ArrayList[Long]].asScala.transform(l => (l / scala.math.pow(10,6)).longValue)
+
+            // UDFs can add/remove bands or dates from the original datacube but not rows, cols.
+            // TODO: This function can be called by reduceDimensions, which means that time/band dimension can be removed.
+            val newNumberOfBands = resultDimensions(1)
+            newTileRows = resultDimensions(resultDimensions.length - 2)
+            newTileCols = resultDimensions.last
+            resultBuffer.rewind()
+            for (resultDate: Long <- resultDates) {
+              val multibandTile = extractMultibandTileFromBuffer(resultBuffer, newNumberOfBands, newTileRows, newTileCols)
+              // Drop the overlap (also present in the neighbouring windows).
+              if (temporalWindows.forall(tw => !tw.hasOverlap || tw.contains(window, resultDate))) {
+                val spaceTimeKey: SpaceTimeKey = SpaceTimeKey(spatialKey.col, spatialKey.row, resultDate)
+                resultTiles += ((spaceTimeKey, multibandTile))
               }
-              val dtype = interp.getValue("str(result_cube.get_array().values.dtype)").asInstanceOf[String]
-              checkOutputDtype(dtype)
-              if(newLayout.isEmpty)
-                checkOutputSpatialDimensions(resultDimensions, tileRows, tileCols)
-              resultBuffer = FloatBuffer.wrap(cube.getData)
-          }
-
-          // Note: xarray instants are in nanoseconds, divide by 10**6 for milliseconds.
-          interp.exec("result_dates = result_cube.get_array().coords['t'].values.tolist()")
-          val resultDates = interp
-            .getValue("result_dates if isinstance(result_dates, list) else [result_dates]")
-            .asInstanceOf[java.util.ArrayList[Long]].asScala.transform(l => (l / scala.math.pow(10,6)).longValue)
-
-          // UDFs can add/remove bands or dates from the original datacube but not rows, cols.
-          // TODO: This function can be called by reduceDimensions, which means that time/band dimension can be removed.
-          val newNumberOfBands = resultDimensions(1)
-          newTileRows = resultDimensions(resultDimensions.length - 2)
-          newTileCols = resultDimensions.last
-          resultBuffer.rewind()
-          for (resultDate: Long <- resultDates) {
-            val multibandTile = extractMultibandTileFromBuffer(resultBuffer, newNumberOfBands, newTileRows, newTileCols)
-            val spaceTimeKey: SpaceTimeKey = SpaceTimeKey(spatialKey.col, spatialKey.row, resultDate)
-            resultTiles += ((spaceTimeKey, multibandTile))
-          }
-        } finally { if (interp != null) closeInterpreter(interp) }
-        resultTiles
+            }
+          } finally { if (interp != null) closeInterpreter(interp) }
+          resultTiles
+        }
       })
     }, preservesPartitioning = newLayout.isEmpty)
 
