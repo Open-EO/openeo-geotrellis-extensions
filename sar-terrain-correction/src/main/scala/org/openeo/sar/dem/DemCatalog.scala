@@ -10,8 +10,11 @@ import java.net.{URI, URL}
 import java.util.concurrent.TimeUnit
 
 /** One DEM raster: its WGS84 extent and the href of the asset to read. Small and serializable, so that
- *  the (driver-side) catalog lookup can be shipped to executors, which filter it per tile. */
-final case class DemItem(bboxWgs84: Extent, href: String)
+ *  the (driver-side) catalog lookup can be shipped to executors, which filter it per tile.
+ *
+ *  @param sasTokenUrl where to get a SAS token for the href (Planetary Computer); it is signed when read, as tokens
+ *                     are short-lived. */
+final case class DemItem(bboxWgs84: Extent, href: String, sasTokenUrl: Option[String] = None)
 
 /** Lists DEM rasters. [[items]] is meant to be called on the driver, once for the overall area of a request. */
 trait DemCatalog extends Serializable {
@@ -44,7 +47,9 @@ final class StacDemCatalog(endpoint: URL, collectionId: String, assetKey: String
 
   private def search(parts: Seq[Extent]): Seq[DemItem] = {
     logger.info(s"sar_backscatter: searching DEM items of collection $collectionId at $endpoint for $parts")
-    val client = new STACClient(endpoint, s3URLS = true)
+    val tokenUrl = PlanetaryComputerSigner.tokenUrl(endpoint, collectionId)
+    // Planetary Computer assets are https blob URLs, signed when read: they must not be turned into s3:// URLs.
+    val client = new STACClient(endpoint, s3URLS = tokenUrl.isEmpty)
 
     val found = parts.flatMap { part =>
       client.getProducts(collectionId, dateRange = None, bbox = ProjectedExtent(part, LatLng),
@@ -57,7 +62,7 @@ final class StacDemCatalog(endpoint: URL, collectionId: String, assetKey: String
         throw new IllegalStateException(
           s"sar_backscatter: DEM item ${feature.id} of collection $collectionId has no asset '$assetKey'; " +
             s"available: ${feature.links.flatMap(_.title).mkString(", ")}"))
-      DemItem(feature.bbox, href)
+      DemItem(feature.bbox, href, tokenUrl)
     }.distinct
   }
 
