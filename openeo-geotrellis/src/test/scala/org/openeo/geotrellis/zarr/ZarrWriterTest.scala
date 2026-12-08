@@ -726,8 +726,6 @@ class ZarrWriterTest {
     first.setShard(plan, plan.shards.get(0))
     val leader = zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, plan.shards.get(0), shardLocalLayout = false), filename, first)
     assertTrue(leader.initialisedOutput)
-    assertTrue(leader.metadataWritten)
-    assertEquals(leader.tilesWritten, leader.chunksWritten)
     assertEquals(full.metadata.cellType, leader.cellType)
     assertEquals(2, leader.timeAxis.length)
 

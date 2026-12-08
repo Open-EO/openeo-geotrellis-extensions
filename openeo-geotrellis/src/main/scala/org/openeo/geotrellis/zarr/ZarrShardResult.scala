@@ -25,11 +25,4 @@ class ZarrShardResult(val cellType: CellType,
                       val timeAxis: Array[Long],
                       val initialisedOutput: Boolean,
                       val tilesWritten: Long,
-                      private[zarr] val metadataContent: java.util.HashMap[String, Object]) extends ShardResult {
-
-  /** Kept for openeo-geopyspark-driver versions that do not use [[ShardResult.initialisedOutput]] yet. */
-  def metadataWritten: Boolean = initialisedOutput
-
-  /** Kept for openeo-geopyspark-driver versions that do not use [[ShardResult.tilesWritten]] yet. */
-  def chunksWritten: Long = tilesWritten
-}
+                      private[zarr] val metadataContent: java.util.HashMap[String, Object]) extends ShardResult
