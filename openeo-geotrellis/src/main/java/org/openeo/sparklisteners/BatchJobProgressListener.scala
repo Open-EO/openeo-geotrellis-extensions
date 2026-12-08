@@ -3,6 +3,7 @@ package org.openeo.sparklisteners;
 import org.apache.spark.{Resubmitted, TaskCommitDenied, TaskEndReason, TaskFailedReason, TaskKilled}
 import org.apache.spark.scheduler._
 import org.openeo.geotrelliscommon.ExecutionMetrics
+import org.openeo.logging.JsonLayout
 import org.slf4j.{Logger, LoggerFactory}
 
 import java.time.Duration
@@ -62,7 +63,7 @@ class BatchJobProgressListener extends SparkListener {
   }
 
   override def onStageSubmitted(stageSubmitted: SparkListenerStageSubmitted): Unit = {
-    logger.info(s"Starting stage: ${stageSubmitted.stageInfo.stageId} - ${stageSubmitted.stageInfo.name}. \nStages may combine multiple processes.")
+    logger.info(JsonLayout.DEVELOPER, s"Starting stage: ${stageSubmitted.stageInfo.stageId} - ${stageSubmitted.stageInfo.name}. \nStages may combine multiple processes.")
   }
 
   override def onStageCompleted(stageCompleted: SparkListenerStageCompleted): Unit = {
