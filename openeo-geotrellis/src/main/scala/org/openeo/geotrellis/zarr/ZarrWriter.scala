@@ -155,7 +155,7 @@ object ZarrWriter {
           writeData(multibandTile, k, path, numberBands, bandNames, tileRows, tileCols, zarrType, fillValue, timeValues, rowOffset, colOffset)
           chunkCounter.add(1)
         }
-        new ZarrShardResult(reference.cellType, reference.bandNames, reference.hasTimeDimension, reference.timeAxis, metadataWritten = false, chunkCounter.sum, reference.metadataContent)
+        new ZarrShardResult(reference.cellType, reference.bandNames, reference.hasTimeDimension, reference.timeAxis, initialisedOutput = false, chunkCounter.sum, reference.metadataContent)
 
       case None =>
         shardRdd.persist(StorageLevel.MEMORY_AND_DISK)
@@ -164,7 +164,7 @@ object ZarrWriter {
           val keys = shardRdd.keys.collect()
           if (keys.isEmpty) {
             logger.info(s"Zarr shard ${shard.index} has no data")
-            new ZarrShardResult(metadata.cellType, bandNames, hasTimeDimension = false, Array.emptyLongArray, metadataWritten = false, 0L, new java.util.HashMap[String, Object]())
+            new ZarrShardResult(metadata.cellType, bandNames, hasTimeDimension = false, Array.emptyLongArray, initialisedOutput = false, 0L, new java.util.HashMap[String, Object]())
           } else {
             val timeAxis = timeAxisOf(keys)
             val metadataContent = writeStoreMetadata(path, metadata, zarrOptions, plan.outputExtent, plan.rows, plan.cols, zarrType, fillValue, timeAxis, timeAxisInAttributes = true)
@@ -174,7 +174,7 @@ object ZarrWriter {
               writeData(multibandTile, k, path, numberBands, bandNames, tileRows, tileCols, zarrType, fillValue, timeValues, rowOffset, colOffset)
               chunkCounter.add(1)
             }
-            new ZarrShardResult(metadata.cellType, bandNames, timeAxis.isDefined, timeAxis.getOrElse(Array.emptyLongArray), metadataWritten = true, chunkCounter.sum, metadataContent)
+            new ZarrShardResult(metadata.cellType, bandNames, timeAxis.isDefined, timeAxis.getOrElse(Array.emptyLongArray), initialisedOutput = true, chunkCounter.sum, metadataContent)
           }
         } finally {
           shardRdd.unpersist()
@@ -184,7 +184,7 @@ object ZarrWriter {
 
   /** Marks a sharded output as complete by writing its consolidated metadata. */
   def finalizeZarr(path: String, initialisingShard: ZarrShardResult): Unit = {
-    if (!initialisingShard.metadataWritten) {
+    if (!initialisingShard.initialisedOutput) {
       throw new IllegalArgumentException("save_result zarr: the shard to finalize with did not initialise the output")
     }
     writeConsolidatedMetadata(path, initialisingShard.metadataContent)

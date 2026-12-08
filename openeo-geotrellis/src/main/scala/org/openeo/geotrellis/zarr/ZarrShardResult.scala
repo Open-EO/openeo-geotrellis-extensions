@@ -1,42 +1,35 @@
 package org.openeo.geotrellis.zarr
 
 import geotrellis.raster.CellType
+import org.openeo.geotrellis.sharding.ShardResult
 
 /**
- * The result of writing one shard of a Zarr output with [[ZarrWriter.saveZarrShard]] or
+ * The [[ShardResult]] of writing one shard of a Zarr output with [[ZarrWriter.saveZarrShard]] or
  * [[ZarrWriter.saveZarrShardSpatial]].
  *
- * A sharded Zarr output is written in three steps:
- *  1. Leader: shards are written one by one without a reference, until one has data. That shard creates the structure
- *     and metadata of the store (`metadataWritten`). The shards before it have no data and write nothing.
- *  2. Followers: the result of the leader is set as reference of all other shards (see [[ZarrOptions.setReference]]),
- *     which are written in parallel. They are validated against it (Zarr data type, fill value and bands) and write their
- *     chunks on its time axis.
- *  3. [[ZarrWriter.finalizeZarr]] writes the consolidated metadata of the store, from the result of the leader.
+ * The leader creates the structure and metadata of the store. The result of the leader is set as reference of the
+ * followers with [[ZarrOptions.setReference]]. Followers have to have a cell type with the same Zarr data type and
+ * fill value. [[ZarrWriter.finalizeZarr]] writes the consolidated metadata of the store, from the result of the leader.
  *
- * The result of a follower repeats the values of the leader, but for `metadataWritten` and `chunksWritten`.
- *
- * @param cellType         cell type of the store, which determines its Zarr data type and fill value; followers have to
- *                         have a cell type with the same Zarr data type and fill value
- * @param bandNames        band order of the store; followers have to have the same
- * @param hasTimeDimension whether the store has a time dimension
- * @param timeAxis         instants (epoch milliseconds) of the time dimension, taken from the data of the leader;
- *                         a follower with an instant that is not on it fails
- * @param metadataWritten  whether this shard created the store (it is the leader)
- * @param chunksWritten    number of chunks this shard wrote
- * @param metadataContent  the metadata files the leader wrote, for the consolidated metadata of [[ZarrWriter.finalizeZarr]]
+ * @param cellType          cell type of the store, which determines its Zarr data type and fill value
+ * @param bandNames         band order of the store
+ * @param hasTimeDimension  whether the store has a time dimension
+ * @param timeAxis          instants (epoch milliseconds) of the time dimension of the store
+ * @param initialisedOutput whether this shard created the store (it is the leader)
+ * @param tilesWritten      number of chunks this shard wrote
+ * @param metadataContent   the metadata files the leader wrote, for the consolidated metadata of [[ZarrWriter.finalizeZarr]]
  */
 class ZarrShardResult(val cellType: CellType,
                       val bandNames: Array[String],
                       val hasTimeDimension: Boolean,
                       val timeAxis: Array[Long],
-                      val metadataWritten: Boolean,
-                      val chunksWritten: Long,
-                      private[zarr] val metadataContent: java.util.HashMap[String, Object]) {
-  /** Whether this shard wrote no chunks. */
-  def isEmpty: Boolean = chunksWritten == 0
+                      val initialisedOutput: Boolean,
+                      val tilesWritten: Long,
+                      private[zarr] val metadataContent: java.util.HashMap[String, Object]) extends ShardResult {
 
-  private[zarr] def timeIndex: Map[Long, Int] = timeAxis.zipWithIndex.toMap
+  /** Kept for openeo-geopyspark-driver versions that do not use [[ShardResult.initialisedOutput]] yet. */
+  def metadataWritten: Boolean = initialisedOutput
 
-  override def toString = s"ZarrShardResult($cellType, ${timeAxis.length} instants, $chunksWritten chunks, metadataWritten=$metadataWritten)"
+  /** Kept for openeo-geopyspark-driver versions that do not use [[ShardResult.tilesWritten]] yet. */
+  def chunksWritten: Long = tilesWritten
 }

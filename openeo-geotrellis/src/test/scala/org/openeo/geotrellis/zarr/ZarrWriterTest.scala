@@ -608,7 +608,7 @@ class ZarrWriterTest {
       zarrOptions.setShard(plan, shard)
       leader.foreach(zarrOptions.setReference)
       val result = zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, shard, shardLocalLayout), path, zarrOptions)
-      if (leader.isEmpty && result.metadataWritten) leader = Some(result)
+      if (leader.isEmpty && result.initialisedOutput) leader = Some(result)
       result
     }.toSeq
     zarr.ZarrWriter.finalizeZarr(path, leader.get)
@@ -637,8 +637,8 @@ class ZarrWriterTest {
       assertTrue(plan.aligned)
       val cachedBefore = ZarrWriterTest.sc.getPersistentRDDs.keySet
       val results = writeSharded(full, shardedFile, plan, shardLocalLayout)
-      assertEquals(1, results.count(_.metadataWritten))
-      assertEquals(expectedChunks * dates.size, results.map(_.chunksWritten).sum)
+      assertEquals(1, results.count(_.initialisedOutput))
+      assertEquals(expectedChunks * dates.size, results.map(_.tilesWritten).sum)
       assertTrue(ZarrWriterTest.sc.getPersistentRDDs.keySet.subsetOf(cachedBefore), "shards must not leave cached RDDs behind")
 
       val singlePath = Paths.get(singleFile)
@@ -687,7 +687,7 @@ class ZarrWriterTest {
       val bounds = shard.tileBounds
       val inShard = tileLayerRDD.filter { case (k, _) => bounds.contains(k.col, k.row) }
       val result = zarr.ZarrWriter.saveZarrShardSpatial(ContextRDD(inShard, tileLayerRDD.metadata), shardedFile, options)
-      assertEquals(4L, result.chunksWritten)
+      assertEquals(4L, result.tilesWritten)
       if (leader.isEmpty) leader = Some(result)
     }
     zarr.ZarrWriter.finalizeZarr(shardedFile, leader.get)
@@ -710,7 +710,7 @@ class ZarrWriterTest {
     val none = ContextRDD(full.filter(_ => false), full.metadata)
     val result = zarr.ZarrWriter.saveZarrShard(none, filename, options)
     assertTrue(result.isEmpty)
-    assertFalse(result.metadataWritten)
+    assertFalse(result.initialisedOutput)
     assertFalse(Files.exists(Paths.get(filename)))
   }
 
@@ -725,7 +725,9 @@ class ZarrWriterTest {
     val first = new ZarrOptions
     first.setShard(plan, plan.shards.get(0))
     val leader = zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, plan.shards.get(0), shardLocalLayout = false), filename, first)
+    assertTrue(leader.initialisedOutput)
     assertTrue(leader.metadataWritten)
+    assertEquals(leader.tilesWritten, leader.chunksWritten)
     assertEquals(full.metadata.cellType, leader.cellType)
     assertEquals(2, leader.timeAxis.length)
 
@@ -817,7 +819,7 @@ class ZarrWriterTest {
       options.setShard(plan, shard)
       leader.foreach(options.setReference)
       val result = zarr.ZarrWriter.saveZarrShard(load(shard.extent), shardedFile, options)
-      if (leader.isEmpty && result.metadataWritten) leader = Some(result)
+      if (leader.isEmpty && result.initialisedOutput) leader = Some(result)
     }
     zarr.ZarrWriter.finalizeZarr(shardedFile, leader.get)
 
