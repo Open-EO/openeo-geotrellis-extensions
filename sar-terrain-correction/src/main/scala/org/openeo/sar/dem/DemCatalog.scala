@@ -11,10 +11,8 @@ import java.util.concurrent.TimeUnit
 
 /** One DEM raster: its WGS84 extent and the href of the asset to read. Small and serializable, so that
  *  the (driver-side) catalog lookup can be shipped to executors, which filter it per tile.
- *
- *  @param sasTokenUrl where to get a SAS token for the href (Planetary Computer); it is signed when read, as tokens
- *                     are short-lived. */
-final case class DemItem(bboxWgs84: Extent, href: String, sasTokenUrl: Option[String] = None)
+ *  The href is ready to read: catalogs that need it sign it themselves. */
+final case class DemItem(bboxWgs84: Extent, href: String)
 
 /** Lists DEM rasters. [[items]] is meant to be called on the driver, once for the overall area of a request. */
 trait DemCatalog extends Serializable {
@@ -42,13 +40,18 @@ final class StacDemCatalog(endpoint: URL, collectionId: String, assetKey: String
   import StacDemCatalog._
 
   /** @param searchExtentsWgs84 parts of the search area; each within [-180, 180] longitude (see [[DemGeometry]]) */
-  override def items(searchExtentsWgs84: Seq[Extent]): Seq[DemItem] =
-    cache.get((endpoint.toString, collectionId, assetKey, searchExtentsWgs84), _ => search(searchExtentsWgs84))
+  override def items(searchExtentsWgs84: Seq[Extent]): Seq[DemItem] = {
+    // Only the unsigned search result is cached: SAS tokens are short-lived, so signing is done on every lookup
+    // (the signer caches the token itself) and the signed hrefs do not go further than this method's result.
+    val found = cache.get((endpoint.toString, collectionId, assetKey, searchExtentsWgs84), _ => search(searchExtentsWgs84))
+    tokenUrl.map(url => found.map(item => item.copy(href = PlanetaryComputerSigner.sign(item.href, url)))).getOrElse(found)
+  }
+
+  private val tokenUrl: Option[String] = PlanetaryComputerSigner.tokenUrl(endpoint, collectionId)
 
   private def search(parts: Seq[Extent]): Seq[DemItem] = {
     logger.info(s"sar_backscatter: searching DEM items of collection $collectionId at $endpoint for $parts")
-    val tokenUrl = PlanetaryComputerSigner.tokenUrl(endpoint, collectionId)
-    // Planetary Computer assets are https blob URLs, signed when read: they must not be turned into s3:// URLs.
+    // Planetary Computer assets are https blob URLs, signed in [[items]]: they must not be turned into s3:// URLs.
     val client = new STACClient(endpoint, s3URLS = tokenUrl.isEmpty)
 
     val found = parts.flatMap { part =>
@@ -62,7 +65,7 @@ final class StacDemCatalog(endpoint: URL, collectionId: String, assetKey: String
         throw new IllegalStateException(
           s"sar_backscatter: DEM item ${feature.id} of collection $collectionId has no asset '$assetKey'; " +
             s"available: ${feature.links.flatMap(_.title).mkString(", ")}"))
-      DemItem(feature.bbox, href, tokenUrl)
+      DemItem(feature.bbox, href)
     }.distinct
   }
 

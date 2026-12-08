@@ -41,10 +41,7 @@ object DemReader {
 
     if (overlapping.isEmpty) logger.debug(s"sar_backscatter: no DEM item overlaps tile ${req.extent} ($tileWgs84) of item ${req.sceneId}: using 0 m")
 
-    val sources = overlapping.map(item => {
-      val href = item.sasTokenUrl.map(PlanetaryComputerSigner.sign(item.href, _)).getOrElse(item.href)
-      sourceCache.get(href, GeoTiffRasterSource(_): RasterSource)
-    })
+    val sources = overlapping.map(item => sourceCache.get(item.href, GeoTiffRasterSource(_): RasterSource))
     val ordered =
       if (sources.map(_.crs).distinct.size == 1) sources.sortBy(s => s.cellSize.width * s.cellSize.height)
       else sources
