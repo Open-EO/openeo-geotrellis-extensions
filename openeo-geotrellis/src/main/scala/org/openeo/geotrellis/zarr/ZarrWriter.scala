@@ -13,7 +13,6 @@ import geotrellis.spark._
 import geotrellis.vector.ProjectedExtent
 import org.apache.spark.storage.StorageLevel
 import org.openeo.geotrellis.OutputPreprocessing
-import org.openeo.geotrellis.sharding.{ShardPlan, ShardPlanner}
 import org.slf4j.LoggerFactory
 import ucar.ma2.Array.factory
 
@@ -86,7 +85,7 @@ object ZarrWriter {
 
   /**
    * Writes one shard of a larger Zarr output: only the chunks of the shard are written, at the position they have in
-   * the grid of the complete output (see [[ShardPlanner.planShards]]), without realigning the layout.
+   * the grid of the complete output (see [[org.openeo.geotrellis.sharding.ShardPlanner.planShards]]), without realigning the layout.
    *
    * The first shard that has data (no `reference` in the options) also creates the structure and metadata of the store
    * and determines the time axis. The result of that shard has to be set as `reference` of all other shards, which are
@@ -189,10 +188,6 @@ object ZarrWriter {
     }
     writeConsolidatedMetadata(path, initialisingShard.metadataContent)
   }
-
-  /** Kept for openeo-geopyspark-driver versions that do not use [[ShardPlanner.planShards]] yet. */
-  def planShards(metadata: TileLayerMetadata[_], cropBounds: Extent, shardSizePixels: Int): ShardPlan =
-    ShardPlanner.planShards(metadata, cropBounds, shardSizePixels)
 
   private def spatialKeyOf[K](k: K): SpatialKey = k match {
     case key: SpatialKey => key
