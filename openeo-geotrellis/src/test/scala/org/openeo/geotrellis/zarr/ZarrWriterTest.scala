@@ -726,6 +726,7 @@ class ZarrWriterTest {
     first.setShard(plan, plan.shards.get(0))
     val leader = zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, plan.shards.get(0), shardLocalLayout = false), filename, first)
     assertTrue(leader.metadataWritten)
+    assertEquals(full.metadata.cellType, leader.cellType)
     assertEquals(2, leader.timeAxis.length)
 
     // another data type
@@ -733,7 +734,8 @@ class ZarrWriterTest {
     val wrongType = new ZarrOptions
     wrongType.setShard(plan, plan.shards.get(1))
     wrongType.setReference(leader)
-    assertThrows(classOf[IllegalStateException], () => zarr.ZarrWriter.saveZarrShard(shardOf(other, plan, plan.shards.get(1), shardLocalLayout = false), filename, wrongType))
+    val typeException = assertThrows(classOf[IllegalStateException], () => zarr.ZarrWriter.saveZarrShard(shardOf(other, plan, plan.shards.get(1), shardLocalLayout = false), filename, wrongType))
+    assertTrue(typeException.getMessage.contains(s"initialised with ${full.metadata.cellType}"), typeException.getMessage)
 
     // a date that the time axis does not have
     val otherDates = LayerFixtures.randomNoiseLayer(PixelType.Float, extent, CRS.fromName("EPSG:3857"), dates = Some(List(dates.head, dates.last.plusDays(1))))

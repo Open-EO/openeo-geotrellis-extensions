@@ -1,5 +1,7 @@
 package org.openeo.geotrellis.zarr
 
+import geotrellis.raster.CellType
+
 /**
  * The result of writing one shard of a Zarr output with [[ZarrWriter.saveZarrShard]] or
  * [[ZarrWriter.saveZarrShardSpatial]].
@@ -8,14 +10,14 @@ package org.openeo.geotrellis.zarr
  *  1. Leader: shards are written one by one without a reference, until one has data. That shard creates the structure
  *     and metadata of the store (`metadataWritten`). The shards before it have no data and write nothing.
  *  2. Followers: the result of the leader is set as reference of all other shards (see [[ZarrOptions.setReference]]),
- *     which are written in parallel. They are validated against it (data type, fill value and bands) and write their
+ *     which are written in parallel. They are validated against it (Zarr data type, fill value and bands) and write their
  *     chunks on its time axis.
  *  3. [[ZarrWriter.finalizeZarr]] writes the consolidated metadata of the store, from the result of the leader.
  *
  * The result of a follower repeats the values of the leader, but for `metadataWritten` and `chunksWritten`.
  *
- * @param dataType         Zarr data type of the store (e.g. `<f4`); followers have to have the same
- * @param fillValue        nodata value of the store, as text (empty if there is none); followers have to have the same
+ * @param cellType         cell type of the store, which determines its Zarr data type and fill value; followers have to
+ *                         have a cell type with the same Zarr data type and fill value
  * @param bandNames        band order of the store; followers have to have the same
  * @param hasTimeDimension whether the store has a time dimension
  * @param timeAxis         instants (epoch milliseconds) of the time dimension, taken from the data of the leader;
@@ -24,8 +26,7 @@ package org.openeo.geotrellis.zarr
  * @param chunksWritten    number of chunks this shard wrote
  * @param metadataContent  the metadata files the leader wrote, for the consolidated metadata of [[ZarrWriter.finalizeZarr]]
  */
-class ZarrShardResult(val dataType: String,
-                      val fillValue: String,
+class ZarrShardResult(val cellType: CellType,
                       val bandNames: Array[String],
                       val hasTimeDimension: Boolean,
                       val timeAxis: Array[Long],
@@ -37,5 +38,5 @@ class ZarrShardResult(val dataType: String,
 
   private[zarr] def timeIndex: Map[Long, Int] = timeAxis.zipWithIndex.toMap
 
-  override def toString = s"ZarrShardResult($dataType, ${timeAxis.length} instants, $chunksWritten chunks, metadataWritten=$metadataWritten)"
+  override def toString = s"ZarrShardResult($cellType, ${timeAxis.length} instants, $chunksWritten chunks, metadataWritten=$metadataWritten)"
 }

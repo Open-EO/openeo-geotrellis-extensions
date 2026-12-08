@@ -117,7 +117,6 @@ object ZarrWriter {
       checkBandNames(zarrOptions.bandNames)
     }
     val (zarrType: DataType, fillValue: Option[Number]) = toZarrType(metadata.cellType)
-    val fillValueDescription = fillValue.map(_.toString).getOrElse("")
     logger.info(s"Writing Zarr shard ${shard.index} (chunks ${shard.tileBounds}, offset ($rowOffset, $colOffset)) with cellType: ${metadata.cellType}, zarrType: $zarrType, fillValue: $fillValue")
 
     val tileRows = metadata.tileRows
@@ -142,8 +141,10 @@ object ZarrWriter {
 
     zarrOptions.reference match {
       case Some(reference) =>
-        if (reference.dataType != zarrType.toString || reference.fillValue != fillValueDescription) {
-          throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has data type ${zarrType.toString} with fill value '$fillValueDescription', but the output was initialised with ${reference.dataType} with fill value '${reference.fillValue}'")
+        val shardZarrType = zarrTypeDescription(metadata.cellType)
+        val outputZarrType = zarrTypeDescription(reference.cellType)
+        if (shardZarrType != outputZarrType) {
+          throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has cell type ${metadata.cellType} ($shardZarrType), but the output was initialised with ${reference.cellType} ($outputZarrType)")
         }
         if (!reference.bandNames.sameElements(bandNames)) {
           throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has bands ${bandNames.mkString(",")}, but the output was initialised with ${reference.bandNames.mkString(",")}")
@@ -154,7 +155,7 @@ object ZarrWriter {
           writeData(multibandTile, k, path, numberBands, bandNames, tileRows, tileCols, zarrType, fillValue, timeValues, rowOffset, colOffset)
           chunkCounter.add(1)
         }
-        new ZarrShardResult(reference.dataType, reference.fillValue, reference.bandNames, reference.hasTimeDimension, reference.timeAxis, metadataWritten = false, chunkCounter.sum, reference.metadataContent)
+        new ZarrShardResult(reference.cellType, reference.bandNames, reference.hasTimeDimension, reference.timeAxis, metadataWritten = false, chunkCounter.sum, reference.metadataContent)
 
       case None =>
         shardRdd.persist(StorageLevel.MEMORY_AND_DISK)
@@ -163,7 +164,7 @@ object ZarrWriter {
           val keys = shardRdd.keys.collect()
           if (keys.isEmpty) {
             logger.info(s"Zarr shard ${shard.index} has no data")
-            new ZarrShardResult(zarrType.toString, fillValueDescription, bandNames, hasTimeDimension = false, Array.emptyLongArray, metadataWritten = false, 0L, new java.util.HashMap[String, Object]())
+            new ZarrShardResult(metadata.cellType, bandNames, hasTimeDimension = false, Array.emptyLongArray, metadataWritten = false, 0L, new java.util.HashMap[String, Object]())
           } else {
             val timeAxis = timeAxisOf(keys)
             val metadataContent = writeStoreMetadata(path, metadata, zarrOptions, plan.outputExtent, plan.rows, plan.cols, zarrType, fillValue, timeAxis, timeAxisInAttributes = true)
@@ -173,7 +174,7 @@ object ZarrWriter {
               writeData(multibandTile, k, path, numberBands, bandNames, tileRows, tileCols, zarrType, fillValue, timeValues, rowOffset, colOffset)
               chunkCounter.add(1)
             }
-            new ZarrShardResult(zarrType.toString, fillValueDescription, bandNames, timeAxis.isDefined, timeAxis.getOrElse(Array.emptyLongArray), metadataWritten = true, chunkCounter.sum, metadataContent)
+            new ZarrShardResult(metadata.cellType, bandNames, timeAxis.isDefined, timeAxis.getOrElse(Array.emptyLongArray), metadataWritten = true, chunkCounter.sum, metadataContent)
           }
         } finally {
           shardRdd.unpersist()
@@ -293,6 +294,12 @@ object ZarrWriter {
       case ct: FloatUserDefinedNoDataCellType => (DataType.f4,Some(ct.noDataValue))
       case ct: DoubleUserDefinedNoDataCellType => (DataType.f8,Some(ct.noDataValue))
     }
+  }
+
+  /** The Zarr data type and fill value of a cell type, as text, as a NaN fill value is not equal to itself. */
+  private def zarrTypeDescription(cellType: CellType): String = {
+    val (zarrType, fillValue) = toZarrType(cellType)
+    s"Zarr data type $zarrType with fill value '${fillValue.map(_.toString).getOrElse("")}'"
   }
 
   private def writeFile(rootPath:String,relPath:String, fileName:String, content:Any, metadataContent:java.util.HashMap[String,Object]):Unit = {
