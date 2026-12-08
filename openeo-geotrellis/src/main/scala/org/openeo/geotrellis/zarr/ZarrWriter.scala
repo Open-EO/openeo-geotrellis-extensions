@@ -4,16 +4,15 @@ import com.bc.zarr.ZarrConstants.{FILENAME_DOT_ZARRAY, FILENAME_DOT_ZATTRS, FILE
 import com.bc.zarr.chunk.ChunkReaderWriter
 import com.bc.zarr.{CompressorFactory, DataType, ZarrHeader, ZarrUtils}
 import com.bc.zarr.storage.FileSystemStore
-import geotrellis.layer.{Boundable, LayoutDefinition, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
-import geotrellis.raster.crop.Crop.Options
-import geotrellis.raster.{CroppedTile, DoubleArrayTile, FloatArrayTile, GridBounds, Tile}
+import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
+import geotrellis.proj4.CRS
+import geotrellis.raster.{DoubleArrayTile, FloatArrayTile, GridBounds}
 import geotrellis.vector.Extent
 import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType, ByteUserDefinedNoDataCellType, CellType, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatCellType, FloatConstantNoDataCellType, FloatUserDefinedNoDataCellType, IntCellType, IntConstantNoDataCellType, IntUserDefinedNoDataCellType, MultibandTile, NODATA, ShortCellType, ShortConstantNoDataCellType, ShortUserDefinedNoDataCellType, UByteCellType, UByteConstantNoDataCellType, UByteUserDefinedNoDataCellType, UShortCellType, UShortConstantNoDataCellType, UShortUserDefinedNoDataCellType, byteNODATA, doubleNODATA, floatNODATA, shortNODATA, ubyteNODATA, ushortNODATA}
 import geotrellis.spark._
 import geotrellis.vector.ProjectedExtent
 import org.apache.spark.storage.StorageLevel
-import org.openeo.geotrellis.GeneralUtils.gridBoundsFor
-import org.openeo.geotrellis.OutputPreprocessing
+import org.openeo.geotrellis.{OutputGrid, OutputPreprocessing}
 import org.slf4j.LoggerFactory
 import ucar.ma2.Array.factory
 
@@ -71,180 +70,120 @@ object ZarrWriter {
 
     writeConsolidatedMetadata(path, metadataContent)
 
-    val (startDatetime, endDatetime) = timeAxis match {
-      case Some(instants) =>
-        (formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(instants.head), ZoneOffset.UTC)),
-          formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(instants.last), ZoneOffset.UTC)))
-      case None => (zarrOptions.startDatetime, zarrOptions.endDatetime)
-    }
-    Item(id = UUID.randomUUID().toString, datetime = null,
-      projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(croppedExtent, metadata.crs), metadata.crs),
-      // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
-      assets = Collections.singletonMap("openEO", Asset(path, cellType, MediaType.Zarr)),
-      startDatetime = startDatetime, endDatetime = endDatetime)
+    itemFor(path, croppedExtent, metadata.crs, cellType, timeAxis, zarrOptions)
   }
 
   /**
-   * Writes one shard of a larger Zarr output: only the chunks of the shard are written, at the position they have in
-   * the grid of the complete output (see [[planShards]]), without realigning the layout.
+   * Writes the tiles of a layer that are at `tileBounds` of the output grid into the Zarr store of that grid, at their
+   * position in the grid and without realigning the layout. A store can be written region by region this way, e.g. by
+   * independent Spark jobs that each compute a part of the output.
    *
-   * The first shard that has data (no `reference` in the options) also creates the structure and metadata of the store
-   * and determines the time axis. The result of that shard has to be set as `reference` of all other shards, which are
-   * validated against it: they fail on a different data type or on a date that is not part of the time axis.
-   * [[finalizeZarr]] writes the consolidated metadata once all shards are done.
+   * The first region that has data (`reference` is null) also creates the structure and metadata of the store and
+   * determines its time axis. Its result has to be the `reference` of all other regions, which are validated against
+   * it: they fail on a different data type, other bands, or a date that is not part of the time axis.
+   * [[finalizeZarr]] completes the store once all regions are written.
    *
-   * Writing a chunk twice is harmless, so a retried shard overwrites its previous attempt.
+   * Writing a chunk twice is harmless, so writing a region again overwrites the previous attempt.
+   *
+   * @param grid       the grid of the complete output, see [[OutputGrid.of]]
+   * @param tileBounds the tiles of `grid` to write
+   * @param reference  result of the region that initialised the store; null to initialise it with this region
    */
-  def saveZarrShard(rdd: MultibandTileLayerRDD[SpaceTimeKey], path: String, zarrOptions: ZarrOptions): ZarrShardResult = {
-    saveZarrShardGeneric(rdd, path, zarrOptions)
+  def writeRegion(rdd: MultibandTileLayerRDD[SpaceTimeKey], path: String, zarrOptions: ZarrOptions, grid: OutputGrid, tileBounds: GridBounds[Int], reference: ZarrRegionResult): ZarrRegionResult = {
+    writeRegionGeneric(rdd, path, zarrOptions, grid, tileBounds, Option(reference))
   }
 
-  def saveZarrShardSpatial(rdd: MultibandTileLayerRDD[SpatialKey], path: String, zarrOptions: ZarrOptions): ZarrShardResult = {
-    saveZarrShardGeneric(rdd, path, zarrOptions)
+  def writeRegionSpatial(rdd: MultibandTileLayerRDD[SpatialKey], path: String, zarrOptions: ZarrOptions, grid: OutputGrid, tileBounds: GridBounds[Int], reference: ZarrRegionResult): ZarrRegionResult = {
+    writeRegionGeneric(rdd, path, zarrOptions, grid, tileBounds, Option(reference))
   }
 
-  def saveZarrShardGeneric[K: SpatialComponent: Boundable : ClassTag](inputRdd: MultibandTileLayerRDD[K], path: String, zarrOptions: ZarrOptions): ZarrShardResult = {
-    val plan = zarrOptions.shardPlan.getOrElse(throw new IllegalArgumentException("save_result zarr: no shard plan was set"))
-    val shard = zarrOptions.shard.getOrElse(throw new IllegalArgumentException("save_result zarr: no shard was set"))
+  def writeRegionGeneric[K: SpatialComponent: Boundable : ClassTag](inputRdd: MultibandTileLayerRDD[K], path: String, zarrOptions: ZarrOptions, grid: OutputGrid, tileBounds: GridBounds[Int], reference: Option[ZarrRegionResult]): ZarrRegionResult = {
     val metadata = inputRdd.metadata
-    if (metadata.tileCols != plan.tileCols || metadata.tileRows != plan.tileRows) {
-      throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has ${metadata.tileCols}x${metadata.tileRows} pixel tiles, but ${plan.tileCols}x${plan.tileRows} was planned")
+    if (metadata.tileCols != grid.tileCols || metadata.tileRows != grid.tileRows) {
+      throw new IllegalStateException(s"save_result zarr: the layer has ${metadata.tileCols}x${metadata.tileRows} pixel tiles, but the chunks of the output are ${grid.tileCols}x${grid.tileRows}")
     }
-    val (rowOffset, colOffset) = chunkOffset(metadata.layout, plan.outputExtent).getOrElse(
-      throw new IllegalStateException(s"save_result zarr: the layout ${metadata.layout.extent} of shard ${shard.index} is not aligned with the output grid at ${plan.outputExtent}"))
-
     if (zarrOptions.numberBands > 1) {
       checkBandNames(zarrOptions.bandNames)
     }
     val (zarrType: DataType, fillValue: Option[Number]) = toZarrType(metadata.cellType)
     val fillValueDescription = fillValue.map(_.toString).getOrElse("")
-    logger.info(s"Writing Zarr shard ${shard.index} (chunks ${shard.chunkBounds}, offset ($rowOffset, $colOffset)) with cellType: ${metadata.cellType}, zarrType: $zarrType, fillValue: $fillValue")
+    val (regionRdd, rowOffset, colOffset) =
+      try OutputGrid.selectTiles(inputRdd, grid, tileBounds)
+      catch { case e: IllegalStateException => throw new IllegalStateException(s"save_result zarr: ${e.getMessage}", e) }
+    logger.info(s"Writing Zarr region (chunks $tileBounds, offset ($rowOffset, $colOffset)) with cellType: ${metadata.cellType}, zarrType: $zarrType, fillValue: $fillValue")
 
-    val tileRows = metadata.tileRows
-    val tileCols = metadata.tileCols
-    val tileLayout = metadata.tileLayout
-    val chunkBounds = shard.chunkBounds
+    val tileRows = grid.tileRows
+    val tileCols = grid.tileCols
     val bandNames = zarrOptions.bandNames
     val numberBands = zarrOptions.numberBands
 
-    // like the unsharded save: whatever lies beyond the output extent becomes nodata, so the chunks at its border are identical
-    val shardRdd = inputRdd
-      .crop(plan.outputExtent, Options(force = false))
-      // the key is shifted to the position of its chunk in the output grid, which is also the grid of the shard chunks
-      .filter { case (k, _) =>
-        val spatialKey = spatialKeyOf(k)
-        chunkBounds.contains(spatialKey.col + colOffset, spatialKey.row + rowOffset)
+    def write(timeValues: Map[Long, Int]): Long = {
+      val chunkCounter = inputRdd.sparkContext.longAccumulator(s"zarr chunks of region $tileBounds")
+      regionRdd.foreach { case (k, multibandTile) =>
+        writeData(multibandTile, k, path, numberBands, bandNames, tileRows, tileCols, zarrType, fillValue, timeValues, rowOffset, colOffset)
+        chunkCounter.add(1)
       }
-      .map { case (k, multibandTile) =>
-        // tiles are written at their full size, also at the border of the extent
-        (k, multibandTile.mapBands((_: Int, t: Tile) => CroppedTile(t, GridBounds(0, 0, tileLayout.tileCols - 1, tileLayout.tileRows - 1))))
-      }
+      chunkCounter.sum
+    }
 
-    zarrOptions.reference match {
-      case Some(reference) =>
-        if (reference.zarrType != zarrType.toString || reference.fillValue != fillValueDescription) {
-          throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has data type ${zarrType.toString} with fill value '$fillValueDescription', but the output was initialised with ${reference.zarrType} with fill value '${reference.fillValue}'")
+    reference match {
+      case Some(ref) =>
+        if (ref.zarrType != zarrType.toString || ref.fillValue != fillValueDescription) {
+          throw new IllegalStateException(s"save_result zarr: region $tileBounds has data type ${zarrType.toString} with fill value '$fillValueDescription', but the output was initialised with ${ref.zarrType} with fill value '${ref.fillValue}'")
         }
-        if (!reference.bandNames.sameElements(bandNames)) {
-          throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has bands ${bandNames.mkString(",")}, but the output was initialised with ${reference.bandNames.mkString(",")}")
+        if (!ref.bandNames.sameElements(bandNames)) {
+          throw new IllegalStateException(s"save_result zarr: region $tileBounds has bands ${bandNames.mkString(",")}, but the output was initialised with ${ref.bandNames.mkString(",")}")
         }
-        val timeValues = reference.timeIndex
-        val chunkCounter = inputRdd.sparkContext.longAccumulator(s"zarr chunks of shard ${shard.index}")
-        shardRdd.foreach { case (k, multibandTile) =>
-          writeData(multibandTile, k, path, numberBands, bandNames, tileRows, tileCols, zarrType, fillValue, timeValues, rowOffset, colOffset)
-          chunkCounter.add(1)
-        }
-        new ZarrShardResult(reference.zarrType, reference.fillValue, reference.bandNames, reference.hasTimeDimension, reference.timeAxis, metadataWritten = false, chunkCounter.sum, reference.metadataContent)
+        val chunks = write(ref.timeIndex)
+        new ZarrRegionResult(ref.zarrType, ref.fillValue, ref.bandNames, ref.hasTimeDimension, ref.timeAxis, initialisedStore = false, chunks, ref.cellType, ref.metadataContent)
 
       case None =>
-        shardRdd.persist(StorageLevel.MEMORY_AND_DISK)
+        regionRdd.persist(StorageLevel.MEMORY_AND_DISK)
         try {
-          // computes and caches the shard
-          val keys = shardRdd.keys.collect()
+          // computes and caches the region
+          val keys = regionRdd.keys.collect()
           if (keys.isEmpty) {
-            logger.info(s"Zarr shard ${shard.index} has no data")
-            new ZarrShardResult(zarrType.toString, fillValueDescription, bandNames, hasTimeDimension = false, Array.emptyLongArray, metadataWritten = false, 0L, new java.util.HashMap[String, Object]())
+            logger.info(s"Zarr region $tileBounds has no data")
+            new ZarrRegionResult(zarrType.toString, fillValueDescription, bandNames, hasTimeDimension = false, Array.emptyLongArray, initialisedStore = false, 0L, metadata.cellType, new java.util.HashMap[String, Object]())
           } else {
             val timeAxis = timeAxisOf(keys)
-            val metadataContent = writeStoreMetadata(path, metadata, zarrOptions, plan.outputExtent, plan.rows, plan.cols, zarrType, fillValue, timeAxis, timeAxisInAttributes = true)
-            val timeValues: Map[Long, Int] = timeAxis.map(_.zipWithIndex.toMap).getOrElse(Map[Long, Int]())
-            val chunkCounter = inputRdd.sparkContext.longAccumulator(s"zarr chunks of shard ${shard.index}")
-            shardRdd.foreach { case (k, multibandTile) =>
-              writeData(multibandTile, k, path, numberBands, bandNames, tileRows, tileCols, zarrType, fillValue, timeValues, rowOffset, colOffset)
-              chunkCounter.add(1)
-            }
-            new ZarrShardResult(zarrType.toString, fillValueDescription, bandNames, timeAxis.isDefined, timeAxis.getOrElse(Array.emptyLongArray), metadataWritten = true, chunkCounter.sum, metadataContent)
+            val metadataContent = writeStoreMetadata(path, metadata, zarrOptions, grid.extent, grid.rows, grid.cols, zarrType, fillValue, timeAxis, timeAxisInAttributes = true)
+            val chunks = write(timeAxis.map(_.zipWithIndex.toMap).getOrElse(Map[Long, Int]()))
+            new ZarrRegionResult(zarrType.toString, fillValueDescription, bandNames, timeAxis.isDefined, timeAxis.getOrElse(Array.emptyLongArray), initialisedStore = true, chunks, metadata.cellType, metadataContent)
           }
         } finally {
-          shardRdd.unpersist()
+          regionRdd.unpersist()
         }
     }
-  }
-
-  /** Marks a sharded output as complete by writing its consolidated metadata. */
-  def finalizeZarr(path: String, initialisingShard: ZarrShardResult): Unit = {
-    if (!initialisingShard.metadataWritten) {
-      throw new IllegalArgumentException("save_result zarr: the shard to finalize with did not initialise the output")
-    }
-    writeConsolidatedMetadata(path, initialisingShard.metadataContent)
   }
 
   /**
-   * Divides the output of a single save of the layer with the given metadata into shards of `shardSizePixels` x `shardSizePixels`
-   * pixels (smaller at the border). Shards are aligned with the chunks of the output.
+   * Completes a store that was written region by region (see [[writeRegion]]) by writing its consolidated metadata.
    *
-   * @param cropBounds the extent that is saved, in the CRS of the layer; null for the extent of the layer
+   * @param initialisingRegion result of the region that initialised the store
+   * @return the STAC item of the store, like [[saveZarr]] returns
    */
-  def planShards(metadata: TileLayerMetadata[_], cropBounds: Extent, shardSizePixels: Int): ZarrShardPlan = {
-    val tileCols = metadata.tileCols
-    val tileRows = metadata.tileRows
-    if (shardSizePixels <= 0 || shardSizePixels % tileCols != 0 || shardSizePixels % tileRows != 0) {
-      throw new IllegalArgumentException(s"save_result zarr: the shard size $shardSizePixels is not a multiple of the chunk size ${tileCols}x$tileRows")
+  def finalizeZarr(path: String, grid: OutputGrid, initialisingRegion: ZarrRegionResult, zarrOptions: ZarrOptions): Item = {
+    if (!initialisingRegion.initialisedStore) {
+      throw new IllegalArgumentException("save_result zarr: the region to finalize with did not initialise the output")
     }
-
-    // same grid as OutputPreprocessing.preProcess
-    val re = metadata.toRasterExtent()
-    val gridBounds = gridBoundsFor(re, Option(cropBounds).getOrElse(metadata.extent), clamp = true)
-    val outputExtent = re.extentFor(gridBounds, clamp = false)
-    val rows = gridBounds.height
-    val cols = gridBounds.width
-    val cellWidth = metadata.cellwidth
-    val cellHeight = metadata.cellheight
-
-    val chunkCols = (cols + tileCols - 1) / tileCols
-    val chunkRows = (rows + tileRows - 1) / tileRows
-    val shardCols = shardSizePixels / tileCols
-    val shardRows = shardSizePixels / tileRows
-
-    val shards = new java.util.ArrayList[ShardInfo]()
-    for (rowMin <- 0 until chunkRows by shardRows; colMin <- 0 until chunkCols by shardCols) {
-      val colMax = math.min(colMin + shardCols, chunkCols) - 1
-      val rowMax = math.min(rowMin + shardRows, chunkRows) - 1
-      val extent = Extent(
-        outputExtent.xmin + colMin * tileCols * cellWidth,
-        math.max(outputExtent.ymin, outputExtent.ymax - (rowMax + 1) * tileRows * cellHeight),
-        math.min(outputExtent.xmax, outputExtent.xmin + (colMax + 1) * tileCols * cellWidth),
-        outputExtent.ymax - rowMin * tileRows * cellHeight
-      )
-      shards.add(new ShardInfo(shards.size(), GridBounds(colMin, rowMin, colMax, rowMax), extent))
-    }
-
-    new ZarrShardPlan(outputExtent, rows, cols, tileRows, tileCols, cellWidth, cellHeight,
-      metadata.crs.epsgCode.getOrElse(-1), chunkOffset(metadata.layout, outputExtent).isDefined, shards)
+    writeConsolidatedMetadata(path, initialisingRegion.metadataContent)
+    val timeAxis = if (initialisingRegion.hasTimeDimension) Some(initialisingRegion.timeAxis) else None
+    itemFor(path, grid.extent, grid.crs, initialisingRegion.cellType, timeAxis, zarrOptions)
   }
 
-  /** Position (row, column), in chunks, of the first tile of the layout in the grid starting at the upper left corner of the output. */
-  private def chunkOffset(layout: LayoutDefinition, outputExtent: Extent): Option[(Int, Int)] = {
-    val tileWidth = layout.cellSize.width * layout.tileCols
-    val tileHeight = layout.cellSize.height * layout.tileRows
-    val colOffset = (layout.extent.xmin - outputExtent.xmin) / tileWidth
-    val rowOffset = (outputExtent.ymax - layout.extent.ymax) / tileHeight
-    val tolerance = 1e-6
-    if (math.abs(colOffset - math.rint(colOffset)) < tolerance && math.abs(rowOffset - math.rint(rowOffset)) < tolerance) {
-      Some((math.rint(rowOffset).toInt, math.rint(colOffset).toInt))
-    } else {
-      None
+  private def itemFor(path: String, extent: Extent, crs: CRS, cellType: CellType, timeAxis: Option[Array[Long]], zarrOptions: ZarrOptions): Item = {
+    val (startDatetime, endDatetime) = timeAxis match {
+      case Some(instants) if instants.nonEmpty =>
+        (formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(instants.head), ZoneOffset.UTC)),
+          formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(instants.last), ZoneOffset.UTC)))
+      case _ => (zarrOptions.startDatetime, zarrOptions.endDatetime)
     }
+    Item(id = UUID.randomUUID().toString, datetime = null,
+      projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(extent, crs), crs),
+      // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
+      assets = Collections.singletonMap("openEO", Asset(path, cellType, MediaType.Zarr)),
+      startDatetime = startDatetime, endDatetime = endDatetime)
   }
 
   private def spatialKeyOf[K](k: K): SpatialKey = k match {
