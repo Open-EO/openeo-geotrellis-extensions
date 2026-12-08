@@ -43,13 +43,6 @@ class DataCubeParameters extends Serializable {
   var rasterSource: Option[String] = Option.empty
 
   /**
-   * Whether the layout (tile size and grid anchored at the global extent) must be used exactly as configured.
-   * Prevents the automatic tile size reduction for small extents, which would otherwise give e.g. a single shard
-   * of a larger job a different tile size than the other shards.
-   */
-  var fixedLayout: Boolean = false
-
-  /**
    * A maximum size in megabytes that output partitions should have. Not all code paths support this yet.
    * If set, automatic tuning of other parameters such as index reduction should be applied.
    * If not set, we fall back to using fixed index reduction.
@@ -92,7 +85,6 @@ class DataCubeParameters extends Serializable {
   def setPartitionerTemporalResolution(res:String): Unit = partitionerTemporalResolution = res
   def setLayoutScheme(scheme:String): Unit = layoutScheme = scheme
   def setTileSize(size:Int): Unit = tileSize = size
-  def setFixedLayout(fixed: Boolean): Unit = fixedLayout = fixed
 
   def setMaxPartitionSize(size: Int): Unit = {
     if (size > 0) {
