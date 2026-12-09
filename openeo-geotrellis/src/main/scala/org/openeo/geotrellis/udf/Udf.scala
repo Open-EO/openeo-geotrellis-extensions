@@ -303,7 +303,7 @@ object Udf {
       throw new IllegalArgumentException((
         "UDF returned a datacube that does not have the same rows and columns as the input cube. " +
           "Actual spatial dimensions: (%d, %d). Expected spatial dimensions: (%d, %d).")
-        .format(resultDimensions(2), resultDimensions(3), tileRows, tileCols)
+        .format(resultDimensions(resultDimensions.length - 2), resultDimensions.last, tileRows, tileCols)
       )
     }
   }
@@ -565,7 +565,7 @@ object Udf {
                                 bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
                                 overlapX: Int = 0, overlapY: Int = 0
                                ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) =
-    runUserCodeSpatioTemporalWithBands(code, layer, bandNames, context, overlapX, overlapY, None)
+    runUserCodeSpatioTemporalWithBands(code, layer, bandNames, context, overlapX, overlapY, None, false)
 
   /**
    * Like `runUserCodeSpatioTemporalWithBands`, but instead of the full time dimension, the UDF gets the dates of
@@ -575,44 +575,60 @@ object Udf {
    * With a temporal overlap, the UDF also gets the dates in the overlap, but only its results within the window are kept.
    * Windows with only overlap data are skipped.
    *
+   * The UDF results are labeled like in the Python runtime (`apply_tiles_spatiotemporal` in openeo-geopyspark-driver):
+   *  - with the dates of their `t` dimension;
+   *  - without `t` dimension: with the window start (the temporal dimension was reduced).
+   *
+   * With `squeezeSingleTimeStep`, windows with a single time step are passed to the UDF as a (bands,y,x) datacube,
+   * without temporal dimension but with the date in its `t` attribute. A result without `t` dimension is then labeled
+   * with that date (e.g. for "P1D", to stay backwards compatible for daily data, see Open-EO/openeo-geopyspark-driver#2066).
+   *
    * The window parameters describe `n` windows. Their values are instants in milliseconds since the epoch
    * (1970-01-01T00:00:00Z, UTC), like `SpaceTimeKey.instant`. They come from Python (Py4J),
    * so their elements are `java.lang.Integer` or `java.lang.Long`.
    *
-   * @param code                 Python UDF code, defining `apply_datacube(cube, context)`.
-   * @param layer                Input layer. Every `SpaceTimeKey.instant` must be in at least one (extended) window,
-   *                             otherwise evaluating the result fails with an `IllegalArgumentException`.
-   * @param bandNames            Band names (labels of the `bands` dimension of the UDF datacube).
-   * @param context              UDF context (passed as `context` to `apply_datacube`).
-   * @param overlapX             The number of overlapping pixels in the x-direction (included in the tiles of `layer`).
-   * @param overlapY             The number of overlapping pixels in the y-direction (included in the tiles of `layer`).
-   * @param windowBounds         `n + 1` strictly increasing window bounds: window `i` covers
-   *                             `[windowBounds(i), windowBounds(i+1))`, e.g. the first instant of every month for "P1M".
-   * @param extendedWindowStarts `n` inclusive window starts including the overlap: `windowBounds(i)` minus the temporal
-   *                             overlap (equal to `windowBounds(i)` without overlap). Must be non-decreasing.
-   * @param extendedWindowEnds   `n` exclusive window ends including the overlap: `windowBounds(i+1)` plus the temporal
-   *                             overlap (equal to `windowBounds(i+1)` without overlap). Must be non-decreasing.
+   * @param code                  Python UDF code, defining `apply_datacube(cube, context)`.
+   * @param layer                 Input layer. Every `SpaceTimeKey.instant` must be in at least one (extended) window,
+   *                              otherwise evaluating the result fails with an `IllegalArgumentException`.
+   * @param bandNames             Band names (labels of the `bands` dimension of the UDF datacube).
+   * @param context               UDF context (passed as `context` to `apply_datacube`).
+   * @param overlapX              The number of overlapping pixels in the x-direction (included in the tiles of `layer`).
+   * @param overlapY              The number of overlapping pixels in the y-direction (included in the tiles of `layer`).
+   * @param windowBounds          `n + 1` strictly increasing window bounds: window `i` covers
+   *                              `[windowBounds(i), windowBounds(i+1))`, e.g. the first instant of every month for "P1M".
+   * @param extendedWindowStarts  `n` inclusive window starts including the overlap: `windowBounds(i)` minus the temporal
+   *                              overlap (equal to `windowBounds(i)` without overlap). Must be non-decreasing.
+   * @param extendedWindowEnds    `n` exclusive window ends including the overlap: `windowBounds(i+1)` plus the temporal
+   *                              overlap (equal to `windowBounds(i+1)` without overlap). Must be non-decreasing.
+   * @param squeezeSingleTimeStep Pass windows with a single time step to the UDF without temporal dimension (see above).
    * @return The resulting MultibandTileLayerRDD (keyed by the dates of the UDF results) and its band names.
    */
   def runUserCodeSpatioTemporalWindowsWithBands(code: String, layer: MultibandTileLayerRDD[SpaceTimeKey],
                                                 bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
                                                 overlapX: Int, overlapY: Int,
                                                 windowBounds: util.List[_], extendedWindowStarts: util.List[_],
-                                                extendedWindowEnds: util.List[_]
+                                                extendedWindowEnds: util.List[_], squeezeSingleTimeStep: Boolean
                                                ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) = {
     val temporalWindows = TemporalWindows(windowBounds, extendedWindowStarts, extendedWindowEnds)
-    logger.info(s"Running UDF in $temporalWindows")
-    runUserCodeSpatioTemporalWithBands(code, layer, bandNames, context, overlapX, overlapY, Some(temporalWindows))
+    logger.info(s"Running UDF in $temporalWindows (squeezeSingleTimeStep=$squeezeSingleTimeStep)")
+    runUserCodeSpatioTemporalWithBands(
+      code, layer, bandNames, context, overlapX, overlapY, Some(temporalWindows), squeezeSingleTimeStep
+    )
   }
 
   /**
    * Shared implementation of `runUserCodeSpatioTemporalWithBands` and `runUserCodeSpatioTemporalWindowsWithBands`.
    *
-   * @param temporalWindows Temporal windows to run the UDF in, or `None` to run it on the full time dimension.
+   * A UDF result without `t` dimension is labeled with the window start, or with [[ReducedTimeInstant]]
+   * for the full time dimension (like the Python runtime).
+   *
+   * @param temporalWindows       Temporal windows to run the UDF in, or `None` to run it on the full time dimension.
+   * @param squeezeSingleTimeStep Pass groups with a single time step to the UDF without temporal dimension.
    */
   private def runUserCodeSpatioTemporalWithBands(code: String, layer: MultibandTileLayerRDD[SpaceTimeKey],
                                                  bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
-                                                 overlapX: Int, overlapY: Int, temporalWindows: Option[TemporalWindows]
+                                                 overlapX: Int, overlapY: Int, temporalWindows: Option[TemporalWindows],
+                                                 squeezeSingleTimeStep: Boolean
                                                 ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) = {
     // First group by (SpatialKey, temporal window index); the index is always 0 without temporalWindows.
     val bounds: KeyBounds[SpaceTimeKey] = layer.metadata.bounds.get
@@ -649,6 +665,7 @@ object Udf {
         } else {
           val dates: List[Long] = sortedtiles.map(_._1.instant)
           val multibandTiles: Seq[MultibandTile] = sortedtiles.map(_._2)
+          val squeeze = squeezeSingleTimeStep && dates.size == 1
 
           // Initialize spatial extent.
           // Only UDFs with DataSet as input use bands with different resolution, so we do not need to worry about it here.
@@ -656,7 +673,9 @@ object Udf {
 
           val tileRows: Int = multibandTiles.head.bands(0).rows
           val tileCols: Int = multibandTiles.head.bands(0).cols
-          val tileShape = List(dates.size, multibandTiles.head.bandCount, tileRows, tileCols)
+          val tileShape =
+            if (squeeze) List(multibandTiles.head.bandCount, tileRows, tileCols)
+            else List(dates.size, multibandTiles.head.bandCount, tileRows, tileCols)
           val tileSize = tileRows * tileCols
           val multiDateMultiBandTileSize = dates.size *  multibandTiles.head.bandCount * tileSize
 
@@ -675,8 +694,12 @@ object Udf {
             }))
             val directTile = new DirectNDArray[FloatBuffer](buffer, tileShape: _*)
 
-            // Convert DirectNDArray to XarrayDatacube with shape (t,bands,y,x).
+            // Convert DirectNDArray to XarrayDatacube with shape (t,bands,y,x), or (bands,y,x) if squeezed.
             setXarraydatacubeInPython(interp, directTile, tileShape, spatialExtent, bandNames, overlapX, overlapY, dates)
+            if (squeeze) {
+              // Like the Python runtime: the date of the single time step as `t` attribute.
+              interp.exec("datacube.get_array().attrs = dict(t=datetime.datetime.utcfromtimestamp(start_times[0] / 1000))")
+            }
             // Convert context from jep.PyJMap to dict.
             setContextInPython(interp, context)
 
@@ -685,9 +708,21 @@ object Udf {
             interp.exec(code)
             interp.exec("result_cube = apply_datacube(data.get_datacube_list()[0], data.user_context)")
 
+            // Like the Python runtime: order the result dimensions as (t,bands,y,x), or (bands,y,x) without `t`.
+            interp.exec(
+              """
+                |result_array = result_cube.get_array()
+                |result_has_time = 't' in result_array.dims
+                |if set(result_array.dims) <= {'t', 'bands', 'y', 'x'}:
+                |    result_dims = tuple(d for d in ('t', 'bands', 'y', 'x') if d in result_array.dims)
+                |    if result_array.dims != result_dims:
+                |        result_array = result_array.transpose(*result_dims)
+                |""".stripMargin)
+            val resultHasTime = interp.getValue("result_has_time").asInstanceOf[Boolean]
+
             // Convert the result back to a list of multi-band tiles.
-            val resultDimensions = interp.getValue("result_cube.get_array().values.shape").asInstanceOf[java.util.List[Long]].asScala.toList.map(_.toInt)
-            val resultCube = interp.getValue("result_cube.get_array().values")
+            val resultDimensions = interp.getValue("result_array.values.shape").asInstanceOf[java.util.List[Long]].asScala.toList.map(_.toInt)
+            val resultCube = interp.getValue("result_array.values")
             var resultBuffer: FloatBuffer = null
             resultCube match {
               case cube: DirectNDArray[FloatBuffer] =>
@@ -695,28 +730,38 @@ object Udf {
                 resultBuffer = cube.getData
               case cube: NDArray[Array[Float]] =>
                 // UDF created a new datacube.
-                if (resultDimensions.length != 4) {
+                val expectedDimensions = if (resultHasTime) 3 to 4 else 2 to 3
+                if (!expectedDimensions.contains(resultDimensions.length)) {
                   throw new IllegalArgumentException((
-                    "UDF returned a datacube that does not have dimensions (#dates, #bands, #rows, #cols). " +
-                      "Actual dimensions: (%s).").format(resultDimensions.mkString(", "))
+                    "UDF returned a datacube that does not have dimensions (#dates, #bands, #rows, #cols) " +
+                      "or (#bands, #rows, #cols). Actual dimensions: (%s).").format(resultDimensions.mkString(", "))
                   )
                 }
-                val dtype = interp.getValue("str(result_cube.get_array().values.dtype)").asInstanceOf[String]
+                val dtype = interp.getValue("str(result_array.values.dtype)").asInstanceOf[String]
                 checkOutputDtype(dtype)
                 if(newLayout.isEmpty)
                   checkOutputSpatialDimensions(resultDimensions, tileRows, tileCols)
                 resultBuffer = FloatBuffer.wrap(cube.getData)
             }
 
-            // Note: xarray instants are in nanoseconds, divide by 10**6 for milliseconds.
-            interp.exec("result_dates = result_cube.get_array().coords['t'].values.tolist()")
-            val resultDates = interp
-              .getValue("result_dates if isinstance(result_dates, list) else [result_dates]")
-              .asInstanceOf[java.util.ArrayList[Long]].asScala.transform(l => (l / scala.math.pow(10,6)).longValue)
+            val resultDates: Seq[Long] =
+              if (resultHasTime) {
+                // Note: xarray instants are in nanoseconds, divide by 10**6 for milliseconds.
+                interp.exec("result_dates = result_array.coords['t'].values.tolist()")
+                interp
+                  .getValue("result_dates if isinstance(result_dates, list) else [result_dates]")
+                  .asInstanceOf[java.util.ArrayList[Long]].asScala.toList.map(l => (l / scala.math.pow(10,6)).longValue)
+              } else if (squeeze) {
+                dates
+              } else {
+                // The temporal dimension was reduced: label with the window start.
+                Seq(temporalWindows.map(_.start(window)).getOrElse(ReducedTimeInstant))
+              }
 
             // UDFs can add/remove bands or dates from the original datacube but not rows, cols.
-            // TODO: This function can be called by reduceDimensions, which means that time/band dimension can be removed.
-            val newNumberOfBands = resultDimensions(1)
+            val bandsDimensionIndex = if (resultHasTime) 1 else 0
+            val newNumberOfBands =
+              if (resultDimensions.length - bandsDimensionIndex == 3) resultDimensions(bandsDimensionIndex) else 1
             newTileRows = resultDimensions(resultDimensions.length - 2)
             newTileCols = resultDimensions.last
             resultBuffer.rewind()
@@ -746,4 +791,7 @@ object Udf {
   }
 
   val DEFAULT_MAX_MEMORY_BYTES = 1024L * 1024L * 1024L
+
+  /** Label of UDF results without temporal dimension for the full time dimension (2020-01-01T00:00:00Z, like the Python runtime). */
+  val ReducedTimeInstant: Long = 1577836800000L
 }
