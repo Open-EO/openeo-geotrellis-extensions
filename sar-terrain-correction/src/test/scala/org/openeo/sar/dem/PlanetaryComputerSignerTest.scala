@@ -10,8 +10,8 @@ class PlanetaryComputerSignerTest {
   @Test
   def tokenIsRequestedPerStorageAccountAndContainer(): Unit =
     assertEquals(
-      "http://pc-sas-cache:8080/api/sas/v1/token/elevationeuwest/copernicus-dem",
-      PlanetaryComputerSigner.tokenUrl(DemHref, "http://pc-sas-cache:8080/api/sas/v1/token"))
+      "https://token-cache.example/api/sas/v1/token/elevationeuwest/copernicus-dem",
+      PlanetaryComputerSigner.tokenUrl(DemHref, "https://token-cache.example/api/sas/v1/token"))
 
   @Test
   def hrefThatIsNotABlobUrlIsRejected(): Unit =
