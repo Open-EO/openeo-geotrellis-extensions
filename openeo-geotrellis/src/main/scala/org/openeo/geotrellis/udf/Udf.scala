@@ -570,13 +570,29 @@ object Udf {
   /**
    * Like `runUserCodeSpatioTemporalWithBands`, but instead of the full time dimension, the UDF gets the dates of
    * one temporal window at a time (e.g. for `apply_neighborhood` with a temporal size "P1M"), see [[TemporalWindows]].
+   * So the UDF runs once per (SpatialKey, temporal window), on a (t,bands,y,x) datacube.
    *
    * With a temporal overlap, the UDF also gets the dates in the overlap, but only its results within the window are kept.
    * Windows with only overlap data are skipped.
    *
-   * @param windowBounds         Window bounds in epoch millis (one more than the number of windows).
-   * @param extendedWindowStarts Window starts minus the overlap, in epoch millis.
-   * @param extendedWindowEnds   Window ends plus the overlap, in epoch millis.
+   * The window parameters describe `n` windows. Their values are instants in milliseconds since the epoch
+   * (1970-01-01T00:00:00Z, UTC), like `SpaceTimeKey.instant`. They come from Python (Py4J),
+   * so their elements are `java.lang.Integer` or `java.lang.Long`.
+   *
+   * @param code                 Python UDF code, defining `apply_datacube(cube, context)`.
+   * @param layer                Input layer. Every `SpaceTimeKey.instant` must be in at least one (extended) window,
+   *                             otherwise evaluating the result fails with an `IllegalArgumentException`.
+   * @param bandNames            Band names (labels of the `bands` dimension of the UDF datacube).
+   * @param context              UDF context (passed as `context` to `apply_datacube`).
+   * @param overlapX             The number of overlapping pixels in the x-direction (included in the tiles of `layer`).
+   * @param overlapY             The number of overlapping pixels in the y-direction (included in the tiles of `layer`).
+   * @param windowBounds         `n + 1` strictly increasing window bounds: window `i` covers
+   *                             `[windowBounds(i), windowBounds(i+1))`, e.g. the first instant of every month for "P1M".
+   * @param extendedWindowStarts `n` inclusive window starts including the overlap: `windowBounds(i)` minus the temporal
+   *                             overlap (equal to `windowBounds(i)` without overlap). Must be non-decreasing.
+   * @param extendedWindowEnds   `n` exclusive window ends including the overlap: `windowBounds(i+1)` plus the temporal
+   *                             overlap (equal to `windowBounds(i+1)` without overlap). Must be non-decreasing.
+   * @return The resulting MultibandTileLayerRDD (keyed by the dates of the UDF results) and its band names.
    */
   def runUserCodeSpatioTemporalWindowsWithBands(code: String, layer: MultibandTileLayerRDD[SpaceTimeKey],
                                                 bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
@@ -589,11 +605,16 @@ object Udf {
     runUserCodeSpatioTemporalWithBands(code, layer, bandNames, context, overlapX, overlapY, Some(temporalWindows))
   }
 
+  /**
+   * Shared implementation of `runUserCodeSpatioTemporalWithBands` and `runUserCodeSpatioTemporalWindowsWithBands`.
+   *
+   * @param temporalWindows Temporal windows to run the UDF in, or `None` to run it on the full time dimension.
+   */
   private def runUserCodeSpatioTemporalWithBands(code: String, layer: MultibandTileLayerRDD[SpaceTimeKey],
                                                  bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
                                                  overlapX: Int, overlapY: Int, temporalWindows: Option[TemporalWindows]
                                                 ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) = {
-    // First group by SpatialKey (and temporal window).
+    // First group by (SpatialKey, temporal window index); the index is always 0 without temporalWindows.
     val bounds: KeyBounds[SpaceTimeKey] = layer.metadata.bounds.get
     val rows = bounds.maxKey.row - bounds.minKey.row + 1
     val partitions = (bounds.maxKey.col - bounds.minKey.col + 1) * rows
