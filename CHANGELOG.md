@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `sar_backscatter`: the Planetary Computer SAS token for the DEM is now requested per storage account and container (`<base>/<account>/<container>`) instead of per collection id, with `<base>` taken from the environment variable `PC_SDK_SAS_URL` (default: the public token endpoint), like the Planetary Computer Python SDK does. The per-collection request answered HTTP 502 from some networks where the account/container request succeeded, and a token cache keyed on account and container could not serve it.
 - `openeo-logging`: `log4j-layout-template-json` and `log4j-core` are pinned to 2.24.3 (the log4j version shipped by Spark 4.0.x) again. The 2.25.4 layout introduced in #978 failed on Spark's log4j-core 2.24.3 with `NoClassDefFoundError: org/apache/logging/log4j/core/util/internal/instant/InstantFormatter`, so JSON logging was not initialised on YARN ([#1004](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1004)).
 
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` and `compute_generic_timeseries_from_spatial_datacube`: added overloads taking a `SparkAggregateScriptBuilder` together with `output_path`, `output_format` and `output_filesystem`. The Python driver's `aggregate_spatial` always passes a process-graph builder, so the parquet/distributed options were unreachable without them ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).

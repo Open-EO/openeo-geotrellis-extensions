@@ -44,15 +44,15 @@ final class StacDemCatalog(endpoint: URL, collectionId: String, assetKey: String
     // Only the unsigned search result is cached: SAS tokens are short-lived, so signing is done on every lookup
     // (the signer caches the token itself) and the signed hrefs do not go further than this method's result.
     val found = cache.get((endpoint.toString, collectionId, assetKey, searchExtentsWgs84), _ => search(searchExtentsWgs84))
-    tokenUrl.map(url => found.map(item => item.copy(href = PlanetaryComputerSigner.sign(item.href, url)))).getOrElse(found)
+    if (signHrefs) found.map(item => item.copy(href = PlanetaryComputerSigner.sign(item.href))) else found
   }
 
-  private val tokenUrl: Option[String] = PlanetaryComputerSigner.tokenUrl(endpoint, collectionId)
+  private val signHrefs: Boolean = PlanetaryComputerSigner.isPlanetaryComputer(endpoint)
 
   private def search(parts: Seq[Extent]): Seq[DemItem] = {
     logger.info(s"sar_backscatter: searching DEM items of collection $collectionId at $endpoint for $parts")
     // Planetary Computer assets are https blob URLs, signed in [[items]]: they must not be turned into s3:// URLs.
-    val client = new STACClient(endpoint, s3URLS = tokenUrl.isEmpty)
+    val client = new STACClient(endpoint, s3URLS = !signHrefs)
 
     val found = parts.flatMap { part =>
       client.getProducts(collectionId, dateRange = None, bbox = ProjectedExtent(part, LatLng),
