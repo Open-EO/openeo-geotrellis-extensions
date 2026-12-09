@@ -15,13 +15,14 @@ import java.util.concurrent.TimeUnit
  *  (calibration + range-Doppler orthorectification).
  *
  *  Band layout is controlled by [[SarProcessingConfig]] stored in the [[SceneContext]].
- *  See [[org.openeo.sar.backend.TerrainCorrectionBackend]] for the full band index table.
- *  Default layout (sigma0, no angle bands, no shadow/layover mask):
+ *  See [[org.openeo.sar.backend.TerrainCorrectionBackend]] for the full band index table:
  *    0 .. nPols-1 → backscatter (sigma0 or gamma0_RTC) per polarisation
- *    nPols        → validity mask (1.0 valid, 0.0 outside swath)
  *   [nPols+..]    → ellipsoidal incidence angle in degrees (optional, config.ellipsoidIncidenceAngle)
  *   [nPols+..]    → local terrain incidence angle in degrees (optional, config.localIncidenceAngle)
+ *    nPols+..     → validity mask (1.0 valid, 0.0 outside swath)
  *   [nPols+..]    → shadow/layover mask (optional, config.shadowLayoverMask; 0=ok, 1=layover, 2=shadow)
+ *   [last]        → RTC method (optional, config.rtcMethodBand)
+ *  Computed bands are looked up by openEO name with [[SarProcessingConfig.computedBandIndex]].
  *
  *  All expensive state (orbit, LUTs, open RasterSources) lives in the
  *  [[SceneContext]] which is built once and shared across all reads.

@@ -147,10 +147,40 @@ final case class SarProcessingConfig(
       (if (localIncidenceAngle) 1 else 0) +
       (if (shadowLayoverMask) 1 else 0) +
       (if (rtcMethodBand) 1 else 0)
+
+  /** Index, in the band layout of [[bandCount]], of the computed (non-polarisation) band named `bandName` as in
+   *  the openEO `sar_backscatter` process (see [[SarProcessingConfig.ComputedBandNames]]); None if `bandName` is not
+   *  such a band. Fails if the band is known but not enabled by this config. */
+  def computedBandIndex(bandName: String, nPols: Int): Option[Int] = {
+    val ellipsoid = if (ellipsoidIncidenceAngle) 1 else 0
+    val local = if (localIncidenceAngle) 1 else 0
+
+    def enabled(isEnabled: Boolean, index: => Int): Option[Int] =
+      if (isEnabled) Some(index)
+      else throw new IllegalArgumentException(
+        s"sar_backscatter: band $bandName was requested but is not enabled by the processing parameters")
+
+    Option(bandName).map(_.toLowerCase) match {
+      case Some(SarProcessingConfig.EllipsoidIncidenceAngleBand) => enabled(ellipsoidIncidenceAngle, nPols)
+      case Some(SarProcessingConfig.LocalIncidenceAngleBand) => enabled(localIncidenceAngle, nPols + ellipsoid)
+      // openEO's "mask" is the shadow/layover mask; it follows the (always present) validity mask
+      case Some(SarProcessingConfig.MaskBand) => enabled(shadowLayoverMask, nPols + ellipsoid + local + 1)
+      case _ => None
+    }
+  }
 }
 
 object SarProcessingConfig {
   val default: SarProcessingConfig = SarProcessingConfig()
+
+  val MaskBand = "mask"
+  val LocalIncidenceAngleBand = "local_incidence_angle"
+  val EllipsoidIncidenceAngleBand = "ellipsoid_incidence_angle"
+
+  /** openEO `sar_backscatter` band names of the bands computed in addition to the polarisations. */
+  val ComputedBandNames: Set[String] = Set(MaskBand, LocalIncidenceAngleBand, EllipsoidIncidenceAngleBand)
+
+  def isComputedBand(bandName: String): Boolean = Option(bandName).exists(n => ComputedBandNames.contains(n.toLowerCase))
 }
 
 /** Output tile description supplied by the caller. */
