@@ -90,8 +90,8 @@ object ZarrWriter {
         // Array handles are not serializable: open them once per partition.
         val store = new FilesystemStore(path)
         val arrays = bandNames.map(name => ZArray.open(store.resolve(name)))
-        partition.foreach { case (k, multibandTile) =>
-          writeData(multibandTile, k, arrays, tileRows, tileCols, cellType, zarrType, timeValues)
+        partition.foreach { case (key, multibandTile) =>
+          writeData(multibandTile, key, arrays, tileRows, tileCols, cellType, zarrType, timeValues)
         }
       }
     }
@@ -239,13 +239,13 @@ object ZarrWriter {
     ucar.ma2.Array.factory(zarrDataType(zarrType).getMA2DataType, shape, storage)
   }
 
-  private def writeData[K](multibandTile: MultibandTile, k: K, arrays: Array[ZArray],
+  private def writeData[K](multibandTile: MultibandTile, key: K, arrays: Array[ZArray],
                            tileRows: Int, tileCols: Int,
                            cellType: CellType, zarrType: String,
                            timeValues: Map[Long, Int]): Unit = {
-    val (spatialKey, timeIndex) = k match {
-      case key: SpatialKey => (key, None)
-      case key: SpaceTimeKey => (key.spatialKey, Some(timeValues(key.temporalKey.instant)))
+    val (spatialKey, timeIndex) = key match {
+      case spatial: SpatialKey => (spatial, None)
+      case spaceTime: SpaceTimeKey => (spaceTime.spatialKey, Some(timeValues(spaceTime.temporalKey.instant)))
       case other => throw new IllegalArgumentException(s"save_result zarr: unsupported key type ${other.getClass}")
     }
     val bandCount = multibandTile.bandCount
