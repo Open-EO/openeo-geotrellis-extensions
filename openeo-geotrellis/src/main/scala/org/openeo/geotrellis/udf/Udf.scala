@@ -597,9 +597,9 @@ object Udf {
    * @param windowBounds          `n + 1` strictly increasing window bounds: window `i` covers
    *                              `[windowBounds(i), windowBounds(i+1))`, e.g. the first instant of every month for "P1M".
    * @param extendedWindowStarts  `n` inclusive window starts including the overlap: `windowBounds(i)` minus the temporal
-   *                              overlap (equal to `windowBounds(i)` without overlap). Must be non-decreasing.
+   *                              overlap (equal to `windowBounds(i)` without overlap).
    * @param extendedWindowEnds    `n` exclusive window ends including the overlap: `windowBounds(i+1)` plus the temporal
-   *                              overlap (equal to `windowBounds(i+1)` without overlap). Must be non-decreasing.
+   *                              overlap (equal to `windowBounds(i+1)` without overlap).
    * @param squeezeSingleTimeStep Pass windows with a single time step to the UDF without temporal dimension (see above).
    * @return The resulting MultibandTileLayerRDD (keyed by the dates of the UDF results) and its band names.
    */

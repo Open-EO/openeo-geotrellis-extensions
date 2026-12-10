@@ -56,6 +56,22 @@ class TemporalWindowsTest {
   }
 
   @Test
+  def testIndicesWithNonMonotonicExtendedBounds(): Unit = {
+    // Subtracting a month from 2017-03-30T18:00 gives 2017-02-28T18:00, but from 2017-03-31T00:00 2017-02-28T00:00
+    val hour = 3600 * 1000L
+    val windowBounds = Array("2017-03-30T12:00:00Z", "2017-03-30T18:00:00Z", "2017-03-31T00:00:00Z", "2017-03-31T06:00:00Z").map(ms)
+    val starts = Array("2017-02-28T12:00:00Z", "2017-02-28T18:00:00Z", "2017-02-28T00:00:00Z").map(ms)
+    val ends = Array("2017-04-30T18:00:00Z", "2017-04-30T00:00:00Z", "2017-04-30T06:00:00Z").map(ms)
+    assertFalse(starts.toSeq == starts.sorted.toSeq)
+    val windows = new TemporalWindows(windowBounds, starts, ends)
+
+    for (instant <- ms("2017-02-27T00:00:00Z") to ms("2017-05-02T00:00:00Z") by (3 * hour)) {
+      val expected = windows.bounds.indices.init.filter(i => starts(i) <= instant && instant < ends(i))
+      assertEquals(expected, windows.indices(instant), Instant.ofEpochMilli(instant).toString)
+    }
+  }
+
+  @Test
   def testContains(): Unit = {
     for (windows <- Seq(withoutOverlap, withOverlap)) {
       assertTrue(windows.contains(0, ms("2017-09-01T00:00:00Z")))
