@@ -5,6 +5,7 @@ import geotrellis.raster.{CellSize, RasterSource}
 import geotrellis.vector.Extent
 import org.openeo.sar.dem.DemItem
 import org.openeo.sar.metadata.{Polarisation, S1GrdMetadata}
+import org.openeo.sar.stac.StacAssets
 
 import java.net.URI
 
@@ -170,12 +171,15 @@ final case class TileRequest(
  *  [[TerrainCorrectionProcessor.openScene]], without doing any I/O. Shipped to executors instead of the
  *  context itself, which is opened lazily where the data is read. */
 final case class SceneSpec(
+  /** Identifies the scene (STAC item URL, or SAFE root when the feature has none), for caching and messages. */
   stacItemUrl: URI,
   polarisations: Seq[Polarisation],
   config: SarProcessingConfig,
   demSearchExtentWgs84: Option[Extent],
   cellSize: CellSize,
-  crs: CRS
+  crs: CRS,
+  /** Asset hrefs taken from the feature's links; when absent, the STAC item at `stacItemUrl` is loaded instead. */
+  assets: Option[StacAssets] = None
 )
 
 /** Scene-level state that is expensive to build and shared across all tiles

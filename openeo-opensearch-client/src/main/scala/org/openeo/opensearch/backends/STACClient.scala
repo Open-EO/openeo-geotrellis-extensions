@@ -91,11 +91,15 @@ class STACClient(private val endpoint: URL = new URI("https://earth-search.aws.e
                           attributeValues: Map[String, Any],
                           page: Option[Int]): (FeatureCollection, Option[URI]) = {
     // fixed path according to https://github.com/radiantearth/stac-api-spec/tree/main/item-search
-    val getProducts = http(URI.create(s"$endpoint/search").normalize().toString)
+    val getProductsWithoutFilter = http(URI.create(s"$endpoint/search").normalize().toString)
       .param("collections", collectionsParam)
       .param("limit", "100")
       .param("bbox", bboxParam)
-      .param("filter", toCql2TextFilter(attributeValues))
+
+    // an empty filter is rejected by some servers (e.g. Planetary Computer)
+    val getProducts =
+      if (attributeValues.isEmpty) getProductsWithoutFilter
+      else getProductsWithoutFilter.param("filter", toCql2TextFilter(attributeValues))
 
     val getProductsForDateRange = dateRange.foldLeft(getProducts) { case (req, (fromDate, toDate)) =>
       // requires offsets, not time zones according to

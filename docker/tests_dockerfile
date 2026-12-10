@@ -4,8 +4,9 @@ ARG USE_OFFICIAL_REPOS=false
 USER root
 COPY use_official_repos.sh /tmp/use_official_repos.sh
 RUN if [ "$USE_OFFICIAL_REPOS" = "true" ]; then sh /tmp/use_official_repos.sh; fi && rm /tmp/use_official_repos.sh
-RUN dnf search gdal
-RUN dnf upgrade -y gdal-3.12.4 gdal-libs-3.12.4 gdal-devel-3.12.4 gdal-python311-3.12.4 && dnf clean all
+# GDAL install disabled because it fails, it should also be present in the base image
+#RUN dnf search gdal
+#RUN dnf upgrade -y gdal-3.12.4 gdal-libs-3.12.4 gdal-devel-3.12.4 gdal-python311-3.12.4 && dnf clean all
 RUN dnf install -y maven java-21-openjdk-devel git dnf-plugins-core
 RUN dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
 RUN dnf install -y docker-ce

@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `Udf.runUserCodeSpatioTemporalWindowsWithBands`: run a (Jep) UDF per spatial key and temporal window (e.g. `P1M`), optionally with a temporal overlap
+  of which the results are dropped again, for `apply_neighborhood` with a temporal `size` (Open-EO/openeo-geopyspark-driver#1977).
+
 ### Changed
 
 - `merge_cubes` of a spacetime and a spatial cube now uses a single full outer join with a partitioner that also covers right-only keys, instead of a left join followed by a key lookup (`withRightOnlyTiles`) that triggered an extra Spark job.
@@ -19,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `load_stac` from Microsoft Planetary Computer: reads renew the SAS token of the asset URLs when it is about to expire, or after an HTTP 403, instead of failing once the token (valid for about 45 minutes) expires. Jobs that read for longer than that, e.g. large areas or busy clusters, failed with `403 Server failed to authenticate the request`. The new `PlanetaryComputerRangeReaderProvider` only claims Azure Blob URLs with a SAS token and wraps `CustomizableHttpRangeReader`; tokens come from `PC_SDK_SAS_URL` (default `https://planetarycomputer.microsoft.com/api/sas/v1/token`), like the planetary-computer Python SDK.
-
+- `TemporalWindows` (`runUserCodeSpatioTemporalWindowsWithBands`) selected wrong windows when a calendar-month overlap clamped the extended window starts/ends at month ends (non-monotonic); `indices` now returns a `Seq[Int]` (Open-EO/openeo-geopyspark-driver#1977).
 - `openeo-logging`: `log4j-layout-template-json` and `log4j-core` are pinned to 2.24.3 (the log4j version shipped by Spark 4.0.x) again. The 2.25.4 layout introduced in #978 failed on Spark's log4j-core 2.24.3 with `NoClassDefFoundError: org/apache/logging/log4j/core/util/internal/instant/InstantFormatter`, so JSON logging was not initialised on YARN ([#1004](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1004)).
 
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` and `compute_generic_timeseries_from_spatial_datacube`: added overloads taking a `SparkAggregateScriptBuilder` together with `output_path`, `output_format` and `output_filesystem`. The Python driver's `aggregate_spatial` always passes a process-graph builder, so the parquet/distributed options were unreachable without them ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
@@ -31,7 +36,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` (WKT geometries variant) now also accepts `AggregateOutputOptions` (csv/parquet, file/distributed), and there is an in-memory `compute_generic_timeseries_dataframe_from_datacube` variant for WKT geometries returning a DataFrame. Existing signatures are unchanged ([#970](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/970), part of [#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_spatial_datacube` (time-less `aggregate_spatial`) now also accepts `AggregateOutputOptions` (csv/parquet, file/distributed), and there is an in-memory `compute_generic_timeseries_dataframe_from_spatial_datacube` variant returning a DataFrame. Existing signatures are unchanged ([#969](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/969), part of [#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
 - `sar_backscatter`: `coefficient="gamma0-terrain"` (radiometric terrain correction) is now available for Sentinel-1 GRD. By default the algorithm is `auto` (`options={"rtc_algorithm": "auto"}`): it uses the fast angle-based correction on flat terrain and switches to the more accurate area-based correction (`bilinear_distribution`) only for tiles or neighbourhoods with steep slopes. Use `rtc_algorithm="angle"` or `"bilinear_distribution"` to force one method. See [sar-terrain-correction/README.md](sar-terrain-correction/README.md) ([#869](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/869)).
-- `ZarrWriter`: write a single Zarr store shard by shard (`planShards`, `saveZarrShard`/`saveZarrShardSpatial`, `finalizeZarr`, `ZarrOptions.setShard`/`setReference`), writing each chunk on the grid of the complete output without a realigning shuffle. `DataCubeParameters.setFixedLayout` keeps a layout independent of the loaded extent (no `optimizeChunkSize` shrink), so all shards share one chunk grid. Like in the unsharded save, pixels beyond the saved extent are nodata, so the chunks at its border are byte-for-byte identical (checked against real Sentinel-2 files loaded shard by shard). Used by the experimental `zarr-sharding` job option of the driver (Open-EO/openeo-geopyspark-driver#2009, Open-EO/openeo-geopyspark-driver#1842).
 
 ### Changed
 

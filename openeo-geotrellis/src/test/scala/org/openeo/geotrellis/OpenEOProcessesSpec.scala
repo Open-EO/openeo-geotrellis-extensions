@@ -298,12 +298,12 @@ class OpenEOProcessesSpec extends RasterMatchers {
     var maskRDD = buildSpatioTemporalDataCube(List(maskTile).asJava, dates.map(_.toString), Some(extentTAP4326))
 
     if (indexImage.isDefined) {
-      val partitioner = SpacePartitioner[SpaceTimeKey](dataCubeContextRDD.metadata.bounds)
+      val partitioner = SpacePartitioner(dataCubeContextRDD.metadata.bounds)(implicitly, implicitly, indexImage.get)
       dataCubeContextRDD = new ContextRDD(dataCubeContextRDD.partitionBy(partitioner), dataCubeContextRDD.metadata)
     }
 
     if (indexMask.isDefined) {
-      val partitioner = SpacePartitioner[SpaceTimeKey](maskRDD.metadata.bounds)
+      val partitioner = SpacePartitioner(maskRDD.metadata.bounds)(implicitly, implicitly, indexMask.get)
       maskRDD = new ContextRDD(maskRDD.partitionBy(partitioner), maskRDD.metadata)
     }
 
@@ -317,6 +317,9 @@ class OpenEOProcessesSpec extends RasterMatchers {
       maskRDD,
       Double.NaN,
     )
+    indexImage.foreach { index =>
+      assertEquals(Some(index), maskedCube.partitioner.collect { case p: SpacePartitioner[_] => p.index })
+    }
     val stitched = maskedCube.toSpatial().stitch()
 
     val geotiff = MultibandGeoTiff(stitched, maskedCube.metadata.crs)
@@ -356,6 +359,66 @@ class OpenEOProcessesSpec extends RasterMatchers {
 
     MultibandGeoTiff(stitched, maskedCube.metadata.crs).write("applyMask.tif")
     print(stitched)
+  }
+
+  private def smallTilesCube(keys: Seq[SpaceTimeKey], index: PartitionerIndex[SpaceTimeKey]): MultibandTileLayerRDD[SpaceTimeKey] = {
+    val tileSize = 8
+    val layout = LayoutDefinition(Extent(500000, 5600000, 500000 + 128 * tileSize * 10, 5600000 + 128 * tileSize * 10), TileLayout(128, 128, tileSize, tileSize))
+    val bounds = keys.map(key => KeyBounds(key, key)).reduce(_ combine _)
+    val metadata = TileLayerMetadata(FloatConstantNoDataCellType, layout, layout.extent, CRS.fromEpsgCode(32631), bounds)
+    val tiles = SparkContext.getOrCreate().parallelize(keys)
+      .map(key => key -> MultibandTile(FloatArrayTile.fill(5.0f, tileSize, tileSize)))
+      .partitionBy(SpacePartitioner(bounds)(implicitly, implicitly, index))
+    ContextRDD(tiles, metadata)
+  }
+
+  /**
+   * reduce_dimension(t) on a sparse cube (e.g. load_collection with polygons), followed by mask: every tile must be masked.
+   * The keys are far from the origin, as in any real layout, so that the reduced index of the keys differs from their Z values.
+   */
+  @Test
+  def maskAfterReducingTimeOfSparseCube(): Unit = {
+    val dates = Seq("2025-08-01T00:00:00Z", "2025-08-02T00:00:00Z").map(ZonedDateTime.parse)
+    val spatialKeys = for (col <- 100 until 108; row <- 100 until 108) yield SpatialKey(col, row)
+    val keys = for (key <- spatialKeys; date <- dates) yield SpaceTimeKey(key.col, key.row, date)
+    val indices = keys.map(SparseSpaceTimePartitioner.toIndex(_)).distinct.sorted.toArray
+    val cube = smallTilesCube(keys, new SparseSpaceTimePartitioner(indices, theKeys = Some(keys.toArray)))
+
+    val processes = new OpenEOProcesses()
+    val reduced = processes.reduceTimeDimension(cube, TestOpenEOProcessScriptBuilder.createMax(cube.metadata.cellType), util.Collections.emptyMap())
+    val mask = ContextRDD(
+      SparkContext.getOrCreate().parallelize(spatialKeys).map(key => key -> MultibandTile(ByteArrayTile.fill(1.toByte, 8, 8))),
+      reduced.metadata.copy(cellType = ByteConstantNoDataCellType))
+    val masked = processes.rasterMask_spatial_spatial(reduced, mask, Double.NaN)
+
+    val tiles = masked.collect()
+    assertEquals(spatialKeys.toSet, tiles.map(_._1).toSet)
+    val unmasked = tiles.collect { case (key, tile) if !tile.bands.forall(_.isNoDataTile) => key }
+    assertTrue(unmasked.isEmpty, s"${unmasked.length} of ${tiles.length} tiles not masked: ${unmasked.sorted.mkString(", ")}")
+  }
+
+  /**
+   * reduce_dimension(t) of a cube with a ByTileSpacetimePartitioner keeps the records in their partition. If the result
+   * reports a partitioner, it must assign every key to the partition that the record is in; otherwise a later join or
+   * cogroup with an equal partitioner is planned as a narrow dependency, and matching keys never meet.
+   */
+  @Test
+  def reduceTimeOfByTileCubeKeepsEveryKeyInItsReportedPartition(): Unit = {
+    val dates = Seq("2025-08-01T00:00:00Z", "2025-08-02T00:00:00Z").map(ZonedDateTime.parse)
+    // sorted like merge_cubes sorts them: by (col, row), which is not Z order
+    val spatialKeys = (for (col <- 100 until 104; row <- 100 until 104) yield SpatialKey(col, row)).sorted
+    val keys = for (key <- spatialKeys; date <- dates) yield SpaceTimeKey(key.col, key.row, date)
+    val cube = smallTilesCube(keys, new ByTileSpacetimePartitioner(Some(spatialKeys.toArray)))
+
+    val reduced = new OpenEOProcesses().reduceTimeDimension(cube, TestOpenEOProcessScriptBuilder.createMax(cube.metadata.cellType), util.Collections.emptyMap())
+
+    reduced.partitioner.foreach { partitioner =>
+      val partitionOfKey = reduced.mapPartitionsWithIndex((partition, records) => records.map { case (key, _) => (key, partition) }).collect()
+      val misplaced = partitionOfKey.filter { case (key, partition) => partitioner.getPartition(key) != partition }
+      assertTrue(misplaced.isEmpty,
+        s"${misplaced.length} of ${partitionOfKey.length} keys are not in the partition that $partitioner reports: " +
+          misplaced.map { case (key, partition) => s"$key in $partition, reported ${partitioner.getPartition(key)}" }.mkString(", "))
+    }
   }
 
   @Test
@@ -1194,7 +1257,8 @@ class OpenEOProcessesSpec extends RasterMatchers {
 
     val (_, resampled) = new OpenEOProcesses().resampleCubeSpatial_spacetime(datacube, highResMetadata.crs, highResMetadata.layout, NearestNeighbor, partitioner = null)
     saveRDDTemporal(resampled, tempDir.toString) // otherwise eventually throws java.lang.OutOfMemoryError: Java heap space
-    assertEquals(16, resampled.partitions.length)
+    // upsampling must not multiply the number of partitions with the number of tiles
+    assertTrue(resampled.partitions.length <= 16, s"${resampled.partitions.length} partitions")
 
     val outputFiles = Files.list(tempDir).toScala(Vector)
     val tiffFiles = outputFiles.filter(_.getFileName.toString endsWith ".tif")
