@@ -16,9 +16,10 @@ import scala.jdk.CollectionConverters._
  * @param bounds         `n + 1` strictly increasing window bounds: window `i` starts at `bounds(i)` (inclusive)
  *                       and ends at `bounds(i+1)` (exclusive), e.g. the first instant of every month for "P1M".
  * @param extendedStarts `n` inclusive window starts including the overlap: `bounds(i)` minus the temporal overlap
- *                       (equal to `bounds(i)` without overlap). Must be non-decreasing.
+ *                       (equal to `bounds(i)` without overlap). Not necessarily monotonic: subtracting a calendar-month
+ *                       overlap clamps at month ends.
  * @param extendedEnds   `n` exclusive window ends including the overlap: `bounds(i+1)` plus the temporal overlap
- *                       (equal to `bounds(i+1)` without overlap). Must be non-decreasing.
+ *                       (equal to `bounds(i+1)` without overlap). Not necessarily monotonic, see `extendedStarts`.
  */
 class TemporalWindows(val bounds: Array[Long], val extendedStarts: Array[Long], val extendedEnds: Array[Long])
   extends Serializable {
@@ -50,15 +51,23 @@ class TemporalWindows(val bounds: Array[Long], val extendedStarts: Array[Long], 
    */
   def contains(i: Int, instant: Long): Boolean = bounds(i) <= instant && instant < bounds(i + 1)
 
+  // Calendar-month shifts clamp at month ends (e.g. 30 and 31 March minus a month are both 28 February),
+  // so the extended starts/ends are not necessarily sorted. These monotonic envelopes bound the candidate windows.
+  private val startsSuffixMin: Array[Long] = extendedStarts.scanRight(Long.MaxValue)(math.min).init
+  private val endsPrefixMax: Array[Long] = extendedEnds.scanLeft(Long.MinValue)(math.max).tail
+
   /**
    * Indices of all windows whose extended range `[extendedStarts(i), extendedEnds(i))` contains `instant`.
    * With a temporal overlap, an instant can be in multiple (consecutive) windows.
    *
    * @param instant Instant in epoch millis (like `SpaceTimeKey.instant`).
-   * @return Window indices, empty if `instant` is not in any (extended) window.
+   * @return Ascending window indices, empty if `instant` is not in any (extended) window.
    */
-  def indices(instant: Long): Range =
-    TemporalWindows.countAtMost(extendedEnds, instant) until TemporalWindows.countAtMost(extendedStarts, instant)
+  def indices(instant: Long): Seq[Int] = {
+    val first = TemporalWindows.countAtMost(endsPrefixMax, instant)
+    val last = TemporalWindows.countAtMost(startsSuffixMin, instant) - 1
+    (first to last).filter(i => extendedStarts(i) <= instant && instant < extendedEnds(i))
+  }
 
   override def toString: String =
     s"TemporalWindows($size windows from ${Instant.ofEpochMilli(bounds.head)} to ${Instant.ofEpochMilli(bounds.last)}," +
