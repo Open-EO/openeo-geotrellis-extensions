@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `Udf.runUserCodeSpatioTemporalWindowsWithBands`: run a (Jep) UDF per spatial key and temporal window (e.g. `P1M`), optionally with a temporal overlap
+  of which the results are dropped again, for `apply_neighborhood` with a temporal `size` (Open-EO/openeo-geopyspark-driver#1977).
+
 ### Changed
 
 - `merge_cubes` of a spacetime and a spatial cube now uses a single full outer join with a partitioner that also covers right-only keys, instead of a left join followed by a key lookup (`withRightOnlyTiles`) that triggered an extra Spark job.
