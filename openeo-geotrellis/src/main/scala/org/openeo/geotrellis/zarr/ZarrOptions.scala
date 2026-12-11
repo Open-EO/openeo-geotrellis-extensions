@@ -1,6 +1,7 @@
 package org.openeo.geotrellis.zarr
 
 import org.openeo.geotrellis.FormatOptions
+import org.openeo.geotrellis.sharding.{ShardInfo, ShardPlan}
 
 import java.util
 import scala.jdk.CollectionConverters._
@@ -62,6 +63,25 @@ class ZarrOptions extends FormatOptions {
 
   /** Per-dimension inner chunk sizes keyed by `"t"`, `"y"`, `"x"`. Unset dimensions default to t=1 and the RDD tile size. */
   var chunkSize: Map[String, Int] = Map.empty
+
+  /** Only used when writing a single shard of a larger output, see [[ZarrWriter.saveZarrShard]]. */
+  var shardPlan: Option[ShardPlan] = Option.empty
+  var shard: Option[ShardInfo] = Option.empty
+
+  /**
+   * Result of the shard that initialised the store; if set, this shard validates against it instead of initialising.
+   * Driver side only: it is not meant to be shipped to executors.
+   */
+  @transient var reference: Option[ZarrShardResult] = Option.empty
+
+  def setShard(plan: ShardPlan, shardInfo: ShardInfo): Unit = {
+    shardPlan = Option(plan)
+    shard = Option(shardInfo)
+  }
+
+  def setReference(result: ZarrShardResult): Unit = {
+    reference = Option(result)
+  }
 
   def setBands(nBands: Int, names: util.ArrayList[String]): Unit = {
     this.numberBands = nBands
