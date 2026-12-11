@@ -569,8 +569,8 @@ object Udf {
 
   /**
    * Like `runUserCodeSpatioTemporalWithBands`, but instead of the full time dimension, the UDF gets the dates of
-   * one temporal window at a time (e.g. for `apply_neighborhood` with a temporal size "P1M"), see [[TemporalWindows]].
-   * So the UDF runs once per (SpatialKey, temporal window), on a (t,bands,y,x) datacube.
+   * one temporal window at a time (e.g. for `apply_neighborhood` with a temporal size "P1M"),
+   * see [[CalendarTemporalWindows]]. So the UDF runs once per (SpatialKey, temporal window), on a (t,bands,y,x) datacube.
    *
    * With a temporal overlap, the UDF also gets the dates in the overlap, but only its results within the window are kept.
    * Windows with only overlap data are skipped.
@@ -583,36 +583,37 @@ object Udf {
    * without temporal dimension but with the date in its `t` attribute. A result without `t` dimension is then labeled
    * with that date (e.g. for "P1D", to stay backwards compatible for daily data, see Open-EO/openeo-geopyspark-driver#2066).
    *
-   * The window parameters describe `n` windows. Their values are instants in milliseconds since the epoch
-   * (1970-01-01T00:00:00Z, UTC), like `SpaceTimeKey.instant`. They come from Python (Py4J),
-   * so their elements are `java.lang.Integer` or `java.lang.Long`.
+   * The windows are `[anchor + i * size, anchor + (i+1) * size)` for every (also negative) `i`, so every date of
+   * `layer` is in a window, also outside the time range of its metadata. Sizes and overlaps are durations of calendar
+   * months plus a fixed part in microseconds (e.g. 13 months and 1 day for "P1Y1M1D").
    *
    * @param code                  Python UDF code, defining `apply_datacube(cube, context)`.
-   * @param layer                 Input layer. Every `SpaceTimeKey.instant` must be in at least one (extended) window,
-   *                              otherwise evaluating the result fails with an `IllegalArgumentException`.
+   * @param layer                 Input layer.
    * @param bandNames             Band names (labels of the `bands` dimension of the UDF datacube).
    * @param context               UDF context (passed as `context` to `apply_datacube`).
    * @param overlapX              The number of overlapping pixels in the x-direction (included in the tiles of `layer`).
    * @param overlapY              The number of overlapping pixels in the y-direction (included in the tiles of `layer`).
-   * @param windowBounds          `n + 1` strictly increasing window bounds: window `i` covers
-   *                              `[windowBounds(i), windowBounds(i+1))`, e.g. the first instant of every month for "P1M".
-   * @param extendedWindowStarts  `n` inclusive window starts including the overlap: `windowBounds(i)` minus the temporal
-   *                              overlap (equal to `windowBounds(i)` without overlap).
-   * @param extendedWindowEnds    `n` exclusive window ends including the overlap: `windowBounds(i+1)` plus the temporal
-   *                              overlap (equal to `windowBounds(i+1)` without overlap).
+   * @param windowAnchor          Start of window 0 in microseconds since the epoch (1970-01-01T00:00:00Z, UTC),
+   *                              e.g. the first day of a month for "P1M".
+   * @param windowSizeMonths      Calendar months of the window size.
+   * @param windowSizeMicros      Fixed part of the window size in microseconds.
+   * @param overlapMonths         Calendar months of the temporal overlap (0 without overlap).
+   * @param overlapMicros         Fixed part of the temporal overlap in microseconds (0 without overlap).
    * @param squeezeSingleTimeStep Pass windows with a single time step to the UDF without temporal dimension (see above).
    * @return The resulting MultibandTileLayerRDD (keyed by the dates of the UDF results) and its band names.
    */
   def runUserCodeSpatioTemporalWindowsWithBands(code: String, layer: MultibandTileLayerRDD[SpaceTimeKey],
                                                 bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
                                                 overlapX: Int, overlapY: Int,
-                                                windowBounds: util.List[_], extendedWindowStarts: util.List[_],
-                                                extendedWindowEnds: util.List[_], squeezeSingleTimeStep: Boolean
+                                                windowAnchor: Long, windowSizeMonths: Int, windowSizeMicros: Long,
+                                                overlapMonths: Int, overlapMicros: Long, squeezeSingleTimeStep: Boolean
                                                ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) = {
-    val temporalWindows = TemporalWindows(windowBounds, extendedWindowStarts, extendedWindowEnds)
+    val temporalWindows = new CalendarTemporalWindows(
+      windowAnchor, windowSizeMonths, windowSizeMicros, overlapMonths, overlapMicros
+    )
     logger.info(s"Running UDF in $temporalWindows (squeezeSingleTimeStep=$squeezeSingleTimeStep)")
     runUserCodeSpatioTemporalWithBands(
-      code, layer, bandNames, context, overlapX, overlapY, Some(temporalWindows), squeezeSingleTimeStep
+    code, layer, bandNames, context, overlapX, overlapY, Some(temporalWindows), squeezeSingleTimeStep
     )
   }
 
@@ -636,15 +637,12 @@ object Udf {
     val partitions = (bounds.maxKey.col - bounds.minKey.col + 1) * rows
 
     val partitioner = new SpatialKeyPartitioner(partitions, rows, bounds.minKey.col, bounds.minKey.row)
-    val spatiallyGrouped: RDD[((SpatialKey, Int), Iterable[(SpaceTimeKey, MultibandTile)])] = layer.flatMap(t => {
+    val spatiallyGrouped: RDD[((SpatialKey, Long), Iterable[(SpaceTimeKey, MultibandTile)])] = layer.flatMap(t => {
       val key: SpaceTimeKey = t._1
       val value: MultibandTile = t._2
-      val windows: Seq[Int] = temporalWindows match {
-        case None => Seq(0)
-        case Some(tw) =>
-          val indices = tw.indices(key.instant)
-          if (indices.isEmpty) throw new IllegalArgumentException(s"Instant ${key.time} is outside $tw")
-          indices
+      val windows: Seq[Long] = temporalWindows match {
+        case None => Seq(0L)
+        case Some(tw) => tw.indices(key.instant)
       }
       windows.map(window => ((key.spatialKey, window), (key, value)))
     }).groupByKey(partitioner=partitioner)
@@ -652,8 +650,8 @@ object Udf {
     // Then run the UDF for every SpatialKey (and temporal window). Each key is a (t,bands,y,x) datacube.
     val newLayout: Option[(LayoutDefinition, util.ArrayList[String])] = callApplyMetadata(code, layer, context, bandNames)
 
-    val result: RDD[(SpaceTimeKey, MultibandTile)] = spatiallyGrouped.mapPartitions((iter: Iterator[((SpatialKey, Int), Iterable[(SpaceTimeKey, MultibandTile)])]) => {
-      iter.flatMap((groupedBySpatialKey: ((SpatialKey, Int), Iterable[(SpaceTimeKey, MultibandTile)])) => {
+    val result: RDD[(SpaceTimeKey, MultibandTile)] = spatiallyGrouped.mapPartitions((iter: Iterator[((SpatialKey, Long), Iterable[(SpaceTimeKey, MultibandTile)])]) => {
+      iter.flatMap((groupedBySpatialKey: ((SpatialKey, Long), Iterable[(SpaceTimeKey, MultibandTile)])) => {
         val (spatialKey, window) = groupedBySpatialKey._1
         val tiles = groupedBySpatialKey._2
 
