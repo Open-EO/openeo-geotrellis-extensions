@@ -25,10 +25,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - chunks that only contain the fill value are not written.
   - data arrays carry a `_FillValue` attribute when the cell type defines no-data.
 
-### Fixed
-
-- `sar_backscatter` on Microsoft Planetary Computer: downloads of the Sentinel-1 annotation, calibration and noise XML files renew an expired SAS token in the same way as raster reads (#1016). Before, jobs that started reading Sentinel-1 after the token had expired skipped those scenes (silently with `soft-errors`) or failed.
-
 
 ## 2026-12-07
 
