@@ -36,7 +36,11 @@ object UriIO {
         new BufferedInputStream(in)
 
       case "http" | "https" =>
-        new BufferedInputStream(new ByteArrayInputStream(fetch(uri.toString, signer)))
+        val url = uri.toString
+        val bytes =
+          if (signer.accountAndContainer(url).isDefined) fetchWithRenewal(url, signer) // Azure Blob SAS URL
+          else get(url).throwError.body
+        new BufferedInputStream(new ByteArrayInputStream(bytes))
 
       case "file" =>
         new BufferedInputStream(uri.toURL.openStream())
@@ -49,14 +53,14 @@ object UriIO {
     }
   }
 
-  /** Like `PlanetaryComputerRangeReader`: renew a token that is about to expire, and once more after a 403. */
-  private def fetch(url: String, signer: PlanetaryComputerSasSigner): Array[Byte] = {
-    // withRetryAfterRetries retries 5xx, socket errors and rate limiting
-    // responses (429/498, honoring Retry-After) with backoff.
-    def get(target: String) = withRetryAfterRetries(s"sar_backscatter - fetching ${target.takeWhile(_ != '?')}") {
-      Http(target).asBytes
-    }
+  // withRetryAfterRetries retries 5xx, socket errors and rate limiting responses (429/498, honoring Retry-After)
+  // with backoff.
+  private def get(url: String) = withRetryAfterRetries(s"sar_backscatter - fetching ${url.takeWhile(_ != '?')}") {
+    Http(url).asBytes
+  }
 
+  /** Like `PlanetaryComputerRangeReader`: renew a token that is about to expire, and once more after a 403. */
+  private def fetchWithRenewal(url: String, signer: PlanetaryComputerSasSigner): Array[Byte] = {
     val current = if (signer.isExpiring(url)) signer.resign(url).getOrElse(url) else url
     val response = get(current)
     val resigned = if (response.code == 403) signer.resign(url).filter(_ != current) else None
