@@ -613,35 +613,7 @@ object Udf {
     )
     logger.info(s"Running UDF in $temporalWindows (squeezeSingleTimeStep=$squeezeSingleTimeStep)")
     runUserCodeSpatioTemporalWithBands(
-      code, layer, bandNames, context, overlapX, overlapY, Some(temporalWindows), squeezeSingleTimeStep
-    )
-  }
-
-  /**
-   * Deprecated: like the above, but with `n` explicit windows (see [[ExplicitTemporalWindows]]), so every date of
-   * `layer` must be in at least one (extended) window, otherwise evaluating the result fails with an
-   * `IllegalArgumentException`. Kept until openeo-geopyspark-driver uses the variant with calendar windows.
-   *
-   * The window parameters are instants in milliseconds since the epoch (1970-01-01T00:00:00Z, UTC),
-   * like `SpaceTimeKey.instant`. They come from Python (Py4J), so their elements are `java.lang.Integer` or `java.lang.Long`.
-   *
-   * @param windowBounds          `n + 1` strictly increasing window bounds: window `i` covers
-   *                              `[windowBounds(i), windowBounds(i+1))`, e.g. the first instant of every month for "P1M".
-   * @param extendedWindowStarts  `n` inclusive window starts including the overlap: `windowBounds(i)` minus the temporal
-   *                              overlap (equal to `windowBounds(i)` without overlap).
-   * @param extendedWindowEnds    `n` exclusive window ends including the overlap: `windowBounds(i+1)` plus the temporal
-   *                              overlap (equal to `windowBounds(i+1)` without overlap).
-   */
-  def runUserCodeSpatioTemporalWindowsWithBands(code: String, layer: MultibandTileLayerRDD[SpaceTimeKey],
-                                                bandNames: util.ArrayList[String], context: util.HashMap[String, Any],
-                                                overlapX: Int, overlapY: Int,
-                                                windowBounds: util.List[_], extendedWindowStarts: util.List[_],
-                                                extendedWindowEnds: util.List[_], squeezeSingleTimeStep: Boolean
-                                               ): (MultibandTileLayerRDD[SpaceTimeKey], util.ArrayList[String]) = {
-    val temporalWindows = ExplicitTemporalWindows(windowBounds, extendedWindowStarts, extendedWindowEnds)
-    logger.info(s"Running UDF in $temporalWindows (squeezeSingleTimeStep=$squeezeSingleTimeStep)")
-    runUserCodeSpatioTemporalWithBands(
-      code, layer, bandNames, context, overlapX, overlapY, Some(temporalWindows), squeezeSingleTimeStep
+    code, layer, bandNames, context, overlapX, overlapY, Some(temporalWindows), squeezeSingleTimeStep
     )
   }
 
@@ -670,10 +642,7 @@ object Udf {
       val value: MultibandTile = t._2
       val windows: Seq[Long] = temporalWindows match {
         case None => Seq(0L)
-        case Some(tw) =>
-          val indices = tw.indices(key.instant)
-          if (indices.isEmpty) throw new IllegalArgumentException(s"Instant ${key.time} is outside $tw")
-          indices
+        case Some(tw) => tw.indices(key.instant)
       }
       windows.map(window => ((key.spatialKey, window), (key, value)))
     }).groupByKey(partitioner=partitioner)

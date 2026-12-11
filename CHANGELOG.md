@@ -15,8 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Udf.runUserCodeSpatioTemporalWindowsWithBands`: run a (Jep) UDF per spatial key and temporal window (e.g. `P1M`), optionally with a temporal overlap
   of which the results are dropped again, for `apply_neighborhood` with a temporal `size` (Open-EO/openeo-geopyspark-driver#1977).
-- `Udf.runUserCodeSpatioTemporalWindowsWithBands` overload with calendar windows, which also cover instants outside the layer's time range;
-  the overload with window bound lists is deprecated (Open-EO/openeo-geopyspark-driver#1977).
 
 ### Changed
 
@@ -25,7 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `runUserCodeSpatioTemporalWindowsWithBands` selected wrong windows for a calendar-month overlap at month ends (Open-EO/openeo-geopyspark-driver#1977).
 - `openeo-logging`: `log4j-layout-template-json` and `log4j-core` are pinned to 2.24.3 (the log4j version shipped by Spark 4.0.x) again. The 2.25.4 layout introduced in #978 failed on Spark's log4j-core 2.24.3 with `NoClassDefFoundError: org/apache/logging/log4j/core/util/internal/instant/InstantFormatter`, so JSON logging was not initialised on YARN ([#1004](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1004)).
 
 - `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` and `compute_generic_timeseries_from_spatial_datacube`: added overloads taking a `SparkAggregateScriptBuilder` together with `output_path`, `output_format` and `output_filesystem`. The Python driver's `aggregate_spatial` always passes a process-graph builder, so the parquet/distributed options were unreachable without them ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
