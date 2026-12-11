@@ -16,6 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `load_stac` from Microsoft Planetary Computer: reads renew the SAS token of the asset URLs when it is about to expire, or after an HTTP 403, instead of failing once the token (valid for about 45 minutes) expires. Jobs that read for longer than that, e.g. large areas or busy clusters, failed with `403 Server failed to authenticate the request`. The new `PlanetaryComputerRangeReaderProvider` only claims Azure Blob URLs with a SAS token and wraps `CustomizableHttpRangeReader`; tokens come from `PC_SDK_SAS_URL` (default `https://planetarycomputer.microsoft.com/api/sas/v1/token`), like the planetary-computer Python SDK.
 - `TemporalWindows` (`runUserCodeSpatioTemporalWindowsWithBands`) selected wrong windows when a calendar-month overlap clamped the extended window starts/ends at month ends (non-monotonic); `indices` now returns a `Seq[Int]` (Open-EO/openeo-geopyspark-driver#1977).
  
+ 
+### Changed
+
+- save_result zarr: `ZarrWriter` now writes Zarr v3 instead of v2 ([#932](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/932)):
+  - one `zarr.json` per node instead of `.zgroup`/`.zarray`/`.zattrs`; consolidated metadata is inlined in the root `zarr.json` instead of `.zmetadata`.
+  - dimensions are stored as `dimension_names` instead of the `_ARRAY_DIMENSIONS` attribute.
+  - chunks are stored at `c/[t/]row/col`, little-endian, zstd (level 3) compressed.
+  - dropped the `jzarr` dependency; the store is now written with `dev.zarr:zarr-java`.
+  - chunks that only contain the fill value are not written.
+  - data arrays carry a `_FillValue` attribute when the cell type defines no-data.
+
+
 ## 2026-12-07
 
 ### Changed
@@ -24,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `openeo-opensearch-client` library (formerly the separate [Open-EO/openeo-opensearch-client](https://github.com/Open-EO/openeo-opensearch-client) repository, moved from its `master` at `b34bfff6`) is now the `openeo-opensearch-client` module of this repository and shares its version (`${revision}`). Packages (`org.openeo.opensearch.*`) and the artifactId (`openeo-opensearch-client_2.13`) are unchanged, and it is still shaded into `geotrellis-extensions`. Changes to the client and to its users can now go into a single PR, and the client is built with this repository's Scala, GeoTrellis and AWS SDK versions.
 - `atmospheric_correction` on Sentinel-2 prefers per-pixel angle bands and falls back to tile means when needed. Legacy angle names and explicit overrides still work ([#965](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/965)).
 - Sentinel-2 angle bands: the per-pixel bands `granule_metadata##4` to `##7` are named `sunAzimuthAngles`, `sunZenithAngles`, `viewAzimuthAngles` and `viewZenithAngles`, and the tile-mean sun bands `##0` and `##1` are renamed to `sunAzimuthMean` and `sunZenithMean`, following the openEO federation naming convention. The values behind each index are unchanged, so selecting `sunAzimuthAngles` or `sunZenithAngles` now returns per-pixel values instead of tile means. The `SAA`, `SZA`, `VAA` and `VZA` aliases, and the `approximateViewAzimuth`/`approximateViewZenith` collective terms, now resolve to the accurate bands; the mean bands have no aliases. See [docs/sentinel2-angle-bands.md](docs/sentinel2-angle-bands.md) ([#916](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/916)).
+
 
 ### Fixed
 
