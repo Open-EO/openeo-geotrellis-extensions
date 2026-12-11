@@ -86,4 +86,16 @@ class UriIOTest {
     val e = assertThrows(classOf[HttpStatusException], () => read(uri))
     assertEquals(403, e.code)
   }
+
+  @Test
+  def leavesNonAzureUrlsAlone(): Unit = {
+    // with the real Blob host suffix, the local server is not a storage account: no renewal, even if expired
+    val blobOnly = new PlanetaryComputerSasSigner(s"$baseUrl/token", None)
+    val uri = signedUri(Instant.now().minus(1, ChronoUnit.MINUTES), sig = "revoked")
+
+    val e = assertThrows(classOf[HttpStatusException], () => UriIO.openInputStream(uri, blobOnly))
+    assertEquals(403, e.code)
+    assertEquals(1, forbidden.get())
+    assertEquals(0, tokenRequests.get())
+  }
 }
