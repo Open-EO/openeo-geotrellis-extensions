@@ -1191,19 +1191,22 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       // Lazy: a fully available feature needs no placeholder grid and must not open an imagery header for it.
       lazy val gridExtent: GridExtent[Long] = placeholderGridExtent.getOrElse(return None)
 
-      def isMetadataBand(context: Option[BandContext], bandName: String): Boolean =
-        context.exists(c => SentinelXmlMetadataRasterSourceProvider.canProcess(c.definition)) ||
-          SentinelXmlMetadataRasterSourceProvider.metadataBandNames.contains(bandName)
+      // A provider computing a band (e.g. angles from metadata) decides its placeholder cell type, so that a missing
+      // asset or soft error does not turn e.g. a float angle band into integer NoData.
+      def placeholderCellType(context: Option[BandContext], bandName: String): Option[CellType] =
+        rasterSourceProviderChain.view
+          .flatMap(_.placeholderCellType(bandName, feature, context.map(_.definition)))
+          .headOption
 
       // Band names come from the request rather than from the resolved asset: a requested metadata band
       // "granule_metadata##N" resolves to an asset whose band name omits the "##N" suffix.
       val sources = NonEmptyList.fromListUnsafe(rasterSources.zip(bandContexts).zip(bandNames).toList)
         .map {
           case ((Some(rasterSource), _), _) => rasterSource
-          case ((None, context), bandName) if isMetadataBand(context, bandName) =>
-            // A missing metadata asset or soft error must not turn an angle band's placeholder into integer NoData.
-            new NoDataRasterSource(FloatConstantNoDataCellType, gridExtent, targetExtent.crs)
-          case _ => NoDataRasterSource.instance(gridExtent, targetExtent.crs)
+          case ((None, context), bandName) => placeholderCellType(context, bandName) match {
+            case Some(cellType) => new NoDataRasterSource(cellType, gridExtent, targetExtent.crs)
+            case None => NoDataRasterSource.instance(gridExtent, targetExtent.crs)
+          }
         }
 
       val attributes = Predef.Map("date" -> feature.nominalDate.toString)
