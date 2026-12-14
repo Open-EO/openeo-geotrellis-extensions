@@ -97,19 +97,20 @@ class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: St
 
   def compute_generic_timeseries_from_datacube(scriptBuilder: SparkAggregateScriptBuilder, datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: ProjectedPolygons, outputOptions: AggregateOutputOptions): Unit = {
     val computeStatsGeotrellis = new AggregatePolygonProcess()
+    val bandCount = new OpenEOProcesses().RDDBandCount(datacube)
 
-    if(polygons.polygons.isEmpty) {
-      return //not a lot we can compute here
+    if (polygons.polygons.isEmpty) {
+      computeStatsGeotrellis.writeEmptyAggregateSpatial(scriptBuilder, datacube, bandCount, outputOptions)
+      return
     }
     val splitPolygons = splitOverlappingPolygons(polygons.polygons)
 
-    if(splitPolygons._1.isEmpty) {
-      return //happens when all polygons are empty
+    if (splitPolygons._1.isEmpty) {
+      computeStatsGeotrellis.writeEmptyAggregateSpatial(scriptBuilder, datacube, bandCount, outputOptions)
+      return
     }
 
-    val bandCount = new OpenEOProcesses().RDDBandCount(datacube)
-    computeStatsGeotrellis.aggregateSpatialGeneric(scriptBuilder, datacube.persist(MEMORY_AND_DISK_SER),splitPolygons, polygons.crs, bandCount, outputOptions)
-
+    computeStatsGeotrellis.aggregateSpatialGeneric(scriptBuilder, datacube.persist(MEMORY_AND_DISK_SER), splitPolygons, polygons.crs, bandCount, outputOptions)
   }
 
   /**
@@ -141,11 +142,18 @@ class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: St
   }
 
   def compute_generic_timeseries_dataframe_from_datacube(scriptBuilder: SparkAggregateScriptBuilder, datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: ProjectedPolygons): DataFrame = {
-    val splitPolygons = splitOverlappingPolygons(polygons.polygons)
-    require(polygons.polygons.nonEmpty && splitPolygons._1.nonEmpty, "in-memory aggregate_spatial requires at least one non-empty polygon")
-
+    val computeStatsGeotrellis = new AggregatePolygonProcess()
     val bandCount = new OpenEOProcesses().RDDBandCount(datacube)
-    new AggregatePolygonProcess().aggregateSpatialGenericInMemory(scriptBuilder, datacube.persist(MEMORY_AND_DISK_SER), splitPolygons, polygons.crs, bandCount)
+
+    if (polygons.polygons.isEmpty) {
+      return computeStatsGeotrellis.emptyAggregateSpatialDataFrame(scriptBuilder, datacube, bandCount)
+    }
+    val splitPolygons = splitOverlappingPolygons(polygons.polygons)
+    if (splitPolygons._1.isEmpty) {
+      return computeStatsGeotrellis.emptyAggregateSpatialDataFrame(scriptBuilder, datacube, bandCount)
+    }
+
+    computeStatsGeotrellis.aggregateSpatialGenericInMemory(scriptBuilder, datacube.persist(MEMORY_AND_DISK_SER), splitPolygons, polygons.crs, bandCount)
   }
 
   def compute_generic_timeseries_from_datacube(reducer: String, datacube: MultibandTileLayerRDD[SpaceTimeKey],
