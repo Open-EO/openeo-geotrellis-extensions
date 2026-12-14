@@ -18,6 +18,13 @@ trait TemporalWindows extends Serializable {
   def start(i: Long): Long
 
   /**
+   * Start of the window (without overlap) containing `instant`, in epoch millis.
+   *
+   * @param instant Instant in epoch millis (like `SpaceTimeKey.instant`).
+   */
+  def windowStart(instant: Long): Long
+
+  /**
    * Is `instant` in window `i`, without overlap?
    *
    * @param instant Instant in epoch millis (like `SpaceTimeKey.instant`).
@@ -81,6 +88,8 @@ class CalendarTemporalWindows(val anchorMicros: Long, val sizeMonths: Int, val s
   }
 
   override def start(i: Long): Long = ceilMillis(bound(i))
+
+  override def windowStart(instant: Long): Long = start(index(instant * 1000))
 
   override def contains(i: Long, instant: Long): Boolean = {
     val micros = instant * 1000

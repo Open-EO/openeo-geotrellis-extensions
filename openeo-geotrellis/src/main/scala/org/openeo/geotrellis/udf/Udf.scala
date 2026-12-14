@@ -777,15 +777,24 @@ object Udf {
       })
     }, preservesPartitioning = newLayout.isEmpty)
 
+    // A UDF that drops the time dimension labels its result with the window start,
+    // which can be before the first input time step (like in the Python runtime).
+    val minInstant: Long = temporalWindows
+      .map(tw => math.min(bounds.minKey.instant, tw.windowStart(bounds.minKey.instant)))
+      .getOrElse(bounds.minKey.instant)
+
     if (newLayout.isDefined) {
       val newLayoutVal = newLayout.get._1
       val newBounds: TileBounds = newLayoutVal.mapTransform(newLayoutVal.extent)
-      val oldBounds = layer.metadata.bounds
-      val minSTK = SpaceTimeKey(newBounds.colMin, newBounds.rowMin, oldBounds.get.minKey.instant)
-      val maxSTK = SpaceTimeKey(newBounds.colMax, newBounds.rowMax, oldBounds.get.maxKey.instant)
+      val minSTK = SpaceTimeKey(newBounds.colMin, newBounds.rowMin, minInstant)
+      val maxSTK = SpaceTimeKey(newBounds.colMax, newBounds.rowMax, bounds.maxKey.instant)
       return (ContextRDD(result, layer.metadata.copy(layout=newLayoutVal, bounds=Bounds(minSTK, maxSTK))), newLayout.get._2)  // TODO: Update extent
     }
-    (ContextRDD(result, layer.metadata), bandNames)
+    val updatedMetadata =
+      if (minInstant < bounds.minKey.instant)
+        layer.metadata.copy(bounds = Bounds(SpaceTimeKey(bounds.minKey.col, bounds.minKey.row, minInstant), bounds.maxKey))
+      else layer.metadata
+    (ContextRDD(result, updatedMetadata), bandNames)
   }
 
   val DEFAULT_MAX_MEMORY_BYTES = 1024L * 1024L * 1024L
