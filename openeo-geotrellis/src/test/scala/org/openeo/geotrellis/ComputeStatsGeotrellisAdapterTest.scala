@@ -508,4 +508,27 @@ class ComputeStatsGeotrellisAdapterTest() {
 
     assertTrue(stats.isEmpty)
   }
+
+  @Test
+  def testHandlingOfEmptyGeometriesInMemoryAndParquet(): Unit = {
+    val from_date = "2017-01-01T00:00:00Z"
+    val to_date = "2017-03-10T00:00:00Z"
+    val cube = buildCubeRdd(ZonedDateTime.parse(from_date), ZonedDateTime.parse(to_date))
+    val emptyGeom = MultiPolygon(polygon1).buffer(-10)
+    val adapter = new ComputeStatsGeotrellisAdapter("unused", "unused")
+
+    for (polygons <- Seq(ProjectedPolygons(Array.empty[Geometry], LatLng), ProjectedPolygons(Array(emptyGeom), LatLng))) {
+      val df = adapter.compute_generic_timeseries_dataframe_from_datacube("mean", cube, polygons)
+      assertEquals(0L, df.count())
+      assertEquals(Seq("date", "feature_index"), df.columns.take(2).toSeq)
+
+      val outDir = java.nio.file.Files.createTempDirectory("empty_polygons_parquet_")
+      try {
+        adapter.compute_generic_timeseries_from_datacube("mean", cube, polygons, outDir.toString, "parquet", "file")
+        assertTrue(java.nio.file.Files.exists(outDir.resolve("_SUCCESS")))
+      } finally {
+        org.apache.commons.io.FileUtils.deleteDirectory(outDir.toFile)
+      }
+    }
+  }
 }
