@@ -69,10 +69,21 @@ class ZarrOptions extends FormatOptions {
   var shard: Option[ShardInfo] = Option.empty
 
   /**
-   * Result of the shard that initialised the store; if set, this shard validates against it instead of initialising.
-   * Driver side only: it is not meant to be shipped to executors.
+   * Result of the shard (or [[ZarrWriter.initZarr]] call) that initialised the store; if set, this shard validates
+   * against it instead of initialising. Driver side only: it is not meant to be shipped to executors.
    */
   @transient var reference: Option[ZarrShardResult] = Option.empty
+
+  /**
+   * Pre-known global time axis (sorted distinct epoch milliseconds) for sharded writes.
+   * When set on [[ZarrWriter.initZarr]], shards write directly to their final shard coordinates without staging.
+   * Driver side only: it is not meant to be shipped to executors.
+   */
+  @transient var timeAxis: Option[Array[Long]] = Option.empty
+
+  def setShardPlan(plan: ShardPlan): Unit = {
+    shardPlan = Option(plan)
+  }
 
   def setShard(plan: ShardPlan, shardInfo: ShardInfo): Unit = {
     shardPlan = Option(plan)
@@ -81,6 +92,20 @@ class ZarrOptions extends FormatOptions {
 
   def setReference(result: ZarrShardResult): Unit = {
     reference = Option(result)
+  }
+
+  def setTimeAxis(instants: Array[Long]): Unit = {
+    if (instants == null || instants.isEmpty) {
+      throw new IllegalArgumentException("save_result zarr: timeAxis must not be empty")
+    }
+    timeAxis = Some(instants.distinct.sorted)
+  }
+
+  def setTimeAxis(instants: util.List[java.lang.Long]): Unit = {
+    if (instants == null || instants.isEmpty) {
+      throw new IllegalArgumentException("save_result zarr: timeAxis must not be empty")
+    }
+    timeAxis = Some(instants.asScala.map(_.longValue()).distinct.sorted.toArray)
   }
 
   def setBands(nBands: Int, names: util.ArrayList[String]): Unit = {

@@ -8,6 +8,7 @@ import geotrellis.layer.{KeyBounds, LayoutDefinition, SpaceTimeKey}
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.raster.{CellSize, BitArrayTile, ByteArrayTile, DoubleArrayTile, FloatArrayTile, FloatConstantNoDataCellType, IntArrayTile, IntUserDefinedNoDataCellType, MultibandTile, NoNoData, ShortArrayTile, Tile, TileLayout, UByteArrayTile, UShortArrayTile}
 import geotrellis.spark._
+import geotrellis.spark.partition.SpacePartitioner
 import geotrellis.spark.testkit.TileLayerRDDBuilders
 import geotrellis.vector.{Extent, ProjectedExtent}
 import org.apache.spark.{SparkConf, SparkContext}
@@ -20,7 +21,7 @@ import org.junit.jupiter.params.provider.CsvSource
 import org.openeo.geotrellis.file.{FixedFeaturesOpenSearchClient, PyramidFactory}
 import org.openeo.geotrellis.sharding.{ShardInfo, ShardPlan, ShardPlanner}
 import org.openeo.geotrellis.{LayerFixtures, PixelType, ProjectedPolygons, zarr}
-import org.openeo.geotrelliscommon.DataCubeParameters
+import org.openeo.geotrelliscommon.{DataCubeParameters, SparseSpaceTimePartitioner}
 import org.openeo.opensearch.OpenSearchResponses
 import org.slf4j.{Logger, LoggerFactory}
 
@@ -986,5 +987,188 @@ class ZarrWriterTest {
       util.Arrays.asList("time", "y", "x"), 32767.0, innerChunks = Some(util.Arrays.asList(1, 32, 32)))
     // 2 temporal shards x 2 y-shards x 1 x-shard = 4 shard files total
     assertEquals(Set("0/0/0", "0/1/0", "1/0/0", "1/1/0"), listChunkFiles(shardedFile, "rect"))
+  }
+
+  /** Builds a multi-orbit-like cube where each of the 4 shards has a different subset of dates (including an empty shard). */
+  private def disjointDatesCube(dates: Seq[ZonedDateTime]): (MultibandTileLayerRDD[SpaceTimeKey], ShardPlan) = {
+    // 4x4 chunks of 64 pixels of 2 meter -> 2x2 shards of 128 pixels
+    val extent = Extent(564388, 6659412, 564388 + 512, 6659412 + 512)
+    val base = LayerFixtures.randomNoiseLayer(PixelType.Float, extent, CRS.fromName("EPSG:3857"), dates = Some(dates.toList))
+    val plan = ShardPlanner.planShards(base.metadata, null, 128)
+    assertEquals(4, plan.shardCount)
+    val datesByShard: Map[Int, Set[Long]] = Map(
+      0 -> Set(dates(0).toInstant.toEpochMilli, dates(3).toInstant.toEpochMilli),
+      1 -> Set(dates(1).toInstant.toEpochMilli, dates(4).toInstant.toEpochMilli),
+      2 -> Set.empty[Long], // empty shard
+      3 -> Set(dates(1).toInstant.toEpochMilli, dates(2).toInstant.toEpochMilli)
+    )
+    val shardBounds = plan.shards.asScala.map(s => s.index -> s.tileBounds).toMap
+    val filtered = base.filter { case (k, _) =>
+      shardBounds.exists { case (idx, bounds) =>
+        bounds.contains(k.col, k.row) && datesByShard(idx).contains(k.instant)
+      }
+    }
+    (ContextRDD(filtered, base.metadata), plan)
+  }
+
+  @Test
+  def testStagedShardedWriteAssemblesDisjointTimeAxes(@TempDir tempDir: Path): Unit = {
+    val d0 = ZonedDateTime.parse("1990-01-02T00:00:00Z")
+    val dates = Seq(d0, d0.plusDays(1), d0.plusDays(2), d0.plusDays(4), d0.plusDays(7))
+    val (full, plan) = disjointDatesCube(dates)
+
+    val singleFile = Files.createDirectories(tempDir.resolve("single")).resolve("disjoint.zarr").toString
+    val singleOpts = new ZarrOptions
+    singleOpts.setShardSize(128, 128)
+    zarr.ZarrWriter.saveZarr(full, singleFile, singleOpts)
+
+    val shardedFile = Files.createDirectories(tempDir.resolve("sharded")).resolve("disjoint.zarr").toString
+    val initOpts = new ZarrOptions
+    initOpts.setShardPlan(plan)
+    val init = zarr.ZarrWriter.initZarr(full.metadata, shardedFile, initOpts)
+    assertTrue(init.initialisedOutput)
+    assertTrue(init.isStaged)
+    assertTrue(Files.exists(Paths.get(shardedFile, zarr.ZarrWriter.StagingDirName)))
+
+    val cachedBefore = ZarrWriterTest.sc.getPersistentRDDs.keySet
+    val results = plan.shards.asScala.map { shard =>
+      val opts = new ZarrOptions
+      opts.setShard(plan, shard)
+      opts.setReference(init)
+      zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, shard, shardLocalLayout = true), shardedFile, opts)
+    }.toList
+    assertTrue(ZarrWriterTest.sc.getPersistentRDDs.keySet.subsetOf(cachedBefore), "staged shards must not leave cached RDDs behind")
+    assertEquals(0L, results(2).tilesWritten)
+    assertEquals(0, results(2).timeAxis.length)
+    assertEquals(2, results(0).timeAxis.length)
+    assertEquals(2, results(1).timeAxis.length)
+    assertEquals(2, results(3).timeAxis.length)
+
+    // Finalizing staged store without shard results must fail loudly
+    assertThrows(classOf[IllegalStateException], () => zarr.ZarrWriter.finalizeZarr(shardedFile, init))
+
+    zarr.ZarrWriter.finalizeZarr(shardedFile, init, results.asJava)
+    assertFalse(Files.exists(Paths.get(shardedFile, zarr.ZarrWriter.StagingDirName)), "staging dir must be removed on finalize")
+    assertSameStore(Paths.get(singleFile), Paths.get(shardedFile))
+    assertRoundTripEquals(singleFile, shardedFile, "disjoint")
+  }
+
+  @Test
+  def testDirectInitWithKnownTimeAxisAndDisjointShards(@TempDir tempDir: Path): Unit = {
+    val d0 = ZonedDateTime.parse("1990-01-02T00:00:00Z")
+    val dates = Seq(d0, d0.plusDays(1), d0.plusDays(2), d0.plusDays(4), d0.plusDays(7))
+    val (full, plan) = disjointDatesCube(dates)
+
+    // Without a sparse partitioner and with multiple instants, knownTimeAxis is None
+    assertEquals(None, ShardPlanner.knownTimeAxis(full, plan))
+
+    // With a single-instant KeyBounds, knownTimeAxis derives the instant without a partitioner
+    val singleInstantBounds = KeyBounds(SpaceTimeKey(0, 0, d0.toInstant.toEpochMilli), SpaceTimeKey(3, 3, d0.toInstant.toEpochMilli))
+    val singleInstantRdd = ContextRDD(full, full.metadata.copy(bounds = singleInstantBounds))
+    assertArrayEquals(Array(d0.toInstant.toEpochMilli), ShardPlanner.knownTimeAxis(singleInstantRdd, plan).get)
+
+    // Attach a SparseSpaceTimePartitioner (like FileLayerProvider does)
+    val allKeys = full.keys.collect()
+    val indices = allKeys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = 4)).distinct.sorted
+    val sparsePartitioner = SpacePartitioner(full.metadata.bounds)(SpaceTimeKey.Boundable, scala.reflect.ClassTag(classOf[SpaceTimeKey]),
+      new SparseSpaceTimePartitioner(indices, indexReduction = 4, theKeys = Some(allKeys)))
+    val sparseFull = ContextRDD(full.partitionBy(sparsePartitioner), full.metadata)
+
+    val known = ShardPlanner.knownTimeAxis(sparseFull, plan)
+    assertTrue(known.isDefined)
+    assertArrayEquals(dates.map(_.toInstant.toEpochMilli).toArray, known.get)
+
+    // Temporal KeyBounds narrowing (e.g. filter_temporal) narrows knownTimeAxis
+    val narrowedBounds = KeyBounds(SpaceTimeKey(0, 0, dates(1).toInstant.toEpochMilli), SpaceTimeKey(3, 3, dates(3).toInstant.toEpochMilli))
+    val narrowedRdd = ContextRDD(sparseFull, sparseFull.metadata.copy(bounds = narrowedBounds))
+    assertArrayEquals(Array(dates(1), dates(2), dates(3)).map(_.toInstant.toEpochMilli), ShardPlanner.knownTimeAxis(narrowedRdd, plan).get)
+
+    // Spatial crop narrowing (e.g. filter_bbox on shard 0 only) narrows knownTimeAxis to shard 0's dates
+    val shard0Plan = ShardPlanner.planShards(sparseFull.metadata, plan.shards.get(0).extent, 64)
+    assertArrayEquals(Array(dates(0), dates(3)).map(_.toInstant.toEpochMilli), ShardPlanner.knownTimeAxis(sparseFull, shard0Plan).get)
+
+    // Write sharded in direct mode using knownTimeAxis
+    val singleFile = Files.createDirectories(tempDir.resolve("single")).resolve("direct.zarr").toString
+    val singleOpts = new ZarrOptions
+    singleOpts.setShardSize(128, 128)
+    zarr.ZarrWriter.saveZarr(full, singleFile, singleOpts)
+
+    val shardedFile = Files.createDirectories(tempDir.resolve("sharded")).resolve("direct.zarr").toString
+    val initOpts = new ZarrOptions
+    initOpts.setShardPlan(plan)
+    initOpts.setTimeAxis(known.get)
+    val init = zarr.ZarrWriter.initZarr(sparseFull.metadata, shardedFile, initOpts)
+    assertTrue(init.initialisedOutput)
+    assertFalse(init.isStaged)
+    assertFalse(Files.exists(Paths.get(shardedFile, zarr.ZarrWriter.StagingDirName)))
+
+    val results = plan.shards.asScala.map { shard =>
+      val opts = new ZarrOptions
+      opts.setShard(plan, shard)
+      opts.setReference(init)
+      zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, shard, shardLocalLayout = true), shardedFile, opts)
+    }.toList
+    zarr.ZarrWriter.finalizeZarr(shardedFile, init, results.asJava)
+
+    assertSameStore(Paths.get(singleFile), Paths.get(shardedFile))
+    assertRoundTripEquals(singleFile, shardedFile, "direct")
+  }
+
+  @Test
+  def testStagedShardedWriteWithNegativeEpochTimestamp(@TempDir tempDir: Path): Unit = {
+    val dates = Seq(
+      ZonedDateTime.parse("1969-12-25T00:00:00Z"),
+      ZonedDateTime.parse("1970-01-01T00:00:00Z"),
+      ZonedDateTime.parse("1990-01-02T00:00:00Z"),
+      ZonedDateTime.parse("1990-01-05T00:00:00Z"),
+      ZonedDateTime.parse("1990-01-09T00:00:00Z")
+    )
+    val (full, plan) = disjointDatesCube(dates)
+
+    val singleFile = Files.createDirectories(tempDir.resolve("single")).resolve("neg.zarr").toString
+    val singleOpts = new ZarrOptions
+    singleOpts.setShardSize(128, 128)
+    zarr.ZarrWriter.saveZarr(full, singleFile, singleOpts)
+
+    val shardedFile = Files.createDirectories(tempDir.resolve("sharded")).resolve("neg.zarr").toString
+    val initOpts = new ZarrOptions
+    initOpts.setShardPlan(plan)
+    val init = zarr.ZarrWriter.initZarr(full.metadata, shardedFile, initOpts)
+    val results = plan.shards.asScala.map { shard =>
+      val opts = new ZarrOptions
+      opts.setShard(plan, shard)
+      opts.setReference(init)
+      zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, shard, shardLocalLayout = false), shardedFile, opts)
+    }.toList
+    zarr.ZarrWriter.finalizeZarr(shardedFile, init, results.asJava)
+
+    assertSameStore(Paths.get(singleFile), Paths.get(shardedFile))
+    assertRoundTripEquals(singleFile, shardedFile, "neg")
+  }
+
+  @Test
+  def testAbortZarrRemovesUnfinalizedDirectory(@TempDir tempDir: Path): Unit = {
+    val full = LayerFixtures.randomNoiseLayer(PixelType.Float, Extent(564388, 6659412, 564388 + 256, 6659412 + 256), CRS.fromName("EPSG:3857"),
+      dates = Some(List(ZonedDateTime.parse("1990-01-02T00:00:00Z"), ZonedDateTime.parse("1990-01-04T00:00:00Z"))))
+    val plan = ShardPlanner.planShards(full.metadata, null, 128)
+    val shardedFile = (tempDir / "aborted.zarr").toString()
+    val initOpts = new ZarrOptions
+    initOpts.setShardPlan(plan)
+    zarr.ZarrWriter.initZarr(full.metadata, shardedFile, initOpts)
+    assertTrue(Files.exists(Paths.get(shardedFile)))
+    zarr.ZarrWriter.abortZarr(shardedFile)
+    assertFalse(Files.exists(Paths.get(shardedFile)))
+  }
+
+  @Test
+  def testStagedModeRejectsTemporalSharding(@TempDir tempDir: Path): Unit = {
+    val full = LayerFixtures.randomNoiseLayer(PixelType.Float, Extent(564388, 6659412, 564388 + 256, 6659412 + 256), CRS.fromName("EPSG:3857"),
+      dates = Some(List(ZonedDateTime.parse("1990-01-02T00:00:00Z"), ZonedDateTime.parse("1990-01-04T00:00:00Z"))))
+    val plan = ShardPlanner.planShards(full.metadata, null, 128)
+    val shardedFile = (tempDir / "staged_temp.zarr").toString()
+    val initOpts = new ZarrOptions
+    initOpts.setShardPlan(plan)
+    initOpts.setShardSize(2, 128, 128)
+    assertThrows(classOf[IllegalArgumentException], () => zarr.ZarrWriter.initZarr(full.metadata, shardedFile, initOpts))
   }
 }

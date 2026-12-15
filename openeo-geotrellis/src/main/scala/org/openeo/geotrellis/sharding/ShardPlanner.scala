@@ -1,9 +1,11 @@
 package org.openeo.geotrellis.sharding
 
-import geotrellis.layer.{LayoutDefinition, TileLayerMetadata}
+import geotrellis.layer.{KeyBounds, LayoutDefinition, SpaceTimeKey, TileLayerMetadata}
 import geotrellis.raster.GridBounds
+import geotrellis.spark.MultibandTileLayerRDD
 import geotrellis.vector.Extent
 import org.openeo.geotrellis.GeneralUtils.gridBoundsFor
+import org.openeo.geotrellis.OpenEOProcesses
 
 object ShardPlanner {
 
@@ -76,6 +78,43 @@ object ShardPlanner {
       Some((math.rint(rowOffset).toInt, math.rint(colOffset).toInt))
     } else {
       None
+    }
+  }
+
+  /**
+   * Returns the sorted distinct instants (epoch milliseconds) of `rdd` without running a Spark job, when they can be
+   * determined reliably from the partitioner's sparse key list or from single-instant key bounds.
+   * Returns `None` when the instants can only be discovered by computing the shards.
+   */
+  def knownTimeAxis(rdd: MultibandTileLayerRDD[SpaceTimeKey], plan: ShardPlan): Option[Array[Long]] = {
+    val keyBounds: Option[KeyBounds[SpaceTimeKey]] = rdd.metadata.bounds match {
+      case kb: KeyBounds[SpaceTimeKey] => Some(kb)
+      case _ => None
+    }
+    val offset = plan.tileOffset(rdd.metadata.layout)
+
+    OpenEOProcesses.findPartitionerKeys(rdd) match {
+      case Some(keys) if keys.nonEmpty =>
+        val filtered = keys.filter { k =>
+          val inBounds = keyBounds.forall { kb =>
+            k.instant >= kb.minKey.instant && k.instant <= kb.maxKey.instant &&
+              k.col >= kb.minKey.col && k.col <= kb.maxKey.col &&
+              k.row >= kb.minKey.row && k.row <= kb.maxKey.row
+          }
+          val inPlan = offset.forall { case (rowOffset, colOffset) =>
+            val globalCol = k.col + colOffset
+            val globalRow = k.row + rowOffset
+            globalCol >= 0 && globalCol < plan.tileGridCols && globalRow >= 0 && globalRow < plan.tileGridRows
+          }
+          inBounds && inPlan
+        }
+        val instants = filtered.map(_.temporalKey.instant).distinct.sorted
+        if (instants.nonEmpty) Some(instants) else None
+
+      case _ =>
+        keyBounds.collect {
+          case kb if kb.minKey.instant == kb.maxKey.instant => Array(kb.minKey.instant)
+        }
     }
   }
 }
