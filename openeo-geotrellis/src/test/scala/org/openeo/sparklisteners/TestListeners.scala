@@ -143,13 +143,39 @@ class TestListeners extends LocalSparkContext {
     assertTrue(isUnexpectedExecutorLoss(null))
   }
 
+  @Test
+  def testBoundedStageTrackingAcrossManyShards(): Unit = {
+    val listener = new BatchJobProgressListener(maxTrackedStages = 10)
+    val startedAt = System.currentTimeMillis()
+    listener.onExecutorAdded(SparkListenerExecutorAdded(
+      startedAt,
+      "executor-1",
+      new ExecutorInfo("localhost", 1, Map.empty[String, String])
+    ))
+
+    var expectedTotalRuntime = 0L
+    for (stageId <- 1 to 50) {
+      val duration = 100L + stageId * 10L
+      expectedTotalRuntime += duration
+      val stageInfo = buildStageInfo(startedAt, duration, stageId = stageId)
+      callStageCallback(listener, "onStageCompleted", "org.apache.spark.scheduler.SparkListenerStageCompleted", stageInfo)
+    }
+
+    assertEquals(10, listener.trackedStageCount)
+    assertEquals(50, listener.totalCompletedStages)
+    assertEquals(expectedTotalRuntime, ExecutionMetrics.get.totalStageRuntimeMillis)
+    // Must not throw IndexOutOfBoundsException even when top 10 stages < 80% of total runtime
+    listener.onApplicationEnd(SparkListenerApplicationEnd(startedAt + expectedTotalRuntime))
+    assertEquals(expectedTotalRuntime, ExecutionMetrics.get.totalStageRuntimeMillis)
+  }
+
   private def stageInfoDefault(methodName: String): Any = {
     val stageInfoCompanion = Class.forName("org.apache.spark.scheduler.StageInfo$")
     val module = stageInfoCompanion.getField("MODULE$").get(null)
     stageInfoCompanion.getMethod(methodName).invoke(module)
   }
 
-  private def buildStageInfo(startedAt: Long, durationMillis: Long): AnyRef = {
+  private def buildStageInfo(startedAt: Long, durationMillis: Long, stageId: Int = 1): AnyRef = {
     val taskMetricsClass = Class.forName("org.apache.spark.executor.TaskMetrics")
     val taskMetrics = taskMetricsClass.getDeclaredConstructor().newInstance()
     taskMetricsClass.getMethod("setExecutorRunTime", classOf[Long]).invoke(taskMetrics, Long.box(durationMillis))
@@ -159,7 +185,7 @@ class TestListeners extends LocalSparkContext {
       .getConstructors
       .head
       .newInstance(
-        Int.box(1),
+        Int.box(stageId),
         Int.box(0),
         "test-stage",
         Int.box(1),
