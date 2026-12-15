@@ -355,6 +355,23 @@ object TileRDDReproject {
   }
 
   /**
+   * Clamps negative spatial key coordinates in bounds to 0 (or returns EmptyBounds if maxKey itself is negative).
+   * Z-order curve indices (Z2/Z3) encode negative coordinates as large unsigned integers, causing ZRange bounds checks
+   * to fail when constructing a SpacePartitioner. Negative target keys are subsequently filtered by callers.
+   */
+  private[reproject] def clampNegativeSpatialBounds[K: SpatialComponent: Boundable](bounds: Bounds[K]): Bounds[K] = bounds match {
+    case KeyBounds(minKey, maxKey) =>
+      val minSpatial = minKey.getComponent[SpatialKey]
+      val maxSpatial = maxKey.getComponent[SpatialKey]
+      if (maxSpatial.col < 0 || maxSpatial.row < 0) EmptyBounds
+      else if (minSpatial.col < 0 || minSpatial.row < 0) {
+        val clampedMin = minKey.setComponent[SpatialKey](SpatialKey(math.max(0, minSpatial.col), math.max(0, minSpatial.row)))
+        KeyBounds(clampedMin, maxKey)
+      } else bounds
+    case EmptyBounds => EmptyBounds
+  }
+
+  /**
    * When downsampling significantly (e.g. 20m to 500m), the number of output tiles is much smaller than the number of
    * input tiles. Keeping the input partition count then results in a lot of (nearly) empty partitions for this and all
    * subsequent stages, see https://github.com/Open-EO/openeo-geotrellis-extensions/issues/508.
@@ -366,7 +383,7 @@ object TileRDDReproject {
    *
    * The given partitioner is in the target layout already, its keys are not remapped.
    */
-  private[reproject] def adaptPartitionerToDownsampling[K: Boundable: ClassTag](
+  private[reproject] def adaptPartitionerToDownsampling[K: SpatialComponent: Boundable: ClassTag](
     partitioner: Option[Partitioner],
     sourceNumPartitions: Int,
     tileCountRatio: Double,
@@ -379,14 +396,17 @@ object TileRDDReproject {
     val proposedNumPartitions = math.max(1, math.ceil(sourceNumPartitions * tileCountRatio).toInt)
     if (currentNumPartitions <= 2 * proposedNumPartitions) return partitioner
 
+    val nonNegativeBounds = clampNegativeSpatialBounds(targetBounds)
+
     //TODO: check if this still honors the original contract
     val adapted: Partitioner = partitioner match {
       case Some(spacePartitioner: SpacePartitioner[K] @unchecked) =>
-        SpacePartitioner(targetBounds)(implicitly, implicitly, spacePartitioner.index)
+        if (nonNegativeBounds.isEmpty) return partitioner
+        SpacePartitioner(nonNegativeBounds)(implicitly, implicitly, spacePartitioner.index)
       case _ => new HashPartitioner(proposedNumPartitions)
     }
 
-    if (adapted.numPartitions * 2 <= currentNumPartitions) {
+    if (adapted.numPartitions > 0 && adapted.numPartitions * 2 <= currentNumPartitions) {
       logger.info(s"Downsampling during reproject (target/source tile count ratio: $tileCountRatio): reducing " +
         s"partitions from $currentNumPartitions to ${adapted.numPartitions} (proposed: $proposedNumPartitions)")
       Some(adapted)
@@ -406,28 +426,32 @@ object TileRDDReproject {
   /**
    * Converts a partitioner of the source layout to the target layout: a SpacePartitioner gets its sparse keys remapped
    * (keys with negative coordinates are dropped and logged, they are filtered from the result) and is rebuilt on the
-   * target bounds. Other partitioners are returned as-is.
+   * target bounds (with negative spatial bounds clamped to 0). Other partitioners are returned as-is.
    *
    * @param indexReductionIncrease number of bits to add to the index reduction of the index, see [[indexReductionIncrease]]
    */
-  private[geotrellis] def partitionerToTargetLayout[K: Boundable: ClassTag](partitioner: Partitioner,
-                                                                           remapSpatialKey: SpatialKey => Iterable[SpatialKey],
-                                                                           targetBounds: Bounds[K],
-                                                                           indexReductionIncrease: Int = 0): Partitioner = partitioner match {
-    case spacePartitioner: SpacePartitioner[K @unchecked] if targetBounds.nonEmpty =>
-      val negativeKeys = scala.collection.mutable.Set[SpatialKey]()
-      val remapNonNegative: SpatialKey => Iterable[SpatialKey] = key => {
-        val (nonNegative, negative) = remapSpatialKey(key).partition(k => k.col >= 0 && k.row >= 0)
-        negativeKeys ++= negative
-        nonNegative
-      }
-      val targetIndex = retargetPartitionerIndex(spacePartitioner.index, remapNonNegative, indexReductionIncrease)
-      if (negativeKeys.nonEmpty) {
-        logger.warn(s"Dropping ${negativeKeys.size} target keys with negative coordinates (e.g. ${negativeKeys.head}) from " +
-          s"the keys of ${spacePartitioner.index}; their tiles are filtered from the result")
-      }
-      SpacePartitioner(targetBounds)(implicitly, implicitly, targetIndex)
-    case other => other
+  private[geotrellis] def partitionerToTargetLayout[K: SpatialComponent: Boundable: ClassTag](partitioner: Partitioner,
+                                                                                             remapSpatialKey: SpatialKey => Iterable[SpatialKey],
+                                                                                             targetBounds: Bounds[K],
+                                                                                             indexReductionIncrease: Int = 0): Partitioner = {
+    val nonNegativeBounds = clampNegativeSpatialBounds(targetBounds)
+    partitioner match {
+      case spacePartitioner: SpacePartitioner[K @unchecked] if nonNegativeBounds.nonEmpty =>
+        val negativeKeys = scala.collection.mutable.Set[SpatialKey]()
+        val remapNonNegative: SpatialKey => Iterable[SpatialKey] = key => {
+          val (nonNegative, negative) = remapSpatialKey(key).partition(k => k.col >= 0 && k.row >= 0)
+          negativeKeys ++= negative
+          nonNegative
+        }
+        val targetIndex = retargetPartitionerIndex(spacePartitioner.index, remapNonNegative, indexReductionIncrease)
+        if (negativeKeys.nonEmpty) {
+          logger.warn(s"Dropping ${negativeKeys.size} target keys with negative coordinates (e.g. ${negativeKeys.head}) from " +
+            s"the keys of ${spacePartitioner.index}; their tiles are filtered from the result")
+        }
+        val adapted = SpacePartitioner(nonNegativeBounds)(implicitly, implicitly, targetIndex)
+        if (adapted.numPartitions > 0) adapted else spacePartitioner
+      case other => other
+    }
   }
 
   /**
