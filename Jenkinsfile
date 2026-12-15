@@ -220,7 +220,8 @@ void buildIt(skipTests = false, skipSentinelHubTests = false){
                         [$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'SentinelHubBatchS3'],
                         [$class: 'UsernamePasswordMultiBinding', credentialsId: 'SentinelHubGeodatadev', usernameVariable: 'SENTINELHUB_CLIENT_ID', passwordVariable: 'SENTINELHUB_CLIENT_SECRET']
                 ]) {
-                    def buildInfoSAS = rtMavenSAS.run pom: 'pom.xml', goals: "-T 2 -P default,wmts clean install${mavenOpts}"
+                    def goals = ('-T 2 -P default,wmts clean install' + mavenOpts).toString()
+                    def buildInfoSAS = rtMavenSAS.run pom: 'pom.xml', goals: goals
                     try {
                         if (rtMavenSAS.deployer.deployArtifacts)
                             serverSAS.publishBuildInfo buildInfoSAS
@@ -229,13 +230,14 @@ void buildIt(skipTests = false, skipSentinelHubTests = false){
                     }
                 }
             } catch(err){
+                echo "Build failed: ${err}"
                 notification.fail()
 
                 throw err
             }
             finally {
                 if (!skipTests) {
-                    junit '*/target/*-reports/*.xml'
+                    junit allowEmptyResults: true, testResults: '*/target/*-reports/*.xml'
                 }
                 sh "chown -R jenkins:vito ."
                 sh "chown -R jenkins:vito /localdata/M2"
