@@ -1,7 +1,7 @@
 package org.openeo.geotrellis.layers.provider
 
 import cats.data.NonEmptyList
-import geotrellis.raster.{GridExtent, RasterSource}
+import geotrellis.raster.{CellType, DoubleConstantNoDataCellType, GridExtent, RasterSource}
 import org.openeo.geotrellis.layers.raster_source.IndexedRasterSource
 
 import java.net.URI
@@ -42,6 +42,7 @@ object TestMultibandRasterSourceProvider {
 
   private val physicalSources = new ConcurrentHashMap[String, RasterSource]()
   private val openCounts = new ConcurrentHashMap[String, AtomicInteger]()
+  @volatile var sourceCellType: CellType = DoubleConstantNoDataCellType
 
   /** `test-multiband://<sceneId>#band=<physicalBandIndex>` */
   def href(sceneId: String, physicalBandIndex: Int): URI = URI.create(s"test-multiband://$sceneId#band=$physicalBandIndex")
@@ -59,6 +60,7 @@ object TestMultibandRasterSourceProvider {
   def reset(): Unit = {
     physicalSources.clear()
     openCounts.clear()
+    sourceCellType = DoubleConstantNoDataCellType
     ConstantMultibandRasterSource.resetReadCalls()
   }
 
@@ -71,7 +73,7 @@ object TestMultibandRasterSourceProvider {
   private def openScene(sceneId: String, gridExtent: GridExtent[Long], crs: geotrellis.proj4.CRS, bandValues: Seq[Double]): RasterSource =
     physicalSources.computeIfAbsent(sceneId, _ => {
       openCounts.computeIfAbsent(sceneId, _ => new AtomicInteger(0)).incrementAndGet()
-      ConstantMultibandRasterSource(sceneId, gridExtent, crs, bandValues)
+      ConstantMultibandRasterSource(sceneId, gridExtent, crs, bandValues, sourceCellType)
     })
 }
 

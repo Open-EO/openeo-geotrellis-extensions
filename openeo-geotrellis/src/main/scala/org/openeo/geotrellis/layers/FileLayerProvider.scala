@@ -1109,15 +1109,16 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     }
 
     // Each run of consecutive present bands becomes a single selection of the shared source, so that
-    // BandCompositeRasterSource reads (and transforms) those bands together; missing bands break a run.
-    def bandRuns(bandIndicesInSource: Seq[Int]): Seq[Option[Seq[Int]]] = {
+    // BandCompositeRasterSource reads (and transforms) those bands together; missing bands break a run
+    // and retain their own requested band name for placeholder creation.
+    def bandRuns(bandIndicesInSource: Seq[Int]): Seq[Either[String, Seq[Int]]] = {
       val remainingBands = bandIndicesInSource.iterator
-      val runs = mutable.ArrayBuffer[Option[mutable.ArrayBuffer[Int]]]()
-      bandContexts.foreach {
-        case None => runs += None
-        case Some(_) => runs.lastOption match {
-          case Some(Some(run)) => run += remainingBands.next()
-          case _ => runs += Some(mutable.ArrayBuffer(remainingBands.next()))
+      val runs = mutable.ArrayBuffer[Either[String, mutable.ArrayBuffer[Int]]]()
+      bandContexts.zip(bandNames).foreach {
+        case (None, bandName) => runs += Left(bandName)
+        case (Some(_), _) => runs.lastOption match {
+          case Some(Right(run)) => run += remainingBands.next()
+          case _ => runs += Right(mutable.ArrayBuffer(remainingBands.next()))
         }
       }
       runs.toSeq.map(_.map(_.toSeq))
@@ -1148,23 +1149,29 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       (source, usesPredefinedExtent)
     }
 
-    val sourcesWithExtentPolicy: Seq[(Option[RasterSource], Boolean)] = multibandResult match {
+    case class SourceEntry(source: Option[RasterSource], context: Option[BandContext], bandName: String,
+                           usesPredefinedExtent: Boolean)
+
+    val sourceEntries: Seq[SourceEntry] = multibandResult match {
       case Some((provider, source, bandIndicesInSource)) =>
         val usesPredefinedExtent = provider.usePredefinedExtent(bandContexts.flatten.head.definition)
-        bandRuns(bandIndicesInSource).map { run =>
-          (run.map(bands => BandSelectionRasterSource(source, bands): RasterSource), usesPredefinedExtent)
+        bandRuns(bandIndicesInSource).map {
+          case Right(bands) => SourceEntry(Some(BandSelectionRasterSource(source, bands)), None, "", usesPredefinedExtent)
+          case Left(bandName) => SourceEntry(None, None, bandName, usesPredefinedExtent)
         }
-      case None => bandContexts.map {
-        case Some(context) => perBandSource(context)
-        case None => (None, false)
+      case None => bandContexts.zip(bandNames).map {
+        case (Some(context), bandName) =>
+          val (source, usesPredefinedExtent) = perBandSource(context)
+          SourceEntry(source, Some(context), bandName, usesPredefinedExtent)
+        case (None, bandName) => SourceEntry(None, None, bandName, usesPredefinedExtent = false)
       }
     }
 
-    val rasterSources: Seq[Option[RasterSource]] = sourcesWithExtentPolicy.map(_._1)
+    val rasterSources: Seq[Option[RasterSource]] = sourceEntries.map(_.source)
     // Some providers cannot align to the target grid and ask for the feature grid instead (e.g. NetCDF
     // without UCAR or JPEG without a cloud mask).
     val predefinedExtent: Option[GridExtent[Long]] =
-      featureExtentInLayout.filter(_ => sourcesWithExtentPolicy.exists(_._2))
+      featureExtentInLayout.filter(_ => sourceEntries.exists(_.usesPredefinedExtent))
 
     if (rasterSources.isEmpty) {
       logger.warn(s"Excluding item ${feature.id} with available assets ${feature.links.map(_.title).mkString("(", ", ", ")")}")
@@ -1191,6 +1198,10 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       // Lazy: a fully available feature needs no placeholder grid and must not open an imagery header for it.
       lazy val gridExtent: GridExtent[Long] = placeholderGridExtent.getOrElse(return None)
 
+      def isMetadataBand(context: Option[BandContext], bandName: String): Boolean =
+        context.exists(c => SentinelXmlMetadataRasterSourceProvider.canProcess(c.definition)) ||
+          SentinelXmlMetadataRasterSourceProvider.metadataBandNames.contains(bandName)
+
       // A provider computing a band (e.g. angles from metadata) decides its placeholder cell type, so that a missing
       // asset or soft error does not turn e.g. a float angle band into integer NoData.
       def placeholderCellType(context: Option[BandContext], bandName: String): Option[CellType] =
@@ -1200,13 +1211,17 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
 
       // Band names come from the request rather than from the resolved asset: a requested metadata band
       // "granule_metadata##N" resolves to an asset whose band name omits the "##N" suffix.
-      val sources = NonEmptyList.fromListUnsafe(rasterSources.zip(bandContexts).zip(bandNames).toList)
+      val sources = NonEmptyList.fromListUnsafe(sourceEntries.toList)
         .map {
-          case ((Some(rasterSource), _), _) => rasterSource
-          case ((None, context), bandName) => placeholderCellType(context, bandName) match {
-            case Some(cellType) => new NoDataRasterSource(cellType, gridExtent, targetExtent.crs)
-            case None => NoDataRasterSource.instance(gridExtent, targetExtent.crs)
-          }
+          case SourceEntry(Some(rasterSource), _, _, _) => rasterSource
+          case SourceEntry(None, context, bandName, _) =>
+            val cellType = placeholderCellType(context, bandName).orElse {
+              if (isMetadataBand(context, bandName)) Some(FloatConstantNoDataCellType) else None
+            }
+            cellType match {
+              case Some(cellType) => new NoDataRasterSource(cellType, gridExtent, targetExtent.crs)
+              case None => NoDataRasterSource.instance(gridExtent, targetExtent.crs)
+            }
         }
 
       val attributes = Predef.Map("date" -> feature.nominalDate.toString)
