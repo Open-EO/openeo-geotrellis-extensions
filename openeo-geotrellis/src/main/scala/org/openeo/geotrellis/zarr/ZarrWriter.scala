@@ -2,12 +2,13 @@ package org.openeo.geotrellis.zarr
 
 import com.fasterxml.jackson.databind.{ObjectMapper, SerializationFeature}
 import dev.zarr.zarrjava.core.Attributes
-import dev.zarr.zarrjava.store.FilesystemStore
+import dev.zarr.zarrjava.store.{FilesystemStore, S3Store, Store}
 import dev.zarr.zarrjava.v3.{Array => ZArray, DataType => ZDataType}
 import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
 import geotrellis.raster.crop.Crop.Options
 import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType, ByteUserDefinedNoDataCellType, CellType, CroppedTile, DoubleArrayTile, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatArrayTile, FloatCellType, FloatConstantNoDataCellType, FloatUserDefinedNoDataCellType, GridBounds, IntCellType, IntConstantNoDataCellType, IntUserDefinedNoDataCellType, MultibandTile, NODATA, ShortCellType, ShortConstantNoDataCellType, ShortUserDefinedNoDataCellType, Tile, UByteCellType, UByteConstantNoDataCellType, UByteUserDefinedNoDataCellType, UShortCellType, UShortConstantNoDataCellType, UShortUserDefinedNoDataCellType, byteNODATA, doubleNODATA, floatNODATA, shortNODATA, ubyteNODATA, ushortNODATA}
 import geotrellis.spark._
+import geotrellis.store.s3.AmazonS3URI
 import geotrellis.vector.{Extent, ProjectedExtent}
 import org.apache.spark.HashPartitioner
 import org.apache.spark.rdd.RDD
@@ -15,10 +16,14 @@ import org.apache.spark.storage.StorageLevel
 import org.apache.spark.util.{AccumulatorV2, LongAccumulator}
 import org.openeo.geotrellis.GeneralUtils.fixBboxLargerThanWorld
 import org.openeo.geotrellis.OutputPreprocessing
+import org.openeo.geotrellis.creo.CreoS3Utils
 import org.openeo.geotrellis.sharding.ShardPlan
 import org.openeo.geotrellis.stac.{Asset, Item, MediaType, formatDate}
 import org.slf4j.LoggerFactory
+import software.amazon.awssdk.services.s3.S3Client
+import software.amazon.awssdk.services.s3.model.{CopyObjectRequest, Delete, DeleteObjectsRequest, ListObjectsV2Request, ObjectIdentifier}
 
+import java.nio.ByteBuffer
 import java.nio.file.{Files, Path, Paths, StandardCopyOption}
 import java.time.{Instant, ZoneOffset, ZonedDateTime}
 import java.util.{Collections, UUID}
@@ -65,6 +70,33 @@ object ZarrWriter {
   private[zarr] val StagingDirName: String = ".shard_staging"
 
   private lazy val objectMapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT)
+
+  /** Hook for overriding S3 client creation in unit tests; defaults to [[CreoS3Utils.getS3Client]]. */
+  private[zarr] var s3ClientProvider: AmazonS3URI => S3Client = CreoS3Utils.getS3Client
+
+  private def normalizePath(path: String): String =
+    if (CreoS3Utils.isS3(path)) path.replaceFirst("(?i)s3:/(?!/)", "s3://").stripSuffix("/")
+    else path
+
+  private def toS3Uri(path: String): AmazonS3URI =
+    new AmazonS3URI(normalizePath(path))
+
+  private def s3KeyPrefix(uri: AmazonS3URI): String =
+    Option(uri.getKey).map(_.stripPrefix("/").stripSuffix("/")).filter(_.nonEmpty).map(_ + "/").getOrElse("")
+
+  private def childPath(path: String, child: String): String =
+    if (CreoS3Utils.isS3(path)) s"${normalizePath(path)}/$child"
+    else Paths.get(path, child).toString
+
+  private[zarr] def openStore(path: String): Store = {
+    if (CreoS3Utils.isS3(path)) {
+      val uri = toS3Uri(path)
+      val prefix = Option(uri.getKey).map(_.stripPrefix("/").stripSuffix("/")).filter(_.nonEmpty).orNull
+      new S3Store(s3ClientProvider(uri), uri.getBucket, prefix)
+    } else {
+      new FilesystemStore(path)
+    }
+  }
 
   def saveZarr(rdd: MultibandTileLayerRDD[SpaceTimeKey], path: String, zarrOptions: ZarrOptions): Item = {
     saveZarrGeneric(rdd, path, zarrOptions)
@@ -149,7 +181,7 @@ object ZarrWriter {
         }
         logger.info(s"Initialising sharded Zarr store at $path in staged mode (time axis will be assembled at finalize)")
         val (zarrType: String, fillValue: Option[Number]) = toZarrType(cellType)
-        val stagingPath = Paths.get(path, StagingDirName).toString
+        val stagingPath = childPath(path, StagingDirName)
         val dataAttributes = new dataAttribute(metadata, plan.outputExtent, plan.rows, plan.cols, effectiveOptions, hasTempDim = true)
         val noDataAttributes: Map[String, Object] =
           fillValue.map(v => Map[String, Object]("_FillValue" -> fillValueJson(zarrType, Some(v)))).getOrElse(Map.empty)
@@ -254,7 +286,7 @@ object ZarrWriter {
             else resolveBlockLayout(shape, tileRows, tileCols, hasTemp = true, effectiveOptions, zarrType)
           val instantAcc = new InstantSetAccumulator
           inputRdd.sparkContext.register(instantAcc, s"zarr instants of shard ${shard.index}")
-          val stagingPath = Paths.get(path, StagingDirName).toString
+          val stagingPath = childPath(path, StagingDirName)
           writeBlocks(shardRdd, stagingPath, bandNames, plan.rows, plan.cols, tileRows, tileCols, shape, shardShape,
             hasTemp = true, cellType, zarrType, fillValue, Map.empty, rowOffset, colOffset,
             spatialBlockCount = 1L, counter = Some(tileCounter), stagedInstants = Some(instantAcc))
@@ -338,18 +370,22 @@ object ZarrWriter {
         }
         val (nodeNames, _, _) = writeStoreStructure(path, ctx.metadata, ctx.zarrOptions, ctx.plan.outputExtent, ctx.plan.rows, ctx.plan.cols,
           initialisingShard.bandNames, Some(allInstants), timeAxisInAttributes = true)
-        val stagingRoot = Paths.get(path, StagingDirName)
-        for (bandName <- initialisingShard.bandNames) {
-          for ((instant, timeIdx) <- allInstants.zipWithIndex) {
-            val src = stagingRoot.resolve(bandName).resolve("c").resolve(instant.toString)
-            if (Files.exists(src)) {
-              val dst = Paths.get(path, bandName, "c", timeIdx.toString)
-              Files.createDirectories(dst.getParent)
-              moveDirectory(src, dst)
+        if (CreoS3Utils.isS3(path)) {
+          moveStagedChunksOnS3(path, initialisingShard.bandNames, allInstants)
+        } else {
+          val stagingRoot = Paths.get(path, StagingDirName)
+          for (bandName <- initialisingShard.bandNames) {
+            for ((instant, timeIdx) <- allInstants.zipWithIndex) {
+              val src = stagingRoot.resolve(bandName).resolve("c").resolve(instant.toString)
+              if (Files.exists(src)) {
+                val dst = Paths.get(path, bandName, "c", timeIdx.toString)
+                Files.createDirectories(dst.getParent)
+                moveDirectory(src, dst)
+              }
             }
           }
+          deleteRecursively(stagingRoot)
         }
-        deleteRecursively(stagingRoot)
         writeRootGroup(path, nodeNames)
         allInstants
     }
@@ -369,13 +405,67 @@ object ZarrWriter {
     Item(id = UUID.randomUUID().toString, datetime = null,
       projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(projectedExtent.extent, projectedExtent.crs), projectedExtent.crs),
       // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
-      assets = Collections.singletonMap("openEO", Asset(path, cellType, MediaType.Zarr)),
+      assets = Collections.singletonMap("openEO", Asset(normalizePath(path), cellType, MediaType.Zarr)),
       startDatetime = startDatetime, endDatetime = endDatetime)
   }
 
-  /** Removes an unfinalized sharded Zarr output directory (e.g. when all shards were empty or a shard failed). */
+  /** Removes an unfinalized sharded Zarr output directory or S3 prefix (e.g. when all shards were empty or a shard failed). */
   def abortZarr(path: String): Unit = {
-    deleteRecursively(Paths.get(path))
+    if (CreoS3Utils.isS3(path)) {
+      val uri = toS3Uri(path)
+      val prefix = s3KeyPrefix(uri)
+      if (prefix.nonEmpty) {
+        deleteS3Prefix(s3ClientProvider(uri), uri.getBucket, prefix)
+      }
+    } else {
+      deleteRecursively(Paths.get(path))
+    }
+  }
+
+  private def moveStagedChunksOnS3(path: String, bandNames: Array[String], allInstants: Array[Long]): Unit = {
+    val uri = toS3Uri(path)
+    val client = s3ClientProvider(uri)
+    val bucket = uri.getBucket
+    val basePrefix = s3KeyPrefix(uri)
+    val instantToIndex = allInstants.zipWithIndex.toMap
+
+    for (bandName <- bandNames) {
+      val stagedChunksPrefix = s"$basePrefix$StagingDirName/$bandName/c/"
+      val listReq = ListObjectsV2Request.builder().bucket(bucket).prefix(stagedChunksPrefix).build()
+      for (page <- client.listObjectsV2Paginator(listReq).asScala) {
+        for (obj <- page.contents().asScala) {
+          val srcKey = obj.key()
+          val rel = srcKey.stripPrefix(stagedChunksPrefix)
+          val slash = rel.indexOf('/')
+          if (slash > 0) {
+            val instant = rel.substring(0, slash).toLong
+            val timeIdx = instantToIndex.getOrElse(instant,
+              throw new IllegalStateException(s"save_result zarr: staged object $srcKey has instant $instant not in global time axis"))
+            val dstKey = s"$basePrefix$bandName/c/$timeIdx/${rel.substring(slash + 1)}"
+            client.copyObject(CopyObjectRequest.builder()
+              .sourceBucket(bucket).sourceKey(srcKey)
+              .destinationBucket(bucket).destinationKey(dstKey)
+              .build())
+          }
+        }
+      }
+    }
+    deleteS3Prefix(client, bucket, s"$basePrefix$StagingDirName/")
+  }
+
+  private def deleteS3Prefix(client: S3Client, bucket: String, prefix: String): Unit = {
+    val listReq = ListObjectsV2Request.builder().bucket(bucket).prefix(prefix).build()
+    for (page <- client.listObjectsV2Paginator(listReq).asScala) {
+      val objs = page.contents().asScala.map(o => ObjectIdentifier.builder().key(o.key()).build())
+      if (objs.nonEmpty) {
+        for (batch <- objs.grouped(1000)) {
+          client.deleteObjects(DeleteObjectsRequest.builder()
+            .bucket(bucket)
+            .delete(Delete.builder().objects(batch.asJava).build())
+            .build())
+        }
+      }
+    }
   }
 
   private def moveDirectory(src: Path, dst: Path): Unit = {
@@ -646,10 +736,13 @@ object ZarrWriter {
    * zarr-java does not write consolidated metadata, so it is assembled from the nodes' zarr.json files.
    */
   private def writeRootGroup(path: String, nodeNames: Seq[String]): Unit = {
+    val store = openStore(path)
     val consolidated = new java.util.TreeMap[String, Object]()
     nodeNames.foreach { name =>
-      consolidated.put(name, objectMapper.readValue(Paths.get(path, name, MetadataFileName).toFile,
-        classOf[java.util.LinkedHashMap[String, Object]]))
+      val buf = store.resolve(name, MetadataFileName).readNonNull()
+      val bytes = new Array[Byte](buf.remaining())
+      buf.get(bytes)
+      consolidated.put(name, objectMapper.readValue(bytes, classOf[java.util.LinkedHashMap[String, Object]]))
     }
     val consolidatedMetadata = new java.util.LinkedHashMap[String, Object]()
     consolidatedMetadata.put("kind", "inline")
@@ -661,7 +754,14 @@ object ZarrWriter {
     root.put("node_type", "group")
     root.put("attributes", new java.util.LinkedHashMap[String, Object]())
     root.put("consolidated_metadata", consolidatedMetadata)
-    writeJson(Paths.get(path), root, MetadataFileName)
+    val jsonBytes = objectMapper.writeValueAsBytes(root)
+    try {
+      store.resolve(MetadataFileName).set(ByteBuffer.wrap(jsonBytes))
+    } catch {
+      case t: Throwable =>
+        logger.error(s"save_result zarr: Failed to write $MetadataFileName to $path : ${t.getMessage}", t)
+        throw t
+    }
   }
 
   /** Creates an array node (writes its zarr.json). */
@@ -685,22 +785,10 @@ object ZarrWriter {
         .withDimensionNames(attributes.dimensionNames: _*)
         .withAttributes(attributeMap)
         .build()
-      ZArray.create(new FilesystemStore(path).resolve(name), arrayMetadata, true)
+      ZArray.create(openStore(path).resolve(name), arrayMetadata, true)
     } catch {
       case t: Throwable =>
         logger.error(s"save_result zarr: Failed to create array $name in $path : ${t.getMessage}", t)
-        throw t
-    }
-  }
-
-  private def writeJson(dir: Path, content: Object, fileName: String): Unit = {
-    val file = dir.resolve(fileName)
-    try {
-      Files.createDirectories(dir)
-      objectMapper.writeValue(file.toFile, content)
-    } catch {
-      case t: Throwable =>
-        logger.error(s"save_result zarr: Failed to write to $file : ${t.getMessage}", t)
         throw t
     }
   }
@@ -810,7 +898,7 @@ object ZarrWriter {
     rdd.foreachPartition { partition =>
       if (partition.hasNext) {
         // Array handles are not serializable: open them once per partition.
-        val store = new FilesystemStore(path)
+        val store = openStore(path)
         val arrays = bandNames.map(name => ZArray.open(store.resolve(name)))
         partition.foreach { case (key, multibandTile) =>
           writeData(multibandTile, key, arrays, tileRows, tileCols, cellType, zarrType, timeValues, rowOffset, colOffset, stagedInstants)
@@ -943,7 +1031,7 @@ object ZarrWriter {
       .repartitionAndSortWithinPartitions(new HashPartitioner(numPartitions))
       .foreachPartition { iter =>
         if (iter.hasNext) {
-          val store = new FilesystemStore(path)
+          val store = openStore(path)
           val arrays = new Array[ZArray](bandNames.length)
           val ma2Type = zarrDataType(zarrType).getMA2DataType
 
@@ -1021,10 +1109,9 @@ object ZarrWriter {
       arrays(b).writeChunk(chunkCoords, toUcarArray(converted, zarrType, shape))
     }
   }
-
   private def getGroupName(path: String): String = {
-    val split = path.split("/").last
-    split.substring(0, split.length - 5)
+    val last = normalizePath(path).split("/").last
+    if (last.endsWith(".zarr")) last.dropRight(5) else last
   }
 
   private def checkBandNames(bandNames: Array[String]): Unit = {
