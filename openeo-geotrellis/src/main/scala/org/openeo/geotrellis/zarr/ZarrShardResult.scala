@@ -1,24 +1,35 @@
 package org.openeo.geotrellis.zarr
 
+import geotrellis.layer.{SpaceTimeKey, TileLayerMetadata}
 import geotrellis.raster.CellType
-import org.openeo.geotrellis.sharding.ShardResult
+import org.openeo.geotrellis.sharding.{ShardPlan, ShardResult}
+
+/**
+ * Driver-side context retained when a sharded temporal Zarr store is initialised in staged mode (global time axis
+ * unknown up front), so [[ZarrWriter.finalizeZarr]] can write the final metadata and move staged instant directories
+ * into their sorted time indices.
+ */
+private[zarr] case class StagedZarrContext(plan: ShardPlan,
+                                           metadata: TileLayerMetadata[SpaceTimeKey],
+                                           zarrOptions: ZarrOptions)
 
 /**
  * The [[ShardResult]] of writing one shard of a Zarr output with [[ZarrWriter.saveZarrShard]] or
- * [[ZarrWriter.saveZarrShardSpatial]].
+ * [[ZarrWriter.saveZarrShardSpatial]], or of initialising the store with [[ZarrWriter.initZarr]] /
+ * [[ZarrWriter.initZarrSpatial]].
  *
- * The leader creates the structure and metadata of the store. The result of the leader is set as reference of the
- * followers with [[ZarrOptions.setReference]]. Followers have to have a cell type with the same Zarr data type and
- * fill value. [[ZarrWriter.finalizeZarr]] writes the root group with the consolidated metadata of the store, from the
- * result of the leader.
+ * The store can be initialised either up front via [[ZarrWriter.initZarr]] (direct mode when the global time axis is
+ * known, or staged mode when it is assembled across shards at [[ZarrWriter.finalizeZarr]]) or lazily by the first
+ * non-empty shard. The initialising result is set as reference of the shards with [[ZarrOptions.setReference]].
  *
  * @param cellType          cell type of the store, which determines its Zarr data type and fill value
  * @param bandNames         band order of the store
  * @param hasTimeDimension  whether the store has a time dimension
- * @param timeAxis          instants (epoch milliseconds) of the time dimension of the store
- * @param initialisedOutput whether this shard created the store (it is the leader)
+ * @param timeAxis          instants (epoch milliseconds) of the store (direct mode) or written by this shard (staged mode)
+ * @param initialisedOutput whether this result initialised the store
  * @param tilesWritten      number of tiles of this shard that were saved: one chunk per band, unless it only holds the fill value
  * @param nodeNames         the arrays of the store (bands and coordinates), for the consolidated metadata of [[ZarrWriter.finalizeZarr]]
+ * @param stagedContext     present when chunks are staged by epoch millisecond and reindexed in [[ZarrWriter.finalizeZarr]]
  */
 class ZarrShardResult(val cellType: CellType,
                       val bandNames: Array[String],
@@ -26,4 +37,18 @@ class ZarrShardResult(val cellType: CellType,
                       val timeAxis: Array[Long],
                       val initialisedOutput: Boolean,
                       val tilesWritten: Long,
-                      private[zarr] val nodeNames: Array[String]) extends ShardResult
+                      private[zarr] val nodeNames: Array[String],
+                      private[zarr] val stagedContext: Option[StagedZarrContext] = None) extends ShardResult {
+
+  def this(cellType: CellType,
+           bandNames: Array[String],
+           hasTimeDimension: Boolean,
+           timeAxis: Array[Long],
+           initialisedOutput: Boolean,
+           tilesWritten: Long,
+           nodeNames: Array[String]) =
+    this(cellType, bandNames, hasTimeDimension, timeAxis, initialisedOutput, tilesWritten, nodeNames, None)
+
+  /** Whether chunks are staged per epoch millisecond under `.shard_staging` until [[ZarrWriter.finalizeZarr]]. */
+  def isStaged: Boolean = stagedContext.isDefined
+}

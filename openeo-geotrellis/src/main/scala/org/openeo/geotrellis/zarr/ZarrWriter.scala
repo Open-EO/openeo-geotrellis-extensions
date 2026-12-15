@@ -10,7 +10,7 @@ import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType,
 import geotrellis.spark._
 import geotrellis.vector.{Extent, ProjectedExtent}
 import org.apache.spark.rdd.RDD
-import org.apache.spark.util.LongAccumulator
+import org.apache.spark.util.{AccumulatorV2, LongAccumulator}
 import org.apache.spark.storage.StorageLevel
 import org.openeo.geotrellis.OutputPreprocessing
 import org.slf4j.LoggerFactory
@@ -18,10 +18,32 @@ import org.slf4j.LoggerFactory
 import org.openeo.geotrellis.GeneralUtils.fixBboxLargerThanWorld
 import org.openeo.geotrellis.stac.{Asset, Item, MediaType, formatDate}
 
-import java.nio.file.{Files, Path, Paths}
+import java.nio.file.{Files, Path, Paths, StandardCopyOption}
 import java.time.{Instant, ZoneOffset, ZonedDateTime}
 import java.util.{Collections, UUID}
+import scala.jdk.CollectionConverters._
 import scala.reflect.ClassTag
+
+/** Accumulator that collects distinct epoch-millisecond timestamps written by a shard without a second Spark job. */
+private[zarr] class InstantSetAccumulator extends AccumulatorV2[Long, java.util.HashSet[Long]] {
+  private val instants = new java.util.HashSet[Long]()
+
+  override def isZero: Boolean = instants.isEmpty
+
+  override def copy(): AccumulatorV2[Long, java.util.HashSet[Long]] = {
+    val copied = new InstantSetAccumulator
+    copied.instants.addAll(this.instants)
+    copied
+  }
+
+  override def reset(): Unit = instants.clear()
+
+  override def add(v: Long): Unit = instants.add(v)
+
+  override def merge(other: AccumulatorV2[Long, java.util.HashSet[Long]]): Unit = instants.addAll(other.value)
+
+  override def value: java.util.HashSet[Long] = instants
+}
 
 object ZarrWriter {
 
@@ -30,6 +52,7 @@ object ZarrWriter {
   val ZarrFormat: Int = 3
   val ZstdLevel: Int = 3
   val MetadataFileName: String = "zarr.json"
+  private[zarr] val StagingDirName: String = ".shard_staging"
 
   private lazy val objectMapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT)
 
@@ -80,15 +103,66 @@ object ZarrWriter {
   }
 
   /**
+   * Initialises a sharded temporal Zarr v3 store on the driver before any shard runs, so all shards can run in
+   * parallel in a single Spark job each.
+   *
+   * - If `zarrOptions.timeAxis` is set (direct mode), creates the final array and coordinate metadata immediately;
+   *   shards write directly to their final chunk paths (`c/<t_idx>/<row>/<col>`).
+   * - If `zarrOptions.timeAxis` is not set (staged mode), creates staging arrays under `.shard_staging`; shards write
+   *   chunks keyed by epoch millisecond (`c/<instant>/<row>/<col>`) and [[finalizeZarr]] assembles the global sorted
+   *   time axis and moves the per-instant directories into place.
+   */
+  def initZarr(metadata: TileLayerMetadata[SpaceTimeKey], path: String, zarrOptions: ZarrOptions): ZarrShardResult = {
+    val plan = zarrOptions.shardPlan.getOrElse(throw new IllegalArgumentException("save_result zarr: no shard plan was set"))
+    if (metadata.tileCols != plan.tileCols || metadata.tileRows != plan.tileRows) {
+      throw new IllegalStateException(s"save_result zarr: layer has ${metadata.tileCols}x${metadata.tileRows} pixel tiles, but ${plan.tileCols}x${plan.tileRows} was planned")
+    }
+    val bandNames = bandNamesOf(path, zarrOptions)
+    val cellType = metadata.cellType
+    zarrOptions.timeAxis match {
+      case Some(instants) =>
+        logger.info(s"Initialising sharded Zarr store at $path in direct mode (${instants.length} known instants)")
+        val nodeNames = writeStoreStructure(path, metadata, zarrOptions, plan.outputExtent, plan.rows, plan.cols, bandNames, Some(instants), timeAxisInAttributes = true)
+        new ZarrShardResult(cellType, bandNames, hasTimeDimension = true, instants, initialisedOutput = true, 0L, nodeNames.toArray)
+
+      case None =>
+        logger.info(s"Initialising sharded Zarr store at $path in staged mode (time axis will be assembled at finalize)")
+        val (zarrType: String, fillValue: Option[Number]) = toZarrType(cellType)
+        val stagingPath = Paths.get(path, StagingDirName).toString
+        val dataAttributes = new dataAttribute(metadata, plan.outputExtent, plan.rows, plan.cols, zarrOptions, hasTempDim = true)
+        val noDataAttributes: Map[String, Object] =
+          fillValue.map(v => Map[String, Object]("_FillValue" -> fillValueJson(zarrType, Some(v)))).getOrElse(Map.empty)
+        val shape = Array(1, plan.rows, plan.cols)
+        val chunk = Array(1, metadata.tileRows, metadata.tileCols)
+        for (bandName <- bandNames) {
+          createArray(stagingPath, bandName, shape, chunk, zarrType, fillValueJson(zarrType, fillValue), dataAttributes, noDataAttributes)
+        }
+        new ZarrShardResult(cellType, bandNames, hasTimeDimension = true, Array.emptyLongArray, initialisedOutput = true, 0L, Array.empty[String],
+          Some(StagedZarrContext(plan, metadata, zarrOptions)))
+    }
+  }
+
+  /** Initialises a sharded spatial (non-temporal) Zarr v3 store on the driver before any shard runs. */
+  def initZarrSpatial(metadata: TileLayerMetadata[SpatialKey], path: String, zarrOptions: ZarrOptions): ZarrShardResult = {
+    val plan = zarrOptions.shardPlan.getOrElse(throw new IllegalArgumentException("save_result zarr: no shard plan was set"))
+    if (metadata.tileCols != plan.tileCols || metadata.tileRows != plan.tileRows) {
+      throw new IllegalStateException(s"save_result zarr: layer has ${metadata.tileCols}x${metadata.tileRows} pixel tiles, but ${plan.tileCols}x${plan.tileRows} was planned")
+    }
+    val bandNames = bandNamesOf(path, zarrOptions)
+    val nodeNames = writeStoreStructure(path, metadata, zarrOptions, plan.outputExtent, plan.rows, plan.cols, bandNames, timeAxis = None, timeAxisInAttributes = false)
+    new ZarrShardResult(metadata.cellType, bandNames, hasTimeDimension = false, Array.emptyLongArray, initialisedOutput = true, 0L, nodeNames.toArray)
+  }
+
+  /**
    * Writes one shard of a larger Zarr output: only the chunks of the shard are written, at the position they have in
    * the grid of the complete output (see [[org.openeo.geotrellis.sharding.ShardPlanner.planShards]]), without realigning the layout.
    *
-   * The first shard that has data (no `reference` in the options) also creates the structure of the store and
-   * determines the time axis. The result of that shard has to be set as `reference` of all other shards, which are
-   * validated against it: they fail on a different data type or on a date that is not part of the time axis.
-   * [[finalizeZarr]] writes the root group with the consolidated metadata once all shards are done.
+   * When initialised via [[initZarr]] (or [[initZarrSpatial]]) and passed as `reference`:
+   * - in direct mode, shards write directly to their final chunk paths in a single Spark job;
+   * - in staged mode, shards write to `.shard_staging` keyed by epoch millisecond and report their instants in
+   *   `ZarrShardResult.timeAxis` for [[finalizeZarr]] to assemble the global sorted time axis.
    *
-   * Writing a chunk twice is harmless, so a retried shard overwrites its previous attempt.
+   * When called without a `reference`, the first shard with data creates the store structure and determines the time axis.
    */
   def saveZarrShard(rdd: MultibandTileLayerRDD[SpaceTimeKey], path: String, zarrOptions: ZarrOptions): ZarrShardResult = {
     saveZarrShardGeneric(rdd, path, zarrOptions)
@@ -142,8 +216,17 @@ object ZarrWriter {
         if (!reference.bandNames.sameElements(bandNames)) {
           throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has bands ${bandNames.mkString(",")}, but the output was initialised with ${reference.bandNames.mkString(",")}")
         }
-        writeTiles(shardRdd, path, bandNames, tileRows, tileCols, cellType, zarrType, reference.timeIndex, rowOffset, colOffset, Some(chunkCounter))
-        new ZarrShardResult(reference.cellType, reference.bandNames, reference.hasTimeDimension, reference.timeAxis, initialisedOutput = false, chunkCounter.sum, reference.nodeNames)
+        if (reference.isStaged) {
+          val instantAcc = new InstantSetAccumulator
+          inputRdd.sparkContext.register(instantAcc, s"zarr instants of shard ${shard.index}")
+          val stagingPath = Paths.get(path, StagingDirName).toString
+          writeTiles(shardRdd, stagingPath, bandNames, tileRows, tileCols, cellType, zarrType, Map.empty, rowOffset, colOffset, Some(chunkCounter), stagedInstants = Some(instantAcc))
+          val shardInstants = instantAcc.value.asScala.toArray.sorted
+          new ZarrShardResult(reference.cellType, reference.bandNames, hasTimeDimension = true, shardInstants, initialisedOutput = false, chunkCounter.sum, Array.empty[String])
+        } else {
+          writeTiles(shardRdd, path, bandNames, tileRows, tileCols, cellType, zarrType, reference.timeIndex, rowOffset, colOffset, Some(chunkCounter))
+          new ZarrShardResult(reference.cellType, reference.bandNames, reference.hasTimeDimension, reference.timeAxis, initialisedOutput = false, chunkCounter.sum, reference.nodeNames)
+        }
 
       case None =>
         shardRdd.persist(StorageLevel.MEMORY_AND_DISK)
@@ -166,12 +249,87 @@ object ZarrWriter {
     }
   }
 
-  /** Marks a sharded output as complete by writing its root group, with the consolidated metadata. */
+  /** Marks a non-staged sharded output as complete by writing its root group with consolidated metadata. */
   def finalizeZarr(path: String, initialisingShard: ZarrShardResult): Unit = {
+    finalizeZarr(path, initialisingShard, Collections.emptyList())
+  }
+
+  /**
+   * Marks a sharded output as complete.
+   *
+   * For direct-mode stores, writes the root group with consolidated metadata.
+   * For staged-mode stores, assembles the global sorted time axis from `shardResults`, writes the final array and
+   * coordinate metadata, moves the staged per-instant chunk directories into `c/<t_idx>`, removes `.shard_staging`,
+   * and writes the root group with consolidated metadata.
+   */
+  def finalizeZarr(path: String, initialisingShard: ZarrShardResult, shardResults: java.util.List[ZarrShardResult]): Unit = {
     if (!initialisingShard.initialisedOutput) {
       throw new IllegalArgumentException("save_result zarr: the shard to finalize with did not initialise the output")
     }
-    writeRootGroup(path, initialisingShard.nodeNames.toSeq)
+    initialisingShard.stagedContext match {
+      case None =>
+        writeRootGroup(path, initialisingShard.nodeNames.toSeq)
+
+      case Some(ctx) =>
+        val allInstants = (initialisingShard.timeAxis.iterator ++ shardResults.asScala.iterator.flatMap(_.timeAxis.iterator)).toArray.distinct.sorted
+        if (allInstants.isEmpty) {
+          throw new IllegalStateException("save_result zarr: cannot finalize staged output with no timestamps")
+        }
+        val nodeNames = writeStoreStructure(path, ctx.metadata, ctx.zarrOptions, ctx.plan.outputExtent, ctx.plan.rows, ctx.plan.cols,
+          initialisingShard.bandNames, Some(allInstants), timeAxisInAttributes = true)
+        val stagingRoot = Paths.get(path, StagingDirName)
+        for (bandName <- initialisingShard.bandNames) {
+          for ((instant, timeIdx) <- allInstants.zipWithIndex) {
+            val src = stagingRoot.resolve(bandName).resolve("c").resolve(instant.toString)
+            if (Files.exists(src)) {
+              val dst = Paths.get(path, bandName, "c", timeIdx.toString)
+              Files.createDirectories(dst.getParent)
+              moveDirectory(src, dst)
+            }
+          }
+        }
+        deleteRecursively(stagingRoot)
+        writeRootGroup(path, nodeNames)
+    }
+  }
+
+  /** Removes an unfinalized sharded Zarr output directory (e.g. when all shards were empty or a shard failed). */
+  def abortZarr(path: String): Unit = {
+    deleteRecursively(Paths.get(path))
+  }
+
+  private def moveDirectory(src: Path, dst: Path): Unit = {
+    try {
+      Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING)
+    } catch {
+      case _: java.io.IOException =>
+        // Fallback if renaming a directory fails on a non-standard filesystem
+        val stream = Files.walk(src)
+        try {
+          stream.iterator().asScala.foreach { p =>
+            val target = dst.resolve(src.relativize(p))
+            if (Files.isDirectory(p)) {
+              Files.createDirectories(target)
+            } else {
+              Files.createDirectories(target.getParent)
+              Files.move(p, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+          }
+        } finally {
+          stream.close()
+        }
+        deleteRecursively(src)
+    }
+  }
+
+  private def deleteRecursively(root: Path): Unit = {
+    if (!Files.exists(root)) return
+    val stream = Files.walk(root)
+    try {
+      stream.sorted(java.util.Comparator.reverseOrder()).iterator().asScala.foreach(Files.deleteIfExists)
+    } finally {
+      stream.close()
+    }
   }
 
   private def spatialKeyOf[K](k: K): SpatialKey = k match {
@@ -238,14 +396,15 @@ object ZarrWriter {
   private def writeTiles[K](rdd: RDD[(K, MultibandTile)], path: String, bandNames: Array[String],
                                                          tileRows: Int, tileCols: Int, cellType: CellType, zarrType: String,
                                                          timeValues: Map[Long, Int], rowOffset: Int, colOffset: Int,
-                                                         counter: Option[LongAccumulator]): Unit = {
+                                                         counter: Option[LongAccumulator],
+                                                         stagedInstants: Option[InstantSetAccumulator] = None): Unit = {
     rdd.foreachPartition { partition =>
       if (partition.hasNext) {
         // Array handles are not serializable: open them once per partition.
         val store = new FilesystemStore(path)
         val arrays = bandNames.map(name => ZArray.open(store.resolve(name)))
         partition.foreach { case (key, multibandTile) =>
-          writeData(multibandTile, key, arrays, tileRows, tileCols, cellType, zarrType, timeValues, rowOffset, colOffset)
+          writeData(multibandTile, key, arrays, tileRows, tileCols, cellType, zarrType, timeValues, rowOffset, colOffset, stagedInstants)
           counter.foreach(_.add(1))
         }
       }
@@ -390,13 +549,21 @@ object ZarrWriter {
   private def writeData[K](multibandTile: MultibandTile, key: K, arrays: Array[ZArray],
                            tileRows: Int, tileCols: Int,
                            cellType: CellType, zarrType: String,
-                           timeValues: Map[Long, Int], rowOffset: Int, colOffset: Int): Unit = {
-    val (spatialKey, timeIndex) = key match {
+                           timeValues: Map[Long, Int], rowOffset: Int, colOffset: Int,
+                           stagedInstants: Option[InstantSetAccumulator] = None): Unit = {
+    val (spatialKey, timeCoord: Option[Long]) = key match {
       case spatial: SpatialKey => (spatial, None)
       case spaceTime: SpaceTimeKey =>
-        val index = timeValues.getOrElse(spaceTime.temporalKey.instant,
-          throw new IllegalStateException(s"save_result zarr: the time axis of the output does not contain ${spaceTime.temporalKey.time}"))
-        (spaceTime.spatialKey, Some(index))
+        stagedInstants match {
+          case Some(acc) =>
+            val instant = spaceTime.temporalKey.instant
+            acc.add(instant)
+            (spaceTime.spatialKey, Some(instant))
+          case None =>
+            val index = timeValues.getOrElse(spaceTime.temporalKey.instant,
+              throw new IllegalStateException(s"save_result zarr: the time axis of the output does not contain ${spaceTime.temporalKey.time}"))
+            (spaceTime.spatialKey, Some(index.toLong))
+        }
       case other => throw new IllegalArgumentException(s"save_result zarr: unsupported key type ${other.getClass}")
     }
     val bandCount = multibandTile.bandCount
@@ -404,8 +571,8 @@ object ZarrWriter {
       throw new Exception(s"save_result zarr: the expected number of band is ${arrays.length}, but was $bandCount")
     }
     // Each tile is exactly one chunk; edge chunks may extend beyond the array shape, as allowed by Zarr.
-    val chunkCoords: Array[Long] = (timeIndex.map(_.toLong).toSeq ++ Seq((spatialKey.row + rowOffset).toLong, (spatialKey.col + colOffset).toLong)).toArray
-    val shape: Array[Int] = (timeIndex.map(_ => 1).toSeq ++ Seq(tileRows, tileCols)).toArray
+    val chunkCoords: Array[Long] = (timeCoord.toSeq ++ Seq((spatialKey.row + rowOffset).toLong, (spatialKey.col + colOffset).toLong)).toArray
+    val shape: Array[Int] = (timeCoord.map(_ => 1).toSeq ++ Seq(tileRows, tileCols)).toArray
 
     (0 until bandCount).foreach { b =>
       val band = multibandTile.band(b)
