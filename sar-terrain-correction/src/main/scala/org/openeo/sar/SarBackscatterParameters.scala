@@ -73,7 +73,8 @@ class SarBackscatterParameters extends ExtraProcessingParameters {
    *  - `coefficient` starting with "gamma0" selects [[BackscatterNormalization.Gamma0RTC]],
    *    any other (non-null) value selects [[BackscatterNormalization.Sigma0]]; `None` keeps
    *    `base`'s normalization.
-   *  - `mask` maps to `shadowLayoverMask` (the openEO spec's "data mask" for `sar_backscatter`).
+   *  - `mask` requests the standard validity output and enables shadow/layover checks. The validity band is
+   *    always present; the optional 0/1/2 shadow/layover classification is a separate backend band.
    *  - `localIncidenceAngle` / `ellipsoidIncidenceAngle` map 1:1.
    *
    *  - `elevationModel` selects the DEM: a STAC collection URL or `COPERNICUS_30`; `None` is the default `COPERNICUS_30`, `"null"` means no DEM

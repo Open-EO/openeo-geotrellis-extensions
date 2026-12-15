@@ -137,7 +137,7 @@ final case class SarProcessingConfig(
    *    0..nPols-1                        backscatter (sigma0 or gamma0) per polarisation
    *    nPols                (optional)   ellipsoidal incidence angle (degrees)
    *    nPols+[0|1]          (optional)   local (terrain-relative) incidence angle (degrees)
-   *    nPols+[0..2]                      validity mask (1=valid, 0=outside swath)
+   *    nPols+[0..2]                      validity mask (1=valid, 0=invalid, NaN=outside swath)
    *    nPols+[1..3]         (optional)   shadow/layover mask (0=valid, 1=layover, 2=shadow)
    *    last                 (optional)   RTC method used (0=angle, 1=area-based), config.rtcMethodBand
    */
@@ -163,8 +163,9 @@ final case class SarProcessingConfig(
     Option(bandName).map(_.toLowerCase) match {
       case Some(SarProcessingConfig.EllipsoidIncidenceAngleBand) => enabled(ellipsoidIncidenceAngle, nPols)
       case Some(SarProcessingConfig.LocalIncidenceAngleBand) => enabled(localIncidenceAngle, nPols + ellipsoid)
-      // openEO's "mask" is the shadow/layover mask; it follows the (always present) validity mask
-      case Some(SarProcessingConfig.MaskBand) => enabled(shadowLayoverMask, nPols + ellipsoid + local + 1)
+      // The standard openEO mask is the always-present validity band; the optional shadow/layover
+      // classification remains a separate backend band.
+      case Some(SarProcessingConfig.MaskBand) => Some(nPols + ellipsoid + local)
       case _ => None
     }
   }

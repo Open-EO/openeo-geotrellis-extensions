@@ -19,7 +19,7 @@ import org.openeo.sar.{SarProcessingConfig, TileComputeContext}
  *                        config.ellipsoidIncidenceAngle)
  *    [nPols+..]          local (terrain-relative) incidence angle in degrees (only present
  *                        when config.localIncidenceAngle)
- *    nPols+..            validity mask  (1.0 = valid, 0.0 = outside swath)
+ *    nPols+..            validity mask  (1.0 = valid, 0.0 = invalid, NaN = outside swath)
  *    [nPols+..]          shadow/layover mask  (only present when config.shadowLayoverMask):
  *                          0.0 = valid illuminated pixel
  *                          1.0 = layover  (θ_local < 0, target in front of wavefront)

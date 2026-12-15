@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  *    0 .. nPols-1 → backscatter (sigma0 or gamma0_RTC) per polarisation
  *   [nPols+..]    → ellipsoidal incidence angle in degrees (optional, config.ellipsoidIncidenceAngle)
  *   [nPols+..]    → local terrain incidence angle in degrees (optional, config.localIncidenceAngle)
- *    nPols+..     → validity mask (1.0 valid, 0.0 outside swath)
+ *    nPols+..     → validity mask (1.0 valid, 0.0 invalid, NaN outside swath)
  *   [nPols+..]    → shadow/layover mask (optional, config.shadowLayoverMask; 0=ok, 1=layover, 2=shadow)
  *   [last]        → RTC method (optional, config.rtcMethodBand)
  *  Computed bands are looked up by openEO name with [[SarProcessingConfig.computedBandIndex]].

@@ -1,9 +1,11 @@
 package org.openeo.sar.provider
 
-import geotrellis.raster.FloatConstantNoDataCellType
-import geotrellis.vector.Extent
+import geotrellis.proj4.LatLng
+import geotrellis.raster.{CellSize, FloatConstantNoDataCellType}
+import geotrellis.vector.{Extent, ProjectedExtent}
 import org.junit.jupiter.api.Assertions.{assertEquals, assertThrows}
 import org.junit.jupiter.api.Test
+import org.openeo.geotrellis.layers.provider.RasterSourceDefinition
 import org.openeo.opensearch.OpenSearchResponses.{Feature, Link}
 import org.openeo.sar.SarProcessingConfig
 import org.openeo.sar.metadata.Polarisation.{VH, VV}
@@ -67,25 +69,26 @@ class Sentinel1GrdRasterSourceProviderTest {
     // layout: VH, VV, ellipsoid angle, local angle, validity, shadow/layover mask
     assertEquals(2, computedOrPolarisationIndex(annotation, "ellipsoid_incidence_angle", all))
     assertEquals(3, computedOrPolarisationIndex(annotation, "local_incidence_angle", all))
-    assertEquals(5, computedOrPolarisationIndex(annotation, "mask", all))
+    assertEquals(4, computedOrPolarisationIndex(annotation, "mask", all))
     // the band name of the declaring asset identifies the computed band as well
-    assertEquals(5, computedOrPolarisationIndex(annotation, null, all,
+    assertEquals(4, computedOrPolarisationIndex(annotation, null, all,
       assetBandNames = Some(Seq("local_incidence_angle", "mask")), bandIndex = 1))
     // polarisation bands are unaffected
     assertEquals(1, computedOrPolarisationIndex(measurement("vv"), "vv", all))
 
     val maskOnly = SarProcessingConfig(shadowLayoverMask = true)
     // layout: VH, VV, validity, shadow/layover mask
-    assertEquals(3, computedOrPolarisationIndex(annotation, "MASK", maskOnly))
+    assertEquals(2, computedOrPolarisationIndex(annotation, "MASK", maskOnly))
 
     val angleOnly = SarProcessingConfig(localIncidenceAngle = true)
     assertEquals(2, computedOrPolarisationIndex(annotation, "local_incidence_angle", angleOnly))
+    assertEquals(2, computedOrPolarisationIndex(annotation, "mask", angleOnly))
   }
 
   @Test
   def failsOnComputedBandNotEnabled(): Unit =
     assertThrows(classOf[IllegalArgumentException],
-      () => computedOrPolarisationIndex(annotation, "mask", SarProcessingConfig(localIncidenceAngle = true)))
+      () => computedOrPolarisationIndex(annotation, "local_incidence_angle", SarProcessingConfig()))
 
   @Test
   def computedBandPlaceholdersAreFloat(): Unit = {
@@ -100,5 +103,47 @@ class Sentinel1GrdRasterSourceProviderTest {
     assertEquals(None, provider.placeholderCellType("vv", feature("sentinel-1-grd"), None))
     // a "mask" band of another collection is left alone
     assertEquals(None, provider.placeholderCellType("mask", feature("other-collection"), None))
+  }
+
+  @Test
+  def recognizesProductAnnotationLinksWithoutStandardCollectionId(): Unit = {
+    val provider = new Sentinel1GrdRasterSourceProvider(processor = null)
+    Seq(null, "custom-sentinel-collection").foreach { collectionId =>
+      assertEquals(true, provider.canProcess(annotationDefinition(collectionId)))
+    }
+    assertEquals(false, provider.canProcess(annotationDefinition("other-collection", productTitle = "other-asset")))
+  }
+
+  private def annotationDefinition(collectionId: String, productTitle: String = "schema-product-vv"): RasterSourceDefinition = {
+    val links = Array(
+      Link(href = URI.create(s"$safeRoot/annotation/iw-vv.xml?token=example"), title = Some(productTitle),
+        bandNames = Some(Seq("vv", "local_incidence_angle", "mask"))),
+      Link(href = URI.create(s"$safeRoot/annotation/calibration/measurement/calibration-vv.xml"), title = Some("schema-calibration-vv")),
+      Link(href = URI.create(s"$safeRoot/annotation/noise/measurement/noise-vv.xml"), title = Some("schema-noise-vv")),
+      Link(href = URI.create(measurement("vv")), title = Some("vv"), bandNames = Some(Seq("vv")))
+    )
+    val feature = Feature(
+      id = "S1B_IW_GRDH_1SDV_TEST",
+      bbox = Extent(3.0, 51.0, 4.0, 52.0),
+      nominalDate = ZonedDateTime.parse("2020-06-06T06:06:12Z"),
+      links = links,
+      resolution = None,
+      collectionId = collectionId
+    )
+    RasterSourceDefinition(
+      link = links(0),
+      bandIndex = 0,
+      feature = feature,
+      rootPath = null,
+      targetCellType = None,
+      targetExtent = ProjectedExtent(Extent(3.0, 51.0, 4.0, 52.0), LatLng),
+      featureExtentInLayout = None,
+      targetResolution = None,
+      maxResolution = CellSize(1.0, 1.0),
+      datacubeParams = None,
+      experimental = false,
+      bandName = "mask",
+      softErrors = false
+    )
   }
 }

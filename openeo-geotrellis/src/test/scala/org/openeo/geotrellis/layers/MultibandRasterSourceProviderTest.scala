@@ -133,7 +133,8 @@ class MultibandRasterSourceProviderTest {
                     bandNames: NonEmptyList[String] = requestedBandNames,
                     bandValues: Seq[Double] = expectedBandValues,
                     physicalBands: Seq[Int] = Seq(2, 0, 1),
-                    declareComputedBand: Boolean = false): Unit = {
+                    declareComputedBand: Boolean = false,
+                    missingBandCellType: Option[CellType] = None): Unit = {
     val sceneId = s"test-scene-${UUID.randomUUID()}"
     TestMultibandRasterSourceProvider.reset()
 
@@ -143,9 +144,14 @@ class MultibandRasterSourceProviderTest {
     tiles.foreach { tile =>
       assertEquals(bandValues.size, tile.bandCount, s"each tile must carry ${bandValues.size} bands")
       for (b <- bandValues.indices) {
-        assertEquals(bandValues(b), tile.band(b).getDouble(0, 0), 1e-9,
-          s"band $b (loadPerProduct=$loadPerProduct) should carry the value of the requested band")
+        val actual = tile.band(b).getDouble(0, 0)
+        if (bandValues(b).isNaN)
+          assertTrue(actual.isNaN, s"band $b (loadPerProduct=$loadPerProduct) should be NoData")
+        else
+          assertEquals(bandValues(b), actual, 1e-9,
+            s"band $b (loadPerProduct=$loadPerProduct) should carry the value of the requested band")
       }
+      missingBandCellType.foreach(cellType => assertEquals(cellType, tile.band(tile.bandCount - 1).cellType))
     }
 
     // The physical source must be opened exactly once for the whole feature, regardless of how many

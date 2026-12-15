@@ -42,7 +42,8 @@ class Sentinel1GrdRasterSourceProvider(
   override def canProcess(definition: RasterSourceDefinition): Boolean = {
     val path = definition.dataPath
     logger.debug(s"sar_backscatter: checking if Sentinel1GrdRasterSourceProvider can process $path")
-    isS1GrdMeasurementTiff(path) || isS1SafePath(path) || isS1GrdStacItem(definition.feature)
+    isS1GrdMeasurementTiff(path) || isS1SafePath(path) || isS1GrdProductAnnotation(definition) ||
+      isS1GrdStacItem(definition.feature)
   }
 
   override def rasterSource(definition: RasterSourceDefinition): RasterSource = {
@@ -113,11 +114,26 @@ class Sentinel1GrdRasterSourceProvider(
   private val S1MeasurementPattern =
     """(?i).*/measurement/s1[a-z0-9_-]+-(vv|vh|hh|hv)-[a-z0-9_-]+\.tiff?$""".r
 
+  private val S1GrdProductTitle = """(?i)schema-product-(vv|vh|hh|hv)""".r
+
   private val S1GrdPattern =
     """(?i).*(S1[AB]_IW_GRD|S1[A-Z]_IW_GRDH|S1[A-Z]_EW_GRDM|s1[a-z0-9]_iw_grd[a-z]?).*\.SAFE/?$""".r
 
   private def isS1GrdMeasurementTiff(path: String): Boolean =
     S1MeasurementPattern.matches(path)
+
+  /** Computed bands are declared on a product annotation XML link, not on a measurement TIFF. This
+   *  recognizes that contract from the link and companion calibration/noise assets, even when the
+   *  STAC collection id is absent or custom. */
+  private def isS1GrdProductAnnotation(definition: RasterSourceDefinition): Boolean = {
+     val annotationPath = Option(definition.link.href.getPath).getOrElse("").toLowerCase
+     val isAnnotationXml = annotationPath.contains("/annotation/") && annotationPath.endsWith(".xml")
+    val isProductLink = definition.link.title.exists(title => S1GrdProductTitle.matches(title))
+    val titles = definition.feature.links.flatMap(_.title.map(_.toLowerCase))
+    isAnnotationXml && isProductLink &&
+      titles.exists(_.startsWith("schema-calibration")) &&
+      titles.exists(_.startsWith("schema-noise"))
+  }
 
   private def isS1SafePath(path: String): Boolean =
     S1GrdPattern.matches(path)
@@ -223,7 +239,7 @@ object Sentinel1GrdRasterSourceProvider {
 
   /** The openEO `sar_backscatter` name of the computed band (e.g. `mask`, see [[SarProcessingConfig.ComputedBandNames]])
    *  a definition refers to, if any: the requested band name, otherwise the asset's own name for band `bandIndex`.
-   *  Such bands are declared on a scene's annotation link, whose path can not identify them. */
+   *  Such bands are declared on a `schema-product-*` annotation XML link, whose path can not identify them. */
   private[provider] def computedBandName(bandName: String, assetBandNames: Option[Seq[String]], bandIndex: Int): Option[String] =
     Option(bandName).filter(isComputedBand)
       .orElse(assetBandNames.flatMap(_.lift(bandIndex)).filter(isComputedBand))

@@ -1,8 +1,9 @@
 package org.openeo.geotrellis.layers.provider
 
 import cats.data.NonEmptyList
-import geotrellis.raster.{CellType, DoubleConstantNoDataCellType, GridExtent, RasterSource}
+import geotrellis.raster.{CellType, FloatConstantNoDataCellType, GridExtent, RasterSource}
 import org.openeo.geotrellis.layers.raster_source.IndexedRasterSource
+import org.openeo.opensearch.OpenSearchResponses.Feature
 
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
@@ -82,6 +83,10 @@ class TestMultibandRasterSourceProvider extends RasterSourceProvider {
 
   override def canProcess(definition: RasterSourceDefinition): Boolean =
     parse(definition.dataPath).isDefined
+
+  override def placeholderCellType(bandName: String, feature: Feature,
+                                   definition: Option[RasterSourceDefinition]): Option[CellType] =
+    if (bandName == ComputedBandName) Some(FloatConstantNoDataCellType) else None
 
   override def rasterSource(definition: RasterSourceDefinition): RasterSource = {
     val (sceneId, _) = parse(definition.dataPath).get
