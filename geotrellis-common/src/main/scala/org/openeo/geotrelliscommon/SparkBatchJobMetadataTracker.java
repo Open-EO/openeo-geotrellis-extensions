@@ -10,11 +10,13 @@ import scala.Function0;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class SparkBatchJobMetadataTracker extends BatchJobMetadataTracker {
 
@@ -22,11 +24,11 @@ public class SparkBatchJobMetadataTracker extends BatchJobMetadataTracker {
 
     private final Map<String, AccumulatorV2<Long, Long>> counters;
     private final Map<String, AccumulatorV2<Double, Double>> doubleCounters;
-    private Map<String, List<ProductIdAndUrl>> inputProducts = new HashMap<>();
-    private List<AuxiliaryFile> auxiliaryFiles = new ArrayList<>();
+    private final Map<String, Set<ProductIdAndUrl>> inputProducts = new ConcurrentHashMap<>();
+    private final List<AuxiliaryFile> auxiliaryFiles = Collections.synchronizedList(new ArrayList<>());
 
     public SparkBatchJobMetadataTracker() {
-        this(new HashMap<>(), new HashMap<>());
+        this(new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
     }
 
     private SparkBatchJobMetadataTracker(Map<String, AccumulatorV2<Long, Long>> counters,
@@ -42,39 +44,37 @@ public class SparkBatchJobMetadataTracker extends BatchJobMetadataTracker {
 
     @Override
     public void registerCounter(String name) {
-        if (!counters.containsKey(name)) {
-            LongAccumulator acc = SparkContext.getOrCreate().longAccumulator(name);
-            counters.put(name, acc);
-        }
+        counters.computeIfAbsent(name, n -> SparkContext.getOrCreate().longAccumulator(n));
     }
 
     @Override
     public void registerDoubleCounter(String name) {
-        if (!doubleCounters.containsKey(name)) {
-            DoubleAccumulator acc = SparkContext.getOrCreate().doubleAccumulator(name);
-            doubleCounters.put(name, acc);
-        }
+        doubleCounters.computeIfAbsent(name, n -> SparkContext.getOrCreate().doubleAccumulator(n));
     }
 
     @Override
     public void add(String name, long value) {
-        if (!counters.containsKey(name)) {
+        AccumulatorV2<Long, Long> counter = counters.get(name);
+        if (counter == null) {
             throw new IllegalArgumentException("Counter " + name + " is not registered.");
         }
-        counters.get(name).add(value);
+        counter.add(value);
     }
 
     @Override
     public void add(String name, double value) {
-        if (!doubleCounters.containsKey(name)) {
+        AccumulatorV2<Double, Double> counter = doubleCounters.get(name);
+        if (counter == null) {
             throw new IllegalArgumentException("Double counter " + name + " is not registered.");
         }
-        doubleCounters.get(name).add(value);
+        counter.add(value);
     }
 
     @Override
     public void addInputProductsWithUrls(String collection, List<ProductIdAndUrl> productIdAndUrls) {
-        inputProducts.merge(collection, productIdAndUrls,(v1, v2) -> Stream.concat(v1.stream(),v2.stream()).collect(Collectors.toList()));
+        Set<ProductIdAndUrl> products = inputProducts.computeIfAbsent(
+                collection, k -> Collections.synchronizedSet(new LinkedHashSet<>()));
+        products.addAll(productIdAndUrls);
     }
 
     @Override
@@ -85,15 +85,19 @@ public class SparkBatchJobMetadataTracker extends BatchJobMetadataTracker {
     @Override
     public Map<String, Object> asDict() {
         Map<String, Object> result = new HashMap<>();
-        doubleCounters.forEach((key, value) -> {
-            result.put(key, value.value());
+        doubleCounters.forEach((key, value) -> result.put(key, value.value()));
+        counters.forEach((key, value) -> result.put(key, value.value()));
+        Map<String, List<ProductIdAndUrl>> linksSnapshot = new HashMap<>();
+        inputProducts.forEach((collection, products) -> {
+            synchronized (products) {
+                linksSnapshot.put(collection, new ArrayList<>(products));
+            }
         });
-        counters.forEach((key, value) -> {
-            result.put(key, value.value());
-        });
-        //needs to go under 'derived-from links
-        result.put("links", inputProducts);
-        result.put(AUXILIARY_FILES, auxiliaryFiles);
+        // needs to go under 'derived_from' links
+        result.put("links", linksSnapshot);
+        synchronized (auxiliaryFiles) {
+            result.put(AUXILIARY_FILES, new ArrayList<>(auxiliaryFiles));
+        }
         return result;
     }
 }
