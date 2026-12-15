@@ -3,7 +3,7 @@ package org.openeo.geotrellis.layers
 import cats.data.NonEmptyList
 import geotrellis.layer.FloatingLayoutScheme
 import geotrellis.proj4.{CRS, LatLng}
-import geotrellis.raster.{CellSize, FloatConstantNoDataCellType, UShortConstantNoDataCellType}
+import geotrellis.raster.{CellSize, CellType, FloatConstantNoDataCellType, UShortConstantNoDataCellType}
 import geotrellis.spark.util.SparkUtils
 import geotrellis.vector.{Extent, MultiPolygon, ProjectedExtent}
 import org.apache.spark.SparkContext

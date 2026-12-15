@@ -494,7 +494,6 @@ final class NativeBackend(maxWorkingMemoryBytes: Long) extends TerrainCorrection
           // Backscatter is only masked when the terrain classification was asked for, or for the angle-based gamma0.
           // Cast shadow is not seen by the area-based algorithms: always masked.
           val maskInvalid = (doGamma0 || doShadow) && !areaPx
-          var hasValidBackscatter = false
           if (!(maskInvalid && (isLayover || isShadow)) && !isCastShadow) {
             var p = 0
             while (p < pols.length) {
@@ -514,18 +513,15 @@ final class NativeBackend(maxWorkingMemoryBytes: Long) extends TerrainCorrection
                   }
                   val value = beta0 * areaFactor
                   backscatter(p).setDouble(c, r, value)
-                  hasValidBackscatter = hasValidBackscatter || java.lang.Double.isFinite(value)
                 } else {
                   val value = sigma0 * rtcFactor
                   backscatter(p).setDouble(c, r, value)
-                  hasValidBackscatter = hasValidBackscatter || java.lang.Double.isFinite(value)
                 }
               }
               p += 1
             }
           }
-          if (hasValidBackscatter && !isLayover && !isShadow && !isCastShadow)
-            mask.setDouble(c, r, 1.0)
+          mask.setDouble(c, r, if (isLayover || isShadow || isCastShadow) 0.0 else 1.0)
           methodBand.foreach(_.setDouble(c, r, if (areaPx) 1.0 else 0.0))
         }
         c += 1

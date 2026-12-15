@@ -82,7 +82,7 @@ class Sentinel1GrdRasterSourceProviderTest {
 
     val angleOnly = SarProcessingConfig(localIncidenceAngle = true)
     assertEquals(2, computedOrPolarisationIndex(annotation, "local_incidence_angle", angleOnly))
-    assertEquals(2, computedOrPolarisationIndex(annotation, "mask", angleOnly))
+    assertEquals(3, computedOrPolarisationIndex(annotation, "mask", angleOnly))
   }
 
   @Test

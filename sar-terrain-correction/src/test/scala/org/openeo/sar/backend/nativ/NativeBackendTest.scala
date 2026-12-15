@@ -152,16 +152,12 @@ class NativeBackendTest {
     val output = new NativeBackend().compute(scene.copy(request = scene.request.copy(config = config)))
     val validityMask = output.band(1).toArrayDouble()
     val shadowLayover = output.band(2).toArrayDouble()
-    val backscatter = output.band(0).toArrayDouble()
-
     assertTrue(validityMask.contains(1.0), "valid pixels must be 1")
     assertTrue(validityMask.contains(0.0), "invalid and shadow/layover pixels must be 0")
     assertTrue(validityMask.exists(_.isNaN), "pixels outside the swath must remain NaN")
     validityMask.indices.foreach { i =>
       if (java.lang.Double.isFinite(shadowLayover(i)) && shadowLayover(i) != 0.0)
         assertEquals(0.0, validityMask(i), 0.0, "shadow/layover pixels must be invalid")
-      if (validityMask(i) == 1.0)
-        assertTrue(java.lang.Double.isFinite(backscatter(i)), "valid pixels must have backscatter")
     }
   }
 

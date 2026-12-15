@@ -1119,9 +1119,11 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
           case Some(Right(run)) => run += remainingBands.next()
           case _ => runs += Right(mutable.ArrayBuffer(remainingBands.next()))
         }
-        case (context, bandName) => runs += ((None, context, bandName))
       }
-      runs.toSeq.map { case (indices, context, bandName) => (indices.map(_.toSeq), context, bandName) }
+      runs.toSeq.map {
+        case Left(bandName) => Left(bandName)
+        case Right(indices) => Right(indices.toSeq)
+      }
     }
 
     /**
@@ -1150,7 +1152,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     }
 
     case class SourceEntry(source: Option[RasterSource], context: Option[BandContext], bandName: String,
-                           usesPredefinedExtent: Boolean, Option[BandContext], String)
+                           usesPredefinedExtent: Boolean)
 
     val sourceEntries: Seq[SourceEntry] = multibandResult match {
       case Some((provider, source, bandIndicesInSource)) =>
@@ -1211,10 +1213,10 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
 
       // Band names come from the request rather than from the resolved asset: a requested metadata band
       // "granule_metadata##N" resolves to an asset whose band name omits the "##N" suffix.
-      val sources = NonEmptyList.fromListUnsafe(sourcesWithExtentPolicy.toList)
+      val sources = NonEmptyList.fromListUnsafe(sourceEntries.toList)
         .map {
-          case SourceEntry(Some(rasterSource), _, _, _, _) => rasterSource
-          case SourceEntry(None, _, context, bandName, _) =>
+          case SourceEntry(Some(rasterSource), _, _, _) => rasterSource
+          case SourceEntry(None, context, bandName, _) =>
             val cellType = placeholderCellType(context, bandName).orElse {
               if (isMetadataBand(context, bandName)) Some(FloatConstantNoDataCellType) else None
             }

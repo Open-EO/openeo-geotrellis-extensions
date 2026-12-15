@@ -1,7 +1,7 @@
 package org.openeo.geotrellis.layers.provider
 
 import cats.data.NonEmptyList
-import geotrellis.raster.{CellType, FloatConstantNoDataCellType, GridExtent, RasterSource}
+import geotrellis.raster.{CellType, DoubleConstantNoDataCellType, FloatConstantNoDataCellType, GridExtent, RasterSource}
 import org.openeo.geotrellis.layers.raster_source.IndexedRasterSource
 import org.openeo.opensearch.OpenSearchResponses.Feature
 
