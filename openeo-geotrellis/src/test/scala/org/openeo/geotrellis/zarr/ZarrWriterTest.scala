@@ -741,7 +741,7 @@ class ZarrWriterTest {
     val (full, plan) = disjointDatesCube(dates)
 
     val singleFile = Files.createDirectories(tempDir.resolve("single")).resolve("disjoint.zarr").toString
-    zarr.ZarrWriter.saveZarr(full, singleFile, new ZarrOptions)
+    val singleItem = zarr.ZarrWriter.saveZarr(full, singleFile, new ZarrOptions)
 
     val shardedFile = Files.createDirectories(tempDir.resolve("sharded")).resolve("disjoint.zarr").toString
     val initOpts = new ZarrOptions
@@ -768,10 +768,15 @@ class ZarrWriterTest {
     // Finalizing staged store without shard results must fail loudly
     assertThrows(classOf[IllegalStateException], () => zarr.ZarrWriter.finalizeZarr(shardedFile, init))
 
-    zarr.ZarrWriter.finalizeZarr(shardedFile, init, results.asJava)
+    val shardedItem = zarr.ZarrWriter.finalizeZarr(shardedFile, init, results.asJava)
     assertFalse(Files.exists(Paths.get(shardedFile, zarr.ZarrWriter.StagingDirName)), "staging dir must be removed on finalize")
     assertSameStore(Paths.get(singleFile), Paths.get(shardedFile))
     assertRoundTripEquals(singleFile, shardedFile, "disjoint")
+    assertEquals(singleItem.startDatetime, shardedItem.startDatetime)
+    assertEquals(singleItem.endDatetime, shardedItem.endDatetime)
+    assertEquals(singleItem.projectedExtent, shardedItem.projectedExtent)
+    assertEquals(singleItem.assets.get("openEO").cellType, shardedItem.assets.get("openEO").cellType)
+    assertEquals(shardedFile, shardedItem.assets.get("openEO").href)
   }
 
   @Test
@@ -810,7 +815,7 @@ class ZarrWriterTest {
 
     // Write sharded in direct mode using knownTimeAxis
     val singleFile = Files.createDirectories(tempDir.resolve("single")).resolve("direct.zarr").toString
-    zarr.ZarrWriter.saveZarr(full, singleFile, new ZarrOptions)
+    val singleItem = zarr.ZarrWriter.saveZarr(full, singleFile, new ZarrOptions)
 
     val shardedFile = Files.createDirectories(tempDir.resolve("sharded")).resolve("direct.zarr").toString
     val initOpts = new ZarrOptions
@@ -827,10 +832,13 @@ class ZarrWriterTest {
       opts.setReference(init)
       zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, shard, shardLocalLayout = true), shardedFile, opts)
     }.toList
-    zarr.ZarrWriter.finalizeZarr(shardedFile, init, results.asJava)
+    val shardedItem = zarr.ZarrWriter.finalizeZarr(shardedFile, init, results.asJava)
 
     assertSameStore(Paths.get(singleFile), Paths.get(shardedFile))
     assertRoundTripEquals(singleFile, shardedFile, "direct")
+    assertEquals(singleItem.startDatetime, shardedItem.startDatetime)
+    assertEquals(singleItem.endDatetime, shardedItem.endDatetime)
+    assertEquals(singleItem.projectedExtent, shardedItem.projectedExtent)
   }
 
   @Test
