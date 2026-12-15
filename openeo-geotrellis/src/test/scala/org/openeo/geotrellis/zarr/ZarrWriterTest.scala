@@ -24,12 +24,19 @@ import org.openeo.geotrellis.{LayerFixtures, PixelType, ProjectedPolygons, zarr}
 import org.openeo.geotrelliscommon.{DataCubeParameters, SparseSpaceTimePartitioner}
 import org.openeo.opensearch.OpenSearchResponses
 import org.slf4j.{Logger, LoggerFactory}
+import software.amazon.awssdk.core.ResponseInputStream
+import software.amazon.awssdk.core.sync.RequestBody
+import software.amazon.awssdk.http.AbortableInputStream
+import software.amazon.awssdk.services.s3.S3Client
+import software.amazon.awssdk.services.s3.model._
 
+import java.io.ByteArrayInputStream
 import java.nio.file.{Files, Path, Paths}
 import java.nio.{ByteBuffer, ByteOrder}
 import java.time.ZonedDateTime
 import java.util
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import scala.jdk.CollectionConverters._
 
 object ZarrWriterTest{
@@ -1178,5 +1185,161 @@ class ZarrWriterTest {
     initOpts.setShardPlan(plan)
     initOpts.setShardSize(2, 128, 128)
     assertThrows(classOf[IllegalArgumentException], () => zarr.ZarrWriter.initZarr(full.metadata, shardedFile, initOpts))
+  }
+
+  /** Minimal thread-safe in-memory S3Client supporting the subset used by zarr-java S3Store and ZarrWriter. */
+  private class InMemoryS3Client extends S3Client {
+    val objects = new ConcurrentHashMap[String, Array[Byte]]()
+    private def fullKey(bucket: String, key: String): String = s"$bucket/$key"
+
+    override def serviceName(): String = "s3"
+    override def close(): Unit = ()
+
+    override def putObject(req: PutObjectRequest, body: RequestBody): PutObjectResponse = {
+      val in = body.contentStreamProvider().newStream()
+      try {
+        objects.put(fullKey(req.bucket(), req.key()), in.readAllBytes())
+      } finally {
+        in.close()
+      }
+      PutObjectResponse.builder().build()
+    }
+
+    override def getObject(req: GetObjectRequest): ResponseInputStream[GetObjectResponse] = {
+      val data = objects.get(fullKey(req.bucket(), req.key()))
+      if (data == null) throw NoSuchKeyException.builder().message(req.key()).build()
+      val slice = Option(req.range()) match {
+        case Some(r) if r.startsWith("bytes=-") =>
+          val suffixLen = r.stripPrefix("bytes=-").toInt
+          val start = math.max(0, data.length - suffixLen)
+          util.Arrays.copyOfRange(data, start, data.length)
+        case Some(r) if r.startsWith("bytes=") =>
+          val parts = r.stripPrefix("bytes=").split("-", -1)
+          val start = parts(0).toInt
+          val end = if (parts(1).isEmpty) data.length - 1 else math.min(parts(1).toInt, data.length - 1)
+          util.Arrays.copyOfRange(data, start, end + 1)
+        case _ => data
+      }
+      new ResponseInputStream[GetObjectResponse](
+        GetObjectResponse.builder().contentLength(slice.length.toLong).build(),
+        AbortableInputStream.create(new ByteArrayInputStream(slice))
+      )
+    }
+
+    override def headObject(req: HeadObjectRequest): HeadObjectResponse = {
+      val data = objects.get(fullKey(req.bucket(), req.key()))
+      if (data == null) throw NoSuchKeyException.builder().message(req.key()).build()
+      val builder = HeadObjectResponse.builder().contentLength(data.length.toLong)
+      builder.sdkHttpResponse(software.amazon.awssdk.http.SdkHttpResponse.builder().statusCode(200).build())
+      builder.build()
+    }
+
+    override def copyObject(req: CopyObjectRequest): CopyObjectResponse = {
+      val data = objects.get(fullKey(req.sourceBucket(), req.sourceKey()))
+      if (data == null) throw NoSuchKeyException.builder().message(req.sourceKey()).build()
+      objects.put(fullKey(req.destinationBucket(), req.destinationKey()), data.clone())
+      CopyObjectResponse.builder().build()
+    }
+
+    override def deleteObject(req: DeleteObjectRequest): DeleteObjectResponse = {
+      objects.remove(fullKey(req.bucket(), req.key()))
+      DeleteObjectResponse.builder().build()
+    }
+
+    override def deleteObjects(req: DeleteObjectsRequest): DeleteObjectsResponse = {
+      req.delete().objects().asScala.foreach(o => objects.remove(fullKey(req.bucket(), o.key())))
+      DeleteObjectsResponse.builder().build()
+    }
+
+    override def listObjectsV2(req: ListObjectsV2Request): ListObjectsV2Response = {
+      val bucketPrefix = s"${req.bucket()}/"
+      val keyPrefix = Option(req.prefix()).getOrElse("")
+      val matching = objects.keySet().asScala
+        .filter(_.startsWith(bucketPrefix + keyPrefix))
+        .map(_.stripPrefix(bucketPrefix))
+        .toSeq.sorted
+      val contents = matching.map(k => S3Object.builder().key(k).size(objects.get(bucketPrefix + k).length.toLong).build())
+      ListObjectsV2Response.builder().contents(contents.asJava).isTruncated(false).build()
+    }
+  }
+
+  @Test
+  def testS3ShardedStagedMatchesUnshardedAndAbortCleansPrefix(): Unit = {
+    val fakeS3 = new InMemoryS3Client
+    val prevProvider = zarr.ZarrWriter.s3ClientProvider
+    zarr.ZarrWriter.s3ClientProvider = _ => fakeS3
+    try {
+      val d0 = ZonedDateTime.parse("1990-01-02T00:00:00Z")
+      val dates = Seq(d0, d0.plusDays(1), d0.plusDays(2), d0.plusDays(4), d0.plusDays(7))
+      val (full, plan) = disjointDatesCube(dates)
+
+      val singleS3 = "s3://job-bucket/jobs/single/out.zarr"
+      val singleOpts = new ZarrOptions
+      singleOpts.setShardSize(128, 128)
+      val singleItem = zarr.ZarrWriter.saveZarr(full, singleS3, singleOpts)
+      assertEquals(singleS3, singleItem.assets.get("openEO").href)
+
+      val shardedS3 = "s3://job-bucket/jobs/sharded/out.zarr"
+      val initOpts = new ZarrOptions
+      initOpts.setShardPlan(plan)
+      val init = zarr.ZarrWriter.initZarr(full.metadata, shardedS3, initOpts)
+      assertTrue(init.isStaged)
+
+      val results = plan.shards.asScala.map { shard =>
+        val opts = new ZarrOptions
+        opts.setShard(plan, shard)
+        opts.setReference(init)
+        zarr.ZarrWriter.saveZarrShard(shardOf(full, plan, shard, shardLocalLayout = true), shardedS3, opts)
+      }.toList
+
+      val shardedItem = zarr.ZarrWriter.finalizeZarr(shardedS3, init, results.asJava)
+      assertEquals(shardedS3, shardedItem.assets.get("openEO").href)
+      assertEquals(singleItem.startDatetime, shardedItem.startDatetime)
+      assertEquals(singleItem.endDatetime, shardedItem.endDatetime)
+      assertEquals(singleItem.projectedExtent, shardedItem.projectedExtent)
+
+      def relativeS3Entries(prefix: String): Map[String, Array[Byte]] =
+        fakeS3.objects.asScala.collect {
+          case (k, v) if k.startsWith(prefix) => k.stripPrefix(prefix) -> v
+        }.toMap
+
+      val singleEntries = relativeS3Entries("job-bucket/jobs/single/out.zarr/")
+      val shardedEntries = relativeS3Entries("job-bucket/jobs/sharded/out.zarr/")
+      assertTrue(singleEntries.nonEmpty)
+      assertFalse(shardedEntries.keys.exists(_.startsWith(zarr.ZarrWriter.StagingDirName)),
+        "staging prefix must be removed on S3 finalize")
+      assertEquals(singleEntries.keySet, shardedEntries.keySet)
+      singleEntries.keys.filter(_.endsWith("zarr.json")).foreach { rel =>
+        assertArrayEquals(singleEntries(rel), shardedEntries(rel), s"S3 metadata mismatch at $rel")
+      }
+      val singleStore = zarr.ZarrWriter.openStore(singleS3)
+      val shardedStore = zarr.ZarrWriter.openStore(shardedS3)
+      for (name <- Seq("out", "x", "y", "time")) {
+        val sArr = ZArray.open(singleStore.resolve(name))
+        val shArr = ZArray.open(shardedStore.resolve(name))
+        assertArrayEquals(sArr.metadata().shape, shArr.metadata().shape, s"$name shape differs")
+        val sData = sArr.read()
+        val shData = shArr.read()
+        assertEquals(sData.getSize, shData.getSize, s"$name size differs")
+        var i = 0
+        val size = sData.getSize.toInt
+        while (i < size) {
+          assertEquals(
+            java.lang.Double.doubleToRawLongBits(sData.getDouble(i)),
+            java.lang.Double.doubleToRawLongBits(shData.getDouble(i)),
+            s"$name differs at index $i"
+          )
+          i += 1
+        }
+      }
+
+      // Put a sibling object that shares the string prefix without '/' to verify abortZarr does not delete it
+      fakeS3.objects.put("job-bucket/jobs/sharded/out.zarr.zip", Array[Byte](1, 2, 3))
+      zarr.ZarrWriter.abortZarr(shardedS3)
+      assertTrue(relativeS3Entries("job-bucket/jobs/sharded/out.zarr/").isEmpty)
+      assertTrue(fakeS3.objects.containsKey("job-bucket/jobs/sharded/out.zarr.zip"))
+    } finally {
+      zarr.ZarrWriter.s3ClientProvider = prevProvider
+    }
   }
 }
