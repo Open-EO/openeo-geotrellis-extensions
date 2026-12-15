@@ -40,6 +40,12 @@ class ShardPlan(val outputExtent: Extent,
 
   def shardCount: Int = shards.size()
 
+  /** Number of tile columns in the output grid. */
+  def tileGridCols: Int = (cols + tileCols - 1) / tileCols
+
+  /** Number of tile rows in the output grid. */
+  def tileGridRows: Int = (rows + tileRows - 1) / tileRows
+
   /** EPSG code of the output, or -1 if its CRS has none. */
   def epsg: Int = crs.epsgCode.getOrElse(-1)
 
