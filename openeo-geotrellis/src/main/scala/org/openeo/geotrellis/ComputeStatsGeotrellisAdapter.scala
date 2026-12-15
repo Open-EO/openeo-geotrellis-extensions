@@ -352,9 +352,51 @@ class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: St
     reduce_spatial.reduceSpatiotemporalCube(cube, scriptBuilder, outputDir)
 
   //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatiotemporal_cube(cube: MultibandTileLayerRDD[SpaceTimeKey],
+                                         scriptBuilder: SparkAggregateScriptBuilder,
+                                         output_path: String, output_format: String, output_filesystem: String): Unit =
+    reduce_spatial.reduceSpatiotemporalCube(cube, scriptBuilder,
+      AggregateOutputOptions(output_path, output_format, output_filesystem))
+
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatiotemporal_cube(cube: MultibandTileLayerRDD[SpaceTimeKey],
+                                         scriptBuilder: SparkAggregateScriptBuilder,
+                                         outputOptions: AggregateOutputOptions): Unit =
+    reduce_spatial.reduceSpatiotemporalCube(cube, scriptBuilder, outputOptions)
+
+  /**
+   * In-memory variant: returns a local DataFrame (date and band/statistic columns),
+   * to be converted on the Python side (toPandas), without writing any output files.
+   */
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatiotemporal_cube_dataframe(cube: MultibandTileLayerRDD[SpaceTimeKey],
+                                                   scriptBuilder: SparkAggregateScriptBuilder): DataFrame =
+    reduce_spatial.reduceSpatiotemporalCubeInMemory(cube, scriptBuilder)
+
+  //noinspection ScalaUnusedSymbol
   def reduce_spatial_spatial_cube(cube: MultibandTileLayerRDD[SpatialKey], scriptBuilder: SparkAggregateScriptBuilder,
                                   outputDir: String): Unit =
     reduce_spatial.reduceSpatialCube(cube, scriptBuilder, outputDir)
+
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatial_cube(cube: MultibandTileLayerRDD[SpatialKey], scriptBuilder: SparkAggregateScriptBuilder,
+                                  output_path: String, output_format: String, output_filesystem: String): Unit =
+    reduce_spatial.reduceSpatialCube(cube, scriptBuilder,
+      AggregateOutputOptions(output_path, output_format, output_filesystem))
+
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatial_cube(cube: MultibandTileLayerRDD[SpatialKey], scriptBuilder: SparkAggregateScriptBuilder,
+                                  outputOptions: AggregateOutputOptions): Unit =
+    reduce_spatial.reduceSpatialCube(cube, scriptBuilder, outputOptions)
+
+  /**
+   * In-memory variant: returns a local DataFrame (band/statistic columns),
+   * to be converted on the Python side (toPandas), without writing any output files.
+   */
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatial_cube_dataframe(cube: MultibandTileLayerRDD[SpatialKey],
+                                            scriptBuilder: SparkAggregateScriptBuilder): DataFrame =
+    reduce_spatial.reduceSpatialCubeInMemory(cube, scriptBuilder)
 
   private def sc: SparkContext = SparkContext.getOrCreate()
 
