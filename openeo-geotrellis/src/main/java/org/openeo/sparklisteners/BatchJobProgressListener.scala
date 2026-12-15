@@ -13,6 +13,9 @@ import scala.collection.mutable;
 object BatchJobProgressListener {
   val logger: Logger = LoggerFactory.getLogger(BatchJobProgressListener.getClass)
 
+  /** Maximum number of slowest stages retained in memory for end-of-job top-stage reporting. */
+  val MaxTrackedStages: Int = 200
+
   /**
    * A failed task attempt, e.g. an exception, an executor loss or a fetch failure. Excludes attempts that were killed
    * (speculation, cancellation), denied to commit (duplicate attempt) or resubmitted (earlier successful attempt whose
@@ -35,11 +38,17 @@ object BatchJobProgressListener {
   }
 }
 
-class BatchJobProgressListener extends SparkListener {
+class BatchJobProgressListener(val maxTrackedStages: Int) extends SparkListener {
+
+  def this() = this(BatchJobProgressListener.MaxTrackedStages)
 
   import BatchJobProgressListener._
 
-  private val stagesInformation = new mutable.LinkedHashMap[String, mutable.Map[String, Any]]()
+  private case class TrackedStage(stageId: Int, durationMillis: Long, logs: List[(String, String)])
+
+  // Bounded to the `maxTrackedStages` slowest stages so jobs with hundreds/thousands of shard stages stay O(1) memory.
+  private val stagesInformation = new mutable.LinkedHashMap[Int, TrackedStage]()
+  private val totalStagesCompleted = new AtomicInteger(0)
   // start time of currently allocated executors
   private val runningExecutors = new mutable.LinkedHashMap[String, Long]
   private var completedExecutorTimeMillis = 0L
@@ -57,6 +66,9 @@ class BatchJobProgressListener extends SparkListener {
   private val stageRuntimes = new ConcurrentHashMap[(Int, Int), java.lang.Long]()
   private val totalStageRuntimeMillis = new AtomicLong(0L)
 
+  private[sparklisteners] def trackedStageCount: Int = stagesInformation.synchronized(stagesInformation.size)
+  private[sparklisteners] def totalCompletedStages: Int = totalStagesCompleted.get()
+
   override def onApplicationStart(applicationStart: SparkListenerApplicationStart): Unit = synchronized {
     trackingStartTime = applicationStart.time
   }
@@ -68,18 +80,18 @@ class BatchJobProgressListener extends SparkListener {
   override def onStageCompleted(stageCompleted: SparkListenerStageCompleted): Unit = {
     logger.debug(s"Ending stage: ${stageCompleted.stageInfo.stageId} - ${stageCompleted.stageInfo.name}.")
     val taskMetrics = stageCompleted.stageInfo.taskMetrics
-    val stageInformation = new mutable.LinkedHashMap[String, Any]()
+    val runtimeMillis = if (taskMetrics != null) taskMetrics.executorRunTime else 0L
     var logs = List[(String, String)]()
-    stageInformation += ("duration" -> Duration.ofMillis(taskMetrics.executorRunTime))
     if (stageCompleted.stageInfo.failureReason.isDefined) {
       totalStageFailures.incrementAndGet()
+      val gcSeconds = if (taskMetrics != null) Duration.ofMillis(taskMetrics.jvmGCTime).toSeconds / 1000.0 else 0.0
       val message =
         f"""A part of the process graph failed, and will be retried, the reason was: "${stageCompleted.stageInfo.failureReason.get}"
-           |Your job may still complete if the failure was caused by a transient error, but will take more time. A common cause of transient errors is too little executor memory (overhead). Too low executor-memory can be seen by a high 'garbage collection' time, which was: ${Duration.ofMillis(taskMetrics.jvmGCTime).toSeconds / 1000.0} seconds.
+           |Your job may still complete if the failure was caused by a transient error, but will take more time. A common cause of transient errors is too little executor memory (overhead). Too low executor-memory can be seen by a high 'garbage collection' time, which was: $gcSeconds seconds.
            |""".stripMargin
       logger.warn(message)
-    } else {
-      val duration = Duration.ofMillis(taskMetrics.executorRunTime)
+    } else if (taskMetrics != null) {
+      val duration = Duration.ofMillis(runtimeMillis)
       val timeString = if (duration.toSeconds > 60) {
         s"${duration.toMinutes} m"
       } else {
@@ -89,24 +101,35 @@ class BatchJobProgressListener extends SparkListener {
       val name = stageCompleted.stageInfo.name
       val message = f"Stage ${stageCompleted.stageInfo.stageId}: in $timeString - $megabytes%.2f MB  - $name."
       logs = ("info", message) :: logs
-      val accumulators = stageCompleted.stageInfo.accumulables;
-      val chunkCounts = accumulators.filter(_._2.name.get.startsWith("ChunkCount"));
+      val accumulators = stageCompleted.stageInfo.accumulables
+      val chunkCounts = accumulators.filter(_._2.name.exists(_.startsWith("ChunkCount")))
       if (chunkCounts.nonEmpty) {
         val totalChunks = chunkCounts.head._2.value
         val megapixel = totalChunks.get.asInstanceOf[Long] * 256 * 256 / (1024 * 1024)
-        if (taskMetrics.executorRunTime > 0) {
+        if (runtimeMillis > 0 && duration.toSeconds > 0) {
           val messageSpeed = f"load_collection: data was loaded with an average speed of: ${megapixel.toFloat / duration.toSeconds.toFloat}%.3f Megapixel per second."
           logs = ("info", messageSpeed) :: logs
-        };
+        }
       }
     }
-    stageInformation += ("logs" -> logs)
-    stagesInformation += (stageCompleted.stageInfo.stageId.toString -> stageInformation)
 
-    val runtimeMillis = taskMetrics.executorRunTime
-    val previousRuntime = stageRuntimes.put((stageCompleted.stageInfo.stageId, stageCompleted.stageInfo.attemptNumber()), runtimeMillis)
+    val stageId = stageCompleted.stageInfo.stageId
+    val previousRuntime = stageRuntimes.put((stageId, stageCompleted.stageInfo.attemptNumber()), runtimeMillis)
+    if (previousRuntime == null) {
+      totalStagesCompleted.incrementAndGet()
+    }
     totalStageRuntimeMillis.addAndGet(runtimeMillis - Option(previousRuntime).map(_.longValue).getOrElse(0L))
+    recordTrackedStage(TrackedStage(stageId, runtimeMillis, logs))
     storeExecutionMetricsIfChanged(stageCompleted.stageInfo.completionTime.getOrElse(System.currentTimeMillis()))
+  }
+
+  private def recordTrackedStage(stage: TrackedStage): Unit = stagesInformation.synchronized {
+    if (maxTrackedStages <= 0) return
+    stagesInformation.put(stage.stageId, stage)
+    if (stagesInformation.size > maxTrackedStages) {
+      val (shortestId, _) = stagesInformation.minBy { case (_, tracked) => tracked.durationMillis }
+      stagesInformation.remove(shortestId)
+    }
   }
 
 
@@ -147,12 +170,8 @@ class BatchJobProgressListener extends SparkListener {
   override def onApplicationEnd(applicationEnd: SparkListenerApplicationEnd): Unit = {
     logger.info(s"Application ended: ${applicationEnd.time}.")
     storeExecutionMetricsIfChanged(applicationEnd.time)
-    val (totalStages, totalDuration) = stagesInformation.foldLeft((0, Duration.ZERO)) { (x, y) =>
-      val duration = y._2.getOrElse("duration", 0) match {
-        case n: Duration => n
-      }
-      (x._1 + 1, x._2.plus(duration))
-    }
+    val totalStages = totalStagesCompleted.get()
+    val totalDuration = Duration.ofMillis(totalStageRuntimeMillis.get())
     val executorTime = synchronized {
       completedExecutorTimeMillis + runningExecutors.values.map(added => math.max(0L, applicationEnd.time - added)).sum
     }
@@ -182,38 +201,21 @@ class BatchJobProgressListener extends SparkListener {
   }
 
   private def logTopStagesByDuration(totalDuration: Duration): Unit = {
-    val ordered = stagesInformation.toSeq.sortWith((a, b) => {
-      val DurationA = a._2.getOrElse("duration", 0) match {
-        case n: Duration => n
-      }
-      val DurationB = b._2.getOrElse("duration", 0) match {
-        case n: Duration => n
-      }
-      DurationA.toMillis > DurationB.toMillis
-    })
-    if (ordered.nonEmpty) {
+    val ordered = stagesInformation.synchronized(stagesInformation.values.toSeq).sortBy(-_.durationMillis)
+    if (ordered.nonEmpty && totalDuration.toMillis > 0) {
       logger.info("The following stages are responsible for 80% of the total stage runtime:")
       var tempDuration = 0.0
       var i = 0
-      var maxDurationToLog = ordered.head._2.getOrElse("duration", 0) match {
-        case n: Duration => n
-      }
-      while (tempDuration < totalDuration.toMillis * 0.8) {
-        val stageInfo = ordered(i)._2
-        val logs = stageInfo.getOrElse("logs", "") match {
-          case s: List[_] => s.asInstanceOf[List[(String, String)]]
-        }
-        for (log <- logs) {
+      val threshold = totalDuration.toMillis * 0.8
+      while (i < ordered.length && tempDuration < threshold) {
+        val stage = ordered(i)
+        for (log <- stage.logs) {
           log match {
             case ("warn", s) => logger.warn(s)
             case ("info", s) => logger.info(s)
           }
         }
-        val duration = stageInfo.getOrElse("duration", 0.0) match {
-          case v: Duration => v
-        }
-        tempDuration += duration.toMillis
-        maxDurationToLog = duration
+        tempDuration += stage.durationMillis
         i += 1
       }
     }
