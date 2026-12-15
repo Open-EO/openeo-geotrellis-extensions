@@ -1342,4 +1342,59 @@ class ZarrWriterTest {
       zarr.ZarrWriter.s3ClientProvider = prevProvider
     }
   }
+
+  @Test
+  def testAtomicFilesystemStoreSpeculationSafeConcurrentWrites(@TempDir tempDir: Path): Unit = {
+    val store = new AtomicFilesystemStore(tempDir)
+    val keys = Array("band0", "c", "0", "0", "0")
+    // Two distinct large payloads so a torn or truncated concurrent write would be detected immediately
+    val payloadA = Array.tabulate[Byte](65536)(i => ((i * 31 + 7) & 0xff).toByte)
+    val payloadB = Array.tabulate[Byte](65536)(i => ((i * 17 + 13) & 0xff).toByte)
+    store.set(keys, ByteBuffer.wrap(payloadA))
+
+    val errors = new java.util.concurrent.ConcurrentLinkedQueue[Throwable]()
+    val writers = (0 until 6).map { w =>
+      new Thread(() => {
+        val payload = if (w % 2 == 0) payloadA else payloadB
+        var i = 0
+        while (i < 40 && errors.isEmpty) {
+          try {
+            store.set(keys, ByteBuffer.wrap(payload))
+          } catch {
+            case t: Throwable => errors.add(t)
+          }
+          i += 1
+        }
+      })
+    }
+    val reader = new Thread(() => {
+      var i = 0
+      while (i < 200 && errors.isEmpty) {
+        try {
+          val buf = store.get(keys)
+          if (buf == null) {
+            errors.add(new AssertionError("Concurrent reader observed missing chunk file"))
+          } else {
+            val bytes = new Array[Byte](buf.remaining())
+            buf.get(bytes)
+            if (!util.Arrays.equals(bytes, payloadA) && !util.Arrays.equals(bytes, payloadB)) {
+              errors.add(new AssertionError(s"Concurrent reader observed corrupted/torn chunk of length ${bytes.length}"))
+            }
+          }
+        } catch {
+          case t: Throwable => errors.add(t)
+        }
+        i += 1
+      }
+    })
+
+    writers.foreach(_.start())
+    reader.start()
+    writers.foreach(_.join(30000))
+    reader.join(30000)
+
+    assertTrue(errors.isEmpty, s"Concurrent atomic writes failed: ${errors.asScala.mkString("; ")}")
+    val leftoverTmps = Files.walk(tempDir).iterator().asScala.filter(_.getFileName.toString.endsWith(".tmp")).toList
+    assertTrue(leftoverTmps.isEmpty, s"No leftover .tmp files expected, found: $leftoverTmps")
+  }
 }
