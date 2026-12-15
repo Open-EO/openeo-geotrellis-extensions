@@ -29,6 +29,19 @@ public abstract class BatchJobMetadataTracker implements Serializable {
         }
 
         @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof ProductIdAndUrl)) return false;
+            ProductIdAndUrl that = (ProductIdAndUrl) o;
+            return Objects.equals(id, that.id) && Objects.equals(selfUrl, that.selfUrl);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(id, selfUrl);
+        }
+
+        @Override
         public String toString() {
             return String.format("%s: %s", id, selfUrl);
         }

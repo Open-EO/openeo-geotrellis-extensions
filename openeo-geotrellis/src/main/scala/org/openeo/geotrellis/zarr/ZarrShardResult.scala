@@ -2,6 +2,7 @@ package org.openeo.geotrellis.zarr
 
 import geotrellis.layer.{SpaceTimeKey, TileLayerMetadata}
 import geotrellis.raster.CellType
+import geotrellis.vector.ProjectedExtent
 import org.openeo.geotrellis.sharding.{ShardPlan, ShardResult}
 
 /**
@@ -30,6 +31,9 @@ private[zarr] case class StagedZarrContext(plan: ShardPlan,
  * @param tilesWritten      number of tiles of this shard that were saved
  * @param nodeNames         the arrays of the store (bands and coordinates), for the consolidated metadata of [[ZarrWriter.finalizeZarr]]
  * @param stagedContext     present when shards are staged by epoch millisecond and reindexed in [[ZarrWriter.finalizeZarr]]
+ * @param outputExtent      spatial extent and CRS of the complete output, used to build the STAC item in [[ZarrWriter.finalizeZarr]]
+ * @param startDatetime     requested start datetime fallback for spatial (non-temporal) outputs
+ * @param endDatetime       requested end datetime fallback for spatial (non-temporal) outputs
  * @param shardShape        resolved Zarr v3 outer shard shape of the data arrays
  * @param innerChunkShape   resolved Zarr v3 inner chunk shape of the data arrays
  */
@@ -41,6 +45,9 @@ class ZarrShardResult(val cellType: CellType,
                       val tilesWritten: Long,
                       private[zarr] val nodeNames: Array[String],
                       private[zarr] val stagedContext: Option[StagedZarrContext] = None,
+                      private[zarr] val outputExtent: Option[ProjectedExtent] = None,
+                      private[zarr] val startDatetime: String = null,
+                      private[zarr] val endDatetime: String = null,
                       private[zarr] val shardShape: Array[Int] = Array.emptyIntArray,
                       private[zarr] val innerChunkShape: Array[Int] = Array.emptyIntArray) extends ShardResult {
 
@@ -51,7 +58,7 @@ class ZarrShardResult(val cellType: CellType,
            initialisedOutput: Boolean,
            tilesWritten: Long,
            nodeNames: Array[String]) =
-    this(cellType, bandNames, hasTimeDimension, timeAxis, initialisedOutput, tilesWritten, nodeNames, None,
+    this(cellType, bandNames, hasTimeDimension, timeAxis, initialisedOutput, tilesWritten, nodeNames, None, None, null, null,
       Array.emptyIntArray, Array.emptyIntArray)
 
   /** Whether shards are staged per epoch millisecond under `.shard_staging` until [[ZarrWriter.finalizeZarr]]. */
