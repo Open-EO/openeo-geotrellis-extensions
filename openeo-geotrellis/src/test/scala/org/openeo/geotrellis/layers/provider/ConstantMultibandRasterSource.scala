@@ -37,7 +37,9 @@ object ConstantMultibandRasterSource {
  *  - (via [[ConstantMultibandRasterSource.readCalls]]) how many times, and with which band indices,
  *    the physical source is actually read.
  */
-case class ConstantMultibandRasterSource(id: String, gridExtent: GridExtent[Long], override val crs: CRS, bandValues: Seq[Double])
+case class ConstantMultibandRasterSource(id: String, gridExtent: GridExtent[Long], override val crs: CRS,
+                                         bandValues: Seq[Double],
+                                         override val cellType: CellType = DoubleConstantNoDataCellType)
   extends RasterSource {
 
   override def metadata: RasterMetadata = this
@@ -45,8 +47,6 @@ case class ConstantMultibandRasterSource(id: String, gridExtent: GridExtent[Long
   override val targetCellType: Option[TargetCellType] = None
 
   override def bandCount: Int = bandValues.size
-
-  override def cellType: CellType = DoubleConstantNoDataCellType
 
   override def resolutions: List[CellSize] = List(gridExtent.cellSize)
 
@@ -57,10 +57,10 @@ case class ConstantMultibandRasterSource(id: String, gridExtent: GridExtent[Long
   override def name: SourceName = id
 
   override protected def reprojection(targetCRS: CRS, resampleTarget: ResampleTarget, method: ResampleMethod, strategy: OverviewStrategy): RasterSource =
-    ConstantMultibandRasterSource(id, gridExtent.reproject(crs, targetCRS), targetCRS, bandValues)
+    ConstantMultibandRasterSource(id, gridExtent.reproject(crs, targetCRS), targetCRS, bandValues, cellType)
 
   override def resample(resampleTarget: ResampleTarget, method: ResampleMethod, strategy: OverviewStrategy): RasterSource =
-    ConstantMultibandRasterSource(id, resampleTarget(gridExtent), crs, bandValues)
+    ConstantMultibandRasterSource(id, resampleTarget(gridExtent), crs, bandValues, cellType)
 
   override def convert(targetCellType: TargetCellType): RasterSource = this
 
@@ -81,7 +81,7 @@ case class ConstantMultibandRasterSource(id: String, gridExtent: GridExtent[Long
   }
 
   private def constantTile(cols: Int, rows: Int, bands: Seq[Int]): MultibandTile =
-    MultibandTile(bands.map(b => ArrayTile(Array.fill(cols * rows)(bandValues(b)), cols, rows): Tile))
+    MultibandTile(bands.map(b => ArrayTile(Array.fill(cols * rows)(bandValues(b)), cols, rows).convert(cellType): Tile))
 
   override def toString: String = f"${getClass.getSimpleName}($id, $gridExtent, $crs, $bandValues)"
 }

@@ -32,6 +32,16 @@ class CalendarTemporalWindowsTest {
   }
 
   @Test
+  def testWindowStart(): Unit = {
+    for (windows <- Seq(monthly, monthlyWithOverlap)) {
+      assertEquals(ms("2017-09-01T00:00:00Z"), windows.windowStart(ms("2017-09-25T11:37:00Z")))
+      assertEquals(ms("2017-10-01T00:00:00Z"), windows.windowStart(ms("2017-10-01T00:00:00Z")))
+      assertEquals(ms("2017-08-01T00:00:00Z"), windows.windowStart(ms("2017-08-31T23:59:59.999Z")))
+      assertEquals(ms("2020-01-01T00:00:00Z"), windows.windowStart(ms("2020-01-01T00:00:00Z")))
+    }
+  }
+
+  @Test
   def testNoDriftOverManyMonths(): Unit = {
     // "P1M15D", anchored at 2017-01-01: anchor + i * size, instead of cumulatively adding the size
     val windows = new CalendarTemporalWindows(us("2017-01-01T00:00:00Z"), 1, 15 * day)

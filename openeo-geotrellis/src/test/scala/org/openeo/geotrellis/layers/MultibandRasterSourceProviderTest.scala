@@ -3,12 +3,14 @@ package org.openeo.geotrellis.layers
 import cats.data.NonEmptyList
 import geotrellis.layer.FloatingLayoutScheme
 import geotrellis.proj4.{CRS, LatLng}
-import geotrellis.raster.CellSize
+import geotrellis.raster.{CellSize, FloatConstantNoDataCellType, UShortConstantNoDataCellType}
 import geotrellis.spark.util.SparkUtils
 import geotrellis.vector.{Extent, MultiPolygon, ProjectedExtent}
 import org.apache.spark.SparkContext
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api._
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.openeo.geotrellis.file.FixedFeaturesOpenSearchClient
 import org.openeo.geotrellis.layers.provider.{ConstantMultibandRasterSource, TestMultibandRasterSourceProvider}
 import org.openeo.geotrelliscommon.{BatchJobMetadataTracker, DataCubeParameters}
@@ -85,7 +87,7 @@ class MultibandRasterSourceProviderTest {
     )
   }
 
-  private def runAndCollect(sceneId: String, loadPerProduct: Boolean) = {
+  private def loadCube(sceneId: String, loadPerProduct: Boolean, bandNames: NonEmptyList[String] = requestedBandNames) = {
     val feature = buildFeature(sceneId)
 
     val openSearchClient = new FixedFeaturesOpenSearchClient
@@ -94,7 +96,7 @@ class MultibandRasterSourceProviderTest {
     val provider = FileLayerProvider(
       openSearch             = openSearchClient,
       openSearchCollectionId = "test-multiband-collection",
-      openSearchLinkTitles   = requestedBandNames,
+      openSearchLinkTitles   = bandNames,
       rootPath               = null,
       maxSpatialResolution   = outputCellSize,
       pathDateExtractor      = SplitYearMonthDayPathDateExtractor,
@@ -107,7 +109,7 @@ class MultibandRasterSourceProviderTest {
     datacubeParams.globalExtent = Some(bbox)
     datacubeParams.loadPerProduct = loadPerProduct
 
-    val cube = provider.readMultibandTileLayer(
+    provider.readMultibandTileLayer(
       from           = acquisitionTime,
       to             = acquisitionTime,
       boundingBox    = bbox,
@@ -117,9 +119,10 @@ class MultibandRasterSourceProviderTest {
       sc             = sc,
       datacubeParams = Some(datacubeParams)
     )
-
-    cube.values.collect()
   }
+
+  private def runAndCollect(sceneId: String, loadPerProduct: Boolean) =
+    loadCube(sceneId, loadPerProduct).values.collect()
 
   private def check(loadPerProduct: Boolean): Unit = {
     val sceneId = s"test-scene-${UUID.randomUUID()}"
@@ -189,5 +192,38 @@ class MultibandRasterSourceProviderTest {
       BatchJobMetadataTracker.setGlobalTracking(false)
       BatchJobMetadataTracker.clearGlobalTracker()
     }
+  }
+
+  /**
+   * Regression test: when `multibandRasterSource` collapses 2+ consecutive present bands into a single
+   * `BandSelectionRasterSource`, a subsequent missing band must still look up its own requested band name
+   * for placeholder creation rather than misaligning against an earlier band's name.
+   *
+   * Here the physical source is integer (`UShortConstantNoDataCellType`) and the missing 3rd band is a
+   * float metadata band (`granule_metadata##0`): without proper alignment, the placeholder lookup sees
+   * `"A"` instead of `"granule_metadata##0"` and inserts a `UByte` placeholder, keeping the cube integer
+   * instead of promoting it to `FloatConstantNoDataCellType`.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
+  def missingMetadataBandAfterConsecutiveMultibandRunGetsFloatPlaceholder(loadPerProduct: Boolean): Unit = {
+    val sceneId = s"test-scene-${UUID.randomUUID()}"
+    TestMultibandRasterSourceProvider.reset()
+    TestMultibandRasterSourceProvider.sourceCellType = UShortConstantNoDataCellType
+
+    val cube = loadCube(sceneId, loadPerProduct, NonEmptyList.of("C", "A", "granule_metadata##0"))
+    val tiles = cube.values.collect()
+
+    assertEquals(FloatConstantNoDataCellType, cube.metadata.cellType,
+      s"missing metadata band after consecutive multiband run must produce a float placeholder (loadPerProduct=$loadPerProduct)")
+    assertTrue(tiles.nonEmpty, "must have at least one output tile")
+    tiles.foreach { tile =>
+      assertEquals(3, tile.bandCount, "each tile must carry 3 bands")
+      assertEquals(30.0, tile.band(0).getDouble(0, 0), 1e-9)
+      assertEquals(10.0, tile.band(1).getDouble(0, 0), 1e-9)
+      assertTrue(tile.band(2).getDouble(0, 0).isNaN, "missing metadata band should be NaN")
+    }
+    assertEquals(1, TestMultibandRasterSourceProvider.openCount(sceneId))
+    assertTrue(ConstantMultibandRasterSource.readCalls(sceneId).forall(_ == Seq(2, 0)))
   }
 }
