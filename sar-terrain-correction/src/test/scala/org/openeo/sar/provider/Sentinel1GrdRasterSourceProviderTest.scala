@@ -7,9 +7,9 @@ import org.junit.jupiter.api.Assertions.{assertEquals, assertThrows}
 import org.junit.jupiter.api.Test
 import org.openeo.geotrellis.layers.provider.RasterSourceDefinition
 import org.openeo.opensearch.OpenSearchResponses.{Feature, Link}
-import org.openeo.sar.SarProcessingConfig
-import org.openeo.sar.metadata.Polarisation.{VH, VV}
-import org.openeo.sar.provider.Sentinel1GrdRasterSourceProvider.{computedBandName, polarisationBandIndex, requestedPolarisation, sceneBandIndex}
+import org.openeo.sar.metadata.Polarisation.{HH, HV}
+import org.openeo.sar.provider.Sentinel1GrdRasterSourceProvider.sourceBandIndex
+import org.openeo.sar.{SarBands, SarProcessingConfig}
 
 import java.net.URI
 import java.time.ZonedDateTime
@@ -18,30 +18,34 @@ class Sentinel1GrdRasterSourceProviderTest {
   private val safeRoot = URI.create("s3://eodata/S1B_IW_GRDH_1SDV_TEST.SAFE")
   private def measurement(pol: String) = s"$safeRoot/measurement/s1b-iw-grd-$pol-20191010t060611-001-cog.tiff"
 
+  private val annotation = s"$safeRoot/annotation/s1b-iw-grd-vv-20191010t060611-001.xml"
+
   private def bandIndex(dataPath: String, bandName: String = null, assetBandNames: Option[Seq[String]] = None,
-                        bandIndex: Int = 0, scenePols: Seq[org.openeo.sar.metadata.Polarisation] = Seq(VH, VV)): Int =
-    polarisationBandIndex(requestedPolarisation(dataPath, bandName, assetBandNames, bandIndex), dataPath, scenePols, safeRoot)
+                        bandIndex: Int = 0, config: SarProcessingConfig = SarProcessingConfig()): Int =
+    sourceBandIndex(dataPath, bandName, assetBandNames, bandIndex, config)
 
   @Test
   def resolvesPolarisationFromMeasurementPath(): Unit = {
-    assertEquals(0, bandIndex(measurement("vh")))
-    assertEquals(1, bandIndex(measurement("vv")))
-    assertEquals(1, bandIndex(measurement("VV").toUpperCase))
+    assertEquals(1, bandIndex(measurement("vh")))
+    assertEquals(0, bandIndex(measurement("vv")))
+    assertEquals(0, bandIndex(measurement("VV").toUpperCase))
     // the path takes precedence over band metadata
-    assertEquals(0, bandIndex(measurement("vh"), bandName = "VV"))
+    assertEquals(1, bandIndex(measurement("vh"), bandName = "VV"))
   }
 
   @Test
   def resolvesSafeRootFromBandName(): Unit = {
-    assertEquals(0, bandIndex(safeRoot.toString, bandName = "VH"))
-    assertEquals(1, bandIndex(safeRoot.toString, bandName = "sigma0_vv"))
+    assertEquals(1, bandIndex(safeRoot.toString, bandName = "VH"))
+    assertEquals(0, bandIndex(safeRoot.toString, bandName = "sigma0_vv"))
+    assertEquals(2, bandIndex(safeRoot.toString, bandName = "HH"))
+    assertEquals(3, bandIndex(safeRoot.toString, bandName = "hv"))
   }
 
   @Test
   def resolvesSafeRootFromAssetBandNames(): Unit = {
-    // asset band order differs from the scene's: the asset's band index is mapped through its band name
-    assertEquals(0, bandIndex(safeRoot.toString, bandName = "B1", assetBandNames = Some(Seq("VV", "VH")), bandIndex = 1))
-    assertEquals(1, bandIndex(safeRoot.toString, bandName = "B0", assetBandNames = Some(Seq("VV", "VH")), bandIndex = 0))
+    // the asset's band index is mapped through its band name
+    assertEquals(1, bandIndex(safeRoot.toString, bandName = "B1", assetBandNames = Some(Seq("VV", "VH")), bandIndex = 1))
+    assertEquals(0, bandIndex(safeRoot.toString, bandName = "B0", assetBandNames = Some(Seq("VV", "VH")), bandIndex = 0))
   }
 
   @Test
@@ -53,42 +57,33 @@ class Sentinel1GrdRasterSourceProviderTest {
   }
 
   @Test
-  def failsOnPolarisationMissingFromScene(): Unit =
-    assertThrows(classOf[IllegalStateException], () => bandIndex(measurement("vh"), scenePols = Seq(VV)))
-
-  private val annotation = s"$safeRoot/annotation/s1b-iw-grd-vv-20191010t060611-001.xml"
-
-  private def computedOrPolarisationIndex(dataPath: String, bandName: String, config: SarProcessingConfig,
-                                          assetBandNames: Option[Seq[String]] = None, bandIndex: Int = 0): Int =
-    sceneBandIndex(computedBandName(bandName, assetBandNames, bandIndex),
-      requestedPolarisation(dataPath, bandName, assetBandNames, bandIndex), dataPath, config, Seq(VH, VV), safeRoot)
-
-  @Test
   def resolvesComputedBandsBeforeThePathsPolarisation(): Unit = {
     val all = SarProcessingConfig(shadowLayoverMask = true, localIncidenceAngle = true, ellipsoidIncidenceAngle = true)
-    // layout: VH, VV, ellipsoid angle, local angle, validity, shadow/layover mask
-    assertEquals(2, computedOrPolarisationIndex(annotation, "ellipsoid_incidence_angle", all))
-    assertEquals(3, computedOrPolarisationIndex(annotation, "local_incidence_angle", all))
-    assertEquals(4, computedOrPolarisationIndex(annotation, "mask", all))
+    // fixed layout: VV, VH, HH, HV, mask, contributing_area, local_incidence_angle, ellipsoid_incidence_angle, ...
+    assertEquals(4, bandIndex(annotation, "mask", config = all))
+    assertEquals(4, bandIndex(annotation, "MASK"))
+    assertEquals(6, bandIndex(annotation, "local_incidence_angle", config = all))
+    assertEquals(7, bandIndex(annotation, "ellipsoid_incidence_angle", config = all))
+    assertEquals(8, bandIndex(annotation, "shadow_layover_mask", config = all))
     // the band name of the declaring asset identifies the computed band as well
-    assertEquals(4, computedOrPolarisationIndex(annotation, null, all,
-      assetBandNames = Some(Seq("local_incidence_angle", "mask")), bandIndex = 1))
+    assertEquals(4, bandIndex(annotation, null, Some(Seq("local_incidence_angle", "mask")), bandIndex = 1, config = all))
     // polarisation bands are unaffected
-    assertEquals(1, computedOrPolarisationIndex(measurement("vv"), "vv", all))
-
-    val maskOnly = SarProcessingConfig(shadowLayoverMask = true)
-    // layout: VH, VV, validity, shadow/layover mask
-    assertEquals(2, computedOrPolarisationIndex(annotation, "MASK", maskOnly))
-
-    val angleOnly = SarProcessingConfig(localIncidenceAngle = true)
-    assertEquals(2, computedOrPolarisationIndex(annotation, "local_incidence_angle", angleOnly))
-    assertEquals(3, computedOrPolarisationIndex(annotation, "mask", angleOnly))
+    assertEquals(0, bandIndex(measurement("vv"), "vv", config = all))
   }
 
   @Test
-  def failsOnComputedBandNotEnabled(): Unit =
-    assertThrows(classOf[IllegalArgumentException],
-      () => computedOrPolarisationIndex(annotation, "local_incidence_angle", SarProcessingConfig()))
+  def failsOnComputedBandNotEnabled(): Unit = {
+    assertThrows(classOf[IllegalArgumentException], () => bandIndex(annotation, "local_incidence_angle"))
+    assertThrows(classOf[IllegalArgumentException], () => bandIndex(annotation, "contributing_area"))
+  }
+
+  @Test
+  def mapsFixedLayoutToBackendBands(): Unit = {
+    val config = SarProcessingConfig(localIncidenceAngle = true, shadowLayoverMask = true)
+    // backend layout for an HH/HV scene: HH, HV, local_incidence_angle, mask, shadow/layover
+    val backend = (0 until SarBands.count).map(SarBands.backendIndex(_, Seq(HH, HV), config))
+    assertEquals(Seq(None, None, Some(0), Some(1), Some(3), None, Some(2), None, Some(4), None), backend)
+  }
 
   @Test
   def computedBandPlaceholdersAreFloat(): Unit = {

@@ -131,9 +131,10 @@ final case class SarProcessingConfig(
   def usesAreaRtc: Boolean =
     normalization == BackscatterNormalization.Gamma0RTC && rtcAlgorithm != RtcAlgorithm.Angle
 
-  /** Total number of output bands for `nPols` polarisations.
+  /** Total number of bands computed by the backend for `nPols` polarisations. Sources expose these in the fixed
+   *  layout of [[SarBands]] instead.
    *
-   *  Layout:
+   *  Backend layout:
    *    0..nPols-1                        backscatter (sigma0 or gamma0) per polarisation
    *    nPols                (optional)   ellipsoidal incidence angle (degrees)
    *    nPols+[0|1]          (optional)   local (terrain-relative) incidence angle (degrees)
@@ -147,41 +148,10 @@ final case class SarProcessingConfig(
       (if (localIncidenceAngle) 1 else 0) +
       (if (shadowLayoverMask) 1 else 0) +
       (if (rtcMethodBand) 1 else 0)
-
-  /** Index, in the band layout of [[bandCount]], of the computed (non-polarisation) band named `bandName` as in
-   *  the openEO `sar_backscatter` process (see [[SarProcessingConfig.ComputedBandNames]]); None if `bandName` is not
-   *  such a band. Fails if the band is known but not enabled by this config. */
-  def computedBandIndex(bandName: String, nPols: Int): Option[Int] = {
-    val ellipsoid = if (ellipsoidIncidenceAngle) 1 else 0
-    val local = if (localIncidenceAngle) 1 else 0
-
-    def enabled(isEnabled: Boolean, index: => Int): Option[Int] =
-      if (isEnabled) Some(index)
-      else throw new IllegalArgumentException(
-        s"sar_backscatter: band $bandName was requested but is not enabled by the processing parameters")
-
-    Option(bandName).map(_.toLowerCase) match {
-      case Some(SarProcessingConfig.EllipsoidIncidenceAngleBand) => enabled(ellipsoidIncidenceAngle, nPols)
-      case Some(SarProcessingConfig.LocalIncidenceAngleBand) => enabled(localIncidenceAngle, nPols + ellipsoid)
-      // The standard openEO mask is the always-present validity band; the optional shadow/layover
-      // classification remains a separate backend band.
-      case Some(SarProcessingConfig.MaskBand) => Some(nPols + ellipsoid + local)
-      case _ => None
-    }
-  }
 }
 
 object SarProcessingConfig {
   val default: SarProcessingConfig = SarProcessingConfig()
-
-  val MaskBand = "mask"
-  val LocalIncidenceAngleBand = "local_incidence_angle"
-  val EllipsoidIncidenceAngleBand = "ellipsoid_incidence_angle"
-
-  /** openEO `sar_backscatter` band names of the bands computed in addition to the polarisations. */
-  val ComputedBandNames: Set[String] = Set(MaskBand, LocalIncidenceAngleBand, EllipsoidIncidenceAngleBand)
-
-  def isComputedBand(bandName: String): Boolean = Option(bandName).exists(n => ComputedBandNames.contains(n.toLowerCase))
 }
 
 /** Output tile description supplied by the caller. */

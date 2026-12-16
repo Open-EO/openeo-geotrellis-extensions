@@ -23,6 +23,19 @@ nPols+..: validity mask (1 = valid, 0 = invalid, NaN = outside the swath)
 [nPols+..]: shadow/layover classification (optional; 0 = valid, 1 = layover, 2 = shadow)
 ```
 
+`S1GrdRasterSource` exposes these bands in a fixed order, whatever the
+polarisations of the scene or the processing config, so that scenes of different
+product types line up:
+
+```
+VV, VH, HH, HV, mask, contributing_area, local_incidence_angle,
+ellipsoid_incidence_angle, shadow_layover_mask, rtc_method
+```
+
+The computed bands follow the order of the `sar_backscatter` arguments. Bands not
+computed for a scene (a polarisation it lacks, a band that is not enabled) read as NaN.
+`contributing_area` is not computed yet.
+
 This module is single-tile: no Spark. It is designed to be wrapped in a
 Spark job that iterates over output tile keys.
 

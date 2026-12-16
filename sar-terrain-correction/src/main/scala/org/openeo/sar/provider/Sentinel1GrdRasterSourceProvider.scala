@@ -6,11 +6,11 @@ import geotrellis.raster.{CellType, FloatConstantNoDataCellType, GridExtent, Ras
 import org.openeo.geotrellis.layers.provider.{RasterSourceDefinition, RasterSourceProvider}
 import org.openeo.geotrellis.layers.raster_source.IndexedRasterSource
 import org.openeo.opensearch.OpenSearchResponses.Feature
-import org.openeo.sar.SarProcessingConfig.isComputedBand
+import org.openeo.sar.SarBands.isComputedBand
 import org.openeo.sar._
 import org.openeo.sar.backend.nativ.NativeBackend
 import org.openeo.sar.metadata.Polarisation
-import org.openeo.sar.provider.Sentinel1GrdRasterSourceProvider.{PolPattern, polarisationOfBandName, requestedPolarisation, sceneBandIndex}
+import org.openeo.sar.provider.Sentinel1GrdRasterSourceProvider.{PolPattern, polarisationOfBandName, requestedPolarisation, sourceBandIndex}
 import org.openeo.sar.raster.S1GrdRasterSource
 import org.openeo.sar.stac.{PolarisationAssets, StacAssets}
 import org.slf4j.LoggerFactory
@@ -50,7 +50,7 @@ class Sentinel1GrdRasterSourceProvider(
     val (spec, safeRoot) = sceneSpec(definition, requestedPolarisation(definition).toSeq)
     val ge = GridExtent[Long](definition.targetExtent.extent, spec.cellSize)
     // The scene source carries all polarisations and computed bands: select the one this definition refers to.
-    val bandIndex = sceneBandIndex(definition, spec, safeRoot)
+    val bandIndex = sourceBandIndex(definition, spec.config)
 
     IndexedRasterSource(new S1GrdRasterSource(spec, processor, ge, spec.crs, StringName(safeRoot.toString)), bandIndex)
   }
@@ -65,9 +65,7 @@ class Sentinel1GrdRasterSourceProvider(
     val ge = GridExtent[Long](definitions.head.targetExtent.extent, spec.cellSize)
     val source: RasterSource = new S1GrdRasterSource(spec, processor, ge, spec.crs, StringName(safeRoot.toString))
 
-    val bandIndices = definitions.toList.map { definition =>
-      sceneBandIndex(definition, spec, safeRoot)
-    }
+    val bandIndices = definitions.toList.map(sourceBandIndex(_, spec.config))
 
     Some((source, bandIndices))
   }
@@ -237,7 +235,7 @@ object Sentinel1GrdRasterSourceProvider {
     if (computedBandName(definition).isDefined) None
     else requestedPolarisation(definition.dataPath, definition.bandName, definition.link.bandNames, definition.bandIndex)
 
-  /** The openEO `sar_backscatter` name of the computed band (e.g. `mask`, see [[SarProcessingConfig.ComputedBandNames]])
+  /** The openEO `sar_backscatter` name of the computed band (e.g. `mask`, see [[SarBands.ComputedBandNames]])
    *  a definition refers to, if any: the requested band name, otherwise the asset's own name for band `bandIndex`.
    *  Such bands are declared on a `schema-product-*` annotation XML link, whose path can not identify them. */
   private[provider] def computedBandName(bandName: String, assetBandNames: Option[Seq[String]], bandIndex: Int): Option[String] =
@@ -247,31 +245,26 @@ object Sentinel1GrdRasterSourceProvider {
   private def computedBandName(definition: RasterSourceDefinition): Option[String] =
     computedBandName(definition.bandName, definition.link.bandNames, definition.bandIndex)
 
-  /** Index of the band within a scene source (see [[SarProcessingConfig.bandCount]] for the layout) that holds the
-   *  requested computed band or, otherwise, polarisation. Computed bands are resolved first: the path of the link
-   *  declaring them (e.g. `.../annotation/s1a-iw-grd-vv-...xml`) names a polarisation too. */
-  private[provider] def sceneBandIndex(computedBand: Option[String], requested: => Option[Polarisation], description: => String,
-                                       config: SarProcessingConfig, scenePolarisations: Seq[Polarisation], safeRoot: URI): Int =
-    computedBand.flatMap(config.computedBandIndex(_, scenePolarisations.size))
-      .getOrElse(polarisationBandIndex(requested, description, scenePolarisations, safeRoot))
+  /** Index, in the fixed layout of [[SarBands]], of the band a definition refers to. Computed bands are resolved
+   *  first: the path of the link declaring them (e.g. `.../annotation/s1a-iw-grd-vv-...xml`) names a polarisation
+   *  too. Fails rather than guessing, and on computed bands not enabled by `config`. */
+  private[provider] def sourceBandIndex(dataPath: String, bandName: String, assetBandNames: Option[Seq[String]],
+                                        bandIndex: Int, config: SarProcessingConfig): Int =
+    computedBandName(bandName, assetBandNames, bandIndex) match {
+      case Some(computed) =>
+        val index = SarBands.indexOf(computed).get
+        if (SarBands.backendIndex(index, Seq.empty, config).isEmpty) throw new IllegalArgumentException(
+          s"sar_backscatter: band $computed was requested but is not enabled by the processing parameters")
+        index
+      case None =>
+        val pol = requestedPolarisation(dataPath, bandName, assetBandNames, bandIndex).getOrElse(
+          throw new IllegalArgumentException(s"sar_backscatter: cannot determine the polarisation of $dataPath " +
+            s"(band $bandName): neither the path nor the band metadata identify one"))
+        SarBands.indexOf(pol)
+    }
 
-  private def sceneBandIndex(definition: RasterSourceDefinition, spec: SceneSpec, safeRoot: URI): Int =
-    sceneBandIndex(computedBandName(definition), requestedPolarisation(definition),
-      s"${definition.dataPath} (band ${definition.bandName})", spec.config, spec.polarisations, safeRoot)
-
-  /** Index of the band within a scene source (one band per polarisation, in `scenePolarisations` order)
-   *  that holds the requested polarisation. Fails rather than guessing, so that a request for one
-   *  polarisation can never silently be served another polarisation's data. */
-  private[provider] def polarisationBandIndex(requested: Option[Polarisation], description: => String,
-                                              scenePolarisations: Seq[Polarisation], safeRoot: URI): Int = {
-    val pol = requested.getOrElse(throw new IllegalArgumentException(
-      s"sar_backscatter: cannot determine the polarisation of $description (scene $safeRoot): neither the path nor the band metadata identify one"))
-    val index = scenePolarisations.indexOf(pol)
-    if (index < 0) throw new IllegalStateException(
-      s"sar_backscatter: polarisation ${pol.code} of $description is not available in scene $safeRoot " +
-        s"(pols=${scenePolarisations.map(_.code).mkString(",")})")
-    index
-  }
+  private def sourceBandIndex(definition: RasterSourceDefinition, config: SarProcessingConfig): Int =
+    sourceBandIndex(definition.dataPath, definition.bandName, definition.link.bandNames, definition.bandIndex, config)
 
   /** Convenience factory: NativeBackend with the given geoid, or bundled EGM96 when absent; the DEM follows the `elevation_model` of the
    *  processing config (see [[org.openeo.sar.dem.ElevationModel]]). */
