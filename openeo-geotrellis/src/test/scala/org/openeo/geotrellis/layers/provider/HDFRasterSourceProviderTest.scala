@@ -134,4 +134,14 @@ class HDFRasterSourceProviderTest {
       () => HDFRasterSourceProvider.gdalDataPath(makeDefinition("unknown-hdf-collection", "band0")),
     )
   }
+
+  @Test
+  def testWarpOptionsDisablesAlignTargetPixels(): Unit = {
+    val defn = makeDefinition("modis-terra-mod11a1", "LST_Day_1km")
+    val opts = HDFRasterSourceProvider.warpOptions(defn)
+    assertFalse(opts.alignTargetPixels)
+    assertEquals(Some(defn.theResolution), opts.cellSize)
+    assertEquals(Some(defn.targetExtent.crs), opts.targetCRS)
+    assertEquals(Some(defn.targetExtent.extent), opts.te)
+  }
 }

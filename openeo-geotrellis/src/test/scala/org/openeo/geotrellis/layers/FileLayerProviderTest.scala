@@ -1126,14 +1126,50 @@ class FileLayerProviderTest extends RasterMatchers {
         assertEquals(1, source.length)
         val res = source.head.read(boundingBox.extent)
         assertTrue(res.isDefined)
-        assertEquals(res.get.extent, Extent(153.0, -4.0, 155.0, -2.0))
+        assertEquals(Extent(152.91, -4.8100000000000005, 154.91, -1.81), res.get.extent)
         val tile = res.get.tile
-        assertEquals(tile.bandCount, 1)
-        assertEquals(tile.cellType, CellType.fromName("int16ud0"))
-        assertEquals(tile.cols, 2)
-        assertEquals(tile.rows, 2)
+        assertEquals(1, tile.bandCount)
+        assertEquals(CellType.fromName("int16ud0"), tile.cellType)
+        assertEquals(2, tile.cols)
+        assertEquals(3, tile.rows)
 
     })
+
+    // Regression check: full tile layer read at >=100m resolution with an unaligned UTM extent
+    // (where DatacubeSupport.getLayout keeps the unaligned xmin) must not fail x-aligned checks.
+    val h26v06LatLngExtent = Extent(92.0, 25.0, 92.1, 25.1)
+    val utm46n = CRS.fromEpsgCode(32646)
+    val unaligned500mBox = ProjectedExtent(h26v06LatLngExtent.reproject(LatLng, utm46n), utm46n)
+    val feature500m = feature.copy(bbox = Extent(85.0, 20.0, 105.0, 30.0), resolution = Some(500.0))
+    val client500m = new FixedFeaturesOpenSearchClient()
+    client500m.addFeature(feature500m)
+    val provider500m = FileLayerProvider(
+      client500m,
+      "MODIS",
+      openSearchLinkTitles = NonEmptyList.of("NDSI"),
+      rootPath = hdfFile.getParent.toString,
+      CellSize(500, 500),
+      SplitYearMonthDayPathDateExtractor,
+      layoutScheme = FloatingLayoutScheme(256),
+      experimental = false,
+    )
+    val params500m = new DataCubeParameters
+    params500m.layoutScheme = "FloatingLayoutScheme"
+    params500m.globalExtent = Some(unaligned500mBox)
+    val tileLayer = provider500m.readMultibandTileLayer(
+      from = date,
+      to = endDate,
+      boundingBox = unaligned500mBox,
+      polygons = Array(MultiPolygon(unaligned500mBox.extent.toPolygon())),
+      polygons_crs = utm46n,
+      zoom = 0,
+      sc = sc,
+      datacubeParams = Some(params500m),
+    )
+    assertEquals(CellSize(500, 500), tileLayer.metadata.cellSize)
+    assertEquals(unaligned500mBox.extent.xmin, tileLayer.metadata.layout.extent.xmin, 1e-6)
+    val tiles = tileLayer.collect()
+    assertTrue(tiles.nonEmpty, "Expected non-empty tiles from MODIS h26v06 HDF4 file")
   }
 
   @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasMTDAData")
