@@ -191,30 +191,28 @@ void buildIt(skipTests = false, skipSentinelHubTests = false){
     testImage.inside('-v /var/run/docker.sock:/var/run/docker.sock -v /localdata/M2:/localdata/M2:rw,z -v /home/jenkins/.m2:/root/.m2:rw,z -v /etc/hadoop/conf:/etc/hadoop/conf:ro -v /data:/data:ro -v /data/projects/OpenEO/automated_test_files/eodata:/eodata:ro -u root' ) {
         withEnv(jdkEnv) {
             sh 'current_dir=$(pwd) && git config --global --add safe.directory  $current_dir'
-            def rtMaven = Artifactory.newMavenBuild()
             def serverSAS = Artifactory.server('artifactory-sas')
             def rtMavenSAS = Artifactory.newMavenBuild()
             def snapshotRepoSAS = 'openeo-maven-snapshot-local'
             def releaseRepoSAS = 'openeo-maven-release-local'
+            def mavenOpts = ''
             if (!publishable_branches.contains(env.BRANCH_NAME)) {
-                rtMaven.opts += " -Drevision=${env.BRANCH_NAME}"
+                mavenOpts += " -Drevision=${env.BRANCH_NAME}"
                 snapshotRepoSAS = 'openeo-branch-builds'
                 //releaseRepoSAS = 'openeo-branch-builds'
             }
-            rtMaven.tool = maven
             if (skipTests) {
                 print "Maven will skip all tests"
-                rtMaven.opts += ' -DskipTests=true -DskipSentinelHubTests=true'
+                mavenOpts += ' -DskipTests=true -DskipSentinelHubTests=true'
             } else if (skipSentinelHubTests) {
                 print "Maven will only skip Sentinel Hub tests"
-                rtMaven.opts += ' -DskipSentinelHubTests=true'
+                mavenOpts += ' -DskipSentinelHubTests=true'
             } else {
                 print "Maven will run all tests"
             }
 
             rtMavenSAS.deployer server: serverSAS, releaseRepo: releaseRepoSAS, snapshotRepo: snapshotRepoSAS
             rtMavenSAS.tool = maven
-            rtMavenSAS.opts = rtMaven.opts + ' -DskipTests=true -DskipSentinelHubTests=true'
             rtMavenSAS.deployer.deployArtifacts = true
             //use '--projects StatisticsMapReduce' in 'goals' to build specific module
             try {
@@ -222,9 +220,8 @@ void buildIt(skipTests = false, skipSentinelHubTests = false){
                         [$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'SentinelHubBatchS3'],
                         [$class: 'UsernamePasswordMultiBinding', credentialsId: 'SentinelHubGeodatadev', usernameVariable: 'SENTINELHUB_CLIENT_ID', passwordVariable: 'SENTINELHUB_CLIENT_SECRET']
                 ]) {
-                    rtMaven.run pom: 'pom.xml', goals: '-P default,wmts -U clean install' + rtMaven.opts
-
-                    buildInfoSAS = rtMavenSAS.run pom: 'pom.xml', goals: '-P default,wmts -U deploy' + rtMavenSAS.opts
+                    def goals = ('-T 2 -P default,wmts clean install' + mavenOpts).toString()
+                    def buildInfoSAS = rtMavenSAS.run pom: 'pom.xml', goals: goals
                     try {
                         if (rtMavenSAS.deployer.deployArtifacts)
                             serverSAS.publishBuildInfo buildInfoSAS
@@ -233,13 +230,14 @@ void buildIt(skipTests = false, skipSentinelHubTests = false){
                     }
                 }
             } catch(err){
+                echo "Build failed: ${err}"
                 notification.fail()
 
                 throw err
             }
             finally {
                 if (!skipTests) {
-                    junit '*/target/*-reports/*.xml'
+                    junit allowEmptyResults: true, testResults: '*/target/*-reports/*.xml'
                 }
                 sh "chown -R jenkins:vito ."
                 sh "chown -R jenkins:vito /localdata/M2"

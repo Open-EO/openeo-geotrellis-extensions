@@ -195,7 +195,7 @@ class ComputeStatsGeotrellisAdapterTest() {
       _.mapValues(t => MultibandTile(Array(t.bands(0),t.bands(1),t.bands(0),t.bands(0),t.bands(0))))
     }
 
-    val outDir = "/tmp/csvoutput"
+    val outDir = Files.createTempDirectory("csvoutput_polygons").toString
     computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube("mean", datacube, ProjectedPolygons(Seq(polygon1, polygon2),  "EPSG:4326"), outDir)
 
     val groupedStats: Map[String, Seq[collection.Seq[Double]]] = parseCSV(outDir).toSeq.sortBy(_._1).map(t =>(t._1.substring(0,10),t._2)).toMap
@@ -262,7 +262,7 @@ class ComputeStatsGeotrellisAdapterTest() {
     val to_date = "2017-03-10T00:00:00Z"
 
 
-    val outDir = "/tmp/csvoutput"
+    val outDir = Files.createTempDirectory("csvoutput_geojson").toString
     computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube("mean", buildCubeRdd(ZonedDateTime.parse(from_date), ZonedDateTime.parse(to_date)),ProjectedPolygons.fromVectorFile(getClass.getResource("/org/openeo/geotrellis/GeometryCollection.json").getPath), outDir)
 
     val groupedStats: Map[String, Seq[collection.Seq[Double]]] = parseCSV(outDir).toSeq.sortBy(_._1).map(t => (t._1.substring(0, 10), t._2)).toMap

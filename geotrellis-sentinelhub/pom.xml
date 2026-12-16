@@ -164,6 +164,9 @@
                 <version>${maven-surefire-plugin.version}</version>
                 <configuration>
                     <skipTests>${skipSentinelHubTests}</skipTests> <!-- TODO: honor -DskipTests as well -->
+                    <!-- Keep sequential to avoid concurrent rate-limiting against live Sentinel Hub APIs;
+                         this module already runs in parallel with openeo-geotrellis under Maven -T. -->
+                    <forkCount>1</forkCount>
                     <trimStackTrace>false</trimStackTrace>
                     <systemPropertyVariables>
                         <software.amazon.awssdk.http.service.impl>software.amazon.awssdk.http.apache.ApacheSdkHttpService</software.amazon.awssdk.http.service.impl>

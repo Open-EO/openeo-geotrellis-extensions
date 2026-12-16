@@ -157,7 +157,7 @@ jobs:
             deploy_opts="-DaltDeploymentRepository=${MAVEN_DEPLOY_REPO}"
           fi
           ./.github/scripts/run-in-test-image.sh \
-            mvn -B -s /root/.m2/ci-settings.xml -P "$MAVEN_PROFILES" -U clean "$goal" $MAVEN_EXTRA_OPTS $deploy_opts
+            mvn -B -T 2 -s /root/.m2/ci-settings.xml -P "$MAVEN_PROFILES" clean "$goal" $MAVEN_EXTRA_OPTS $deploy_opts
 
       - name: Upload JARs
         uses: actions/upload-artifact@v4
