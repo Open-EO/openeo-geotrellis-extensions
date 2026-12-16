@@ -65,9 +65,18 @@ class HDFRasterSourceProvider extends RasterSourceProvider {
     s"HDF4_EOS:EOS_GRID:${definition.dataPath.replace("/vsis3/EODATA/", "/vsis3/eodata/").replace("https", "/vsicurl/https")}$band"
   }
 
+  private[provider] def warpOptions(definition: RasterSourceDefinition): GDALWarpOptions = {
+    GDALWarpOptions(
+      alignTargetPixels = false,
+      cellSize = Some(definition.theResolution),
+      targetCRS = Some(definition.targetExtent.crs),
+      resampleMethod = Some(definition.resampleMethod),
+      te = Some(definition.targetExtent.extent),
+    )
+  }
+
   override def rasterSource(definition: RasterSourceDefinition): RasterSource = {
     val dataPath = gdalDataPath(definition)
-    val warpOptions = GDALWarpOptions(cellSize = Some(definition.theResolution), targetCRS = Some(definition.targetExtent.crs), resampleMethod = Some(definition.resampleMethod),te = Some(definition.targetExtent.extent))
-    GDALRasterSource(GDALPath(dataPath),options = warpOptions, targetCellType = definition.targetCellType)
+    GDALRasterSource(GDALPath(dataPath), options = warpOptions(definition), targetCellType = definition.targetCellType)
   }
 }
