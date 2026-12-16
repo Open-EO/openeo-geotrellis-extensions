@@ -57,18 +57,13 @@ case class RasterSourceDefinition(
     case "file" => // e.g. file:/data/MTDA_DEV/CGS_S2_DEV/FAPAR_V2/2020/03/19/S2A_20200319T032531_48SXD_FAPAR_V200/10M/S2A_20200319T032531_48SXD_FAPAR_10M_V200.tif
       href.getPath.replaceFirst("CGS_S2_DEV", "CGS_S2") // temporary workaround?
     case "https" if( _rootPath !=null ) =>
-      val hrefString = href.toString
-      if (hrefString.contains("artifactory.vgt.vito.be/artifactory/testdata-public")) {
-        hrefString
-      } else {
-        // e.g. https://oscars-dev.vgt.vito.be/download/FAPAR_V2/2020/03/20/S2B_20200320T102639_33VVF_FAPAR_V200/10M/S2B_20200320T102639_33VVF_FAPAR_10M_V200.tif
-        val subPath = href.getPath
-          .split("/")
-          .drop(4) // the empty string at the front too
-          .mkString("/")
+      // e.g. https://oscars-dev.vgt.vito.be/download/FAPAR_V2/2020/03/20/S2B_20200320T102639_33VVF_FAPAR_V200/10M/S2B_20200320T102639_33VVF_FAPAR_10M_V200.tif
+      val subPath = href.getPath
+        .split("/")
+        .drop(4) // the empty string at the front too
+        .mkString("/")
 
-        (_rootPath resolve subPath).toString
-      }
+      (_rootPath resolve subPath).toString
     case _ => href.toString
   }
 
