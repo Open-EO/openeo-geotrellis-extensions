@@ -42,7 +42,7 @@ env:
   BASE_IMAGE: ${{ vars.BASE_IMAGE || 'ghcr.io/open-eo/almalinux9-spark4-py311-openeo:latest' }}
   TEST_HELPER_IMAGE: ${{ vars.TEST_HELPER_IMAGE || 'ghcr.io/open-eo/geotrellis_process_graph_test_helper:latest' }}
   # Name hardcoded in ProcessGraphRunner; the GHCR image is re-tagged to it so tests use the local copy.
-  TEST_HELPER_IMAGE_ALIAS: vito-docker.artifactory.vgt.vito.be/geotrellis_process_graph_test_helper:latest
+  TEST_HELPER_IMAGE_ALIAS: openeo-docker-local-prod.repo.vito.be/geotrellis_process_graph_test_helper:latest
   MAVEN_PACKAGES_URL: ${{ vars.MAVEN_PACKAGES_URL || format('https://maven.pkg.github.com/{0}', github.repository) }}
   MAVEN_DEPLOY_REPO: github::default::https://maven.pkg.github.com/${{ github.repository }}
   MAVEN_PROFILES: default,wmts
