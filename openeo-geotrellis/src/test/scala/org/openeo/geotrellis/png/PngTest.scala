@@ -8,14 +8,20 @@ import geotrellis.spark.util.SparkUtils
 import geotrellis.vector.{Extent, ProjectedExtent}
 import io.findify.s3mock.S3Mock
 import org.apache.spark.SparkContext
+import org.junit.jupiter.api.Assertions.{assertEquals, assertNull, assertTrue}
 import org.junit.jupiter.api.condition.EnabledIf
+import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
 import org.junitpioneer.jupiter.SetEnvironmentVariable
 import org.openeo.geotrellis.LayerFixtures
 import org.openeo.geotrellis.creo.CreoS3Utils
+import org.openeo.geotrellis.stac.{Item, MediaType}
 import software.amazon.awssdk.services.s3.model.{CreateBucketRequest, GetObjectRequest}
 
+import java.io.File
+import java.nio.file.{Files, Path, Paths}
 import java.util
+import scala.jdk.CollectionConverters._
 
 object PngTest {
   private var sc: SparkContext = _
@@ -43,10 +49,17 @@ object PngTest {
 
 class PngTest {
 
-  @Test
-  def testSaveStitched(): Unit = {
+  private def assertPngAsset(item: Item, expectedHref: String): Unit = {
+    assertEquals(Set("openEO"), item.assets.keySet.asScala.toSet)
+    val asset = item.assets.get("openEO")
+    assertEquals(expectedHref, asset.href)
+    assertEquals(MediaType.Png, asset.mediaType)
+    assertEquals("uint8", asset.dataType)
+    assertNull(asset.nodata)
+  }
 
-    val bbox = ProjectedExtent(Extent(1.90283, 50.9579, 1.97116, 51.0034), LatLng)
+  @Test
+  def testSaveStitched(@TempDir outDir: Path): Unit = {
     val tileLayerRDD = LayerFixtures.aSpacetimeTileLayerRdd(8, 4)
 
     val spatialLayer = tileLayerRDD._1.toSpatial()
@@ -56,12 +69,20 @@ class PngTest {
     }
     val opts = new PngOptions
     opts.setColorMap(new util.ArrayList(java.util.Arrays.asList(10, 20, 584854)))
-    saveStitched(singleBand, "/tmp/testSaveStitchedColormap.png", null, opts)
+
+    val path = outDir.resolve("testSaveStitched.png").toString
+    val item = saveStitched(singleBand, path, null, opts)
+
+    assertTrue(Files.exists(Paths.get(path)))
+    assertPngAsset(item, path)
+    assertEquals(LatLng, item.crs)
+    assertEquals(singleBand.metadata.extent, item.bbox)
+    assertTrue(item.toJson.contains("\"proj:epsg\":4326"), item.toJson)
   }
 
   @Test
-  def testSaveStitchedColormap(): Unit = {
-    val bbox = ProjectedExtent(Extent(1.90283, 50.9579, 1.97116, 51.0034), LatLng)
+  def testSaveStitchedColormap(@TempDir outDir: Path): Unit = {
+    val bbox = ProjectedExtent(Extent(3.25, 50.976, 3.255, 50.979), LatLng) // within LayerFixtures.defaultExtent
     val tileLayerRDD = LayerFixtures.aSpacetimeTileLayerRdd(8, 4)
 
     val spatialLayer = tileLayerRDD._1.toSpatial()
@@ -72,7 +93,22 @@ class PngTest {
     val opts = new PngOptions
 
     opts.setColorMap(ColorRamps.BlueToRed.toColorMap(Range(0, 256).toArray))
-    saveStitched(singleBand, "/tmp/testSaveStitchedColormap.png", null, opts)
+    opts.setTemporalExtent("2017-01-01T00:00:00Z", "2017-01-15T00:00:00Z")
+
+    val path = outDir.resolve("testSaveStitchedColormap.png").toString
+    val item = saveStitched(singleBand, path, bbox.extent, opts)
+
+    assertPngAsset(item, path)
+    assertEquals(LatLng, item.crs)
+    assertEquals(bbox.extent.intersection(singleBand.metadata.extent).get, item.bbox)
+    assertEquals("2017-01-01T00:00:00Z", item.startDatetime)
+    assertEquals("2017-01-15T00:00:00Z", item.endDatetime)
+    assertEquals("2017-01-01T00:00:00Z", item.properties.get("start_datetime"))
+    assertEquals("2017-01-15T00:00:00Z", item.properties.get("end_datetime"))
+
+    val reader = new PngReader(new File(path))
+    try assertTrue(reader.imgInfo.indexed)
+    finally reader.close()
   }
 
   @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasS3Credentials")
@@ -85,7 +121,7 @@ class PngTest {
     val filename = "testSaveStitchedS3.png"
     val key = s"$prefix/$filename"
 
-    def savePngToS3(): Unit = {
+    def savePngToS3(): Item = {
       val tileLayerRDD = LayerFixtures.aSpacetimeTileLayerRdd(8, 4)
 
       val spatialLayer = tileLayerRDD._1.toSpatial()
@@ -108,7 +144,8 @@ class PngTest {
         val createBucket = CreateBucketRequest.builder().bucket(bucket).build()
         s3Client.createBucket(createBucket)
 
-        savePngToS3()
+        val item = savePngToS3()
+        assertPngAsset(item, s"s3://$bucket/$key")
 
         val in = s3Client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build())
         try new PngReader(in) // will throw on faulty PNG

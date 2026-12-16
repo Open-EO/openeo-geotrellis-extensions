@@ -14,11 +14,10 @@ class HDFRasterSourceProvider extends RasterSourceProvider {
     definition.dataPath.contains(".hdf")
   }
 
-  override def rasterSource(definition: RasterSourceDefinition): RasterSource = {
+  private[provider] def gdalDataPath(definition: RasterSourceDefinition): String = {
     val bandName = definition.bandName
     val collectionId = definition.feature.collectionId
     val band = collectionId match {
-      case "modis-terra-mod10a1" => s":MOD_Grid_Snow_500m:$bandName"
       case "modis-aqua-myd09a1" => s":MOD_Grid_500m_Surface_Reflectance:$bandName"
       case "modis-aqua-myd09q1" => s":MOD_Grid_250m_Surface_Reflectance:$bandName"
       case "modis-aqua-myd10a1" => s":MOD_Grid_Snow_500m:$bandName"
@@ -55,6 +54,7 @@ class HDFRasterSourceProvider extends RasterSourceProvider {
       case "modis-terra-mod17a3hgf" => s":MOD_Grid_MOD17A3H:$bandName"
       case "modis-terra-mod21a2" => s":MODIS_Grid_8Day_1km_LST21:$bandName"
       case "modis-terraaqua-mcd12q1" => s":MCD12Q1:$bandName"
+      case "modis-terraaqua-mcd12q2" => s":MCD12Q2:$bandName"
       case "modis-terraaqua-mcd15a2h" => s":MOD_Grid_MOD15A2H:$bandName"
       case "modis-terraaqua-mcd15a3h" => s":MOD_Grid_MCD15A3H:$bandName"
       case "modis-terraaqua-mcd43a4" => s":MOD_Grid_BRDF:$bandName"
@@ -62,7 +62,11 @@ class HDFRasterSourceProvider extends RasterSourceProvider {
       case _ => throw new NotImplementedError(s"HDFRasterSource: Collection with collection id $collectionId is currently not supported for HDF files with data path ${definition.dataPath}")
     }
 
-    val dataPath = s"HDF4_EOS:EOS_GRID:${definition.dataPath.replace("/vsis3/EODATA/", "/vsis3/eodata/").replace("https", "/vsicurl/https")}$band"
+    s"HDF4_EOS:EOS_GRID:${definition.dataPath.replace("/vsis3/EODATA/", "/vsis3/eodata/").replace("https", "/vsicurl/https")}$band"
+  }
+
+  override def rasterSource(definition: RasterSourceDefinition): RasterSource = {
+    val dataPath = gdalDataPath(definition)
     val warpOptions = GDALWarpOptions(cellSize = Some(definition.theResolution), targetCRS = Some(definition.targetExtent.crs), resampleMethod = Some(definition.resampleMethod),te = Some(definition.targetExtent.extent))
     GDALRasterSource(GDALPath(dataPath),options = warpOptions, targetCellType = definition.targetCellType)
   }

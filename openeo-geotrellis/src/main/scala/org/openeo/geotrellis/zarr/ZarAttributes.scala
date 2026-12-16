@@ -10,28 +10,32 @@ import scala.reflect.ClassTag
 
 trait ZarrAttributes extends Serializable {
   def toMap: java.util.Map[String,Object]
+
+  def dimensionNames: Array[String]
 }
 
 class variableAttribute(name:String) extends ZarrAttributes {
+  override def dimensionNames: Array[String] = Array(name)
+
   def toMap:java.util.Map[String,Object] ={
     val varMap = new java.util.HashMap[String,Object]()
-    varMap.put("_ARRAY_DIMENSIONS",Array[String](name))
     if (name=="time"){
-      varMap.put("units","milliseconds since " + TemporalKey(0).time.format(DateTimeFormatter.ofPattern("MM/dd/yyyy - HH:mm:ss")))
+      varMap.put("units", "milliseconds since 1970-01-01T00:00:00Z")
       varMap.put("calendar", "proleptic_gregorian")
     }
     varMap
   }
 }
 
-class dataAttribute[K: SpatialComponent: Boundable : ClassTag](metadata: TileLayerMetadata[K], bbox: Extent, rows: Int, cols: Int, zarrOptions: ZarrOptions,hasTempDim:Boolean, timeAxis: Option[Array[Long]] = None) extends ZarrAttributes {
+class dataAttribute[K: SpatialComponent: Boundable : ClassTag](metadata: TileLayerMetadata[K], bbox: Extent, rows: Int, cols: Int, zarrOptions: ZarrOptions,hasTempDim:Boolean) extends ZarrAttributes {
   private val crs: CRS = metadata.crs
   private val dimensions: Array[String] = Array("y","x")
   private val hasTemp: Boolean = hasTempDim
 
+  override def dimensionNames: Array[String] = if (hasTemp) "time" +: dimensions else dimensions
+
   def toMap:java.util.HashMap[String,Object] = {
     val attributes = new java.util.HashMap[String,Object]()
-    addDimensions(attributes)
     addCrs(attributes)
     addExtent(attributes)
   }
@@ -46,25 +50,11 @@ class dataAttribute[K: SpatialComponent: Boundable : ClassTag](metadata: TileLay
     attributes
   }
 
-  private def addDimensions(attributes: java.util.HashMap[String,Object]): java.util.HashMap[String,Object] = {
-    val tempDim = if (hasTemp) {"time" +: dimensions} else dimensions
-    attributes.put("_ARRAY_DIMENSIONS", tempDim)
-    attributes
-  }
-
   private def addExtent(attributes: java.util.HashMap[String,Object]): java.util.HashMap[String,Object] = {
     val extent = new java.util.HashMap[String,Object]()
     if (hasTemp) {
       val tempExtent =  new java.util.HashMap[String,Object]()
-      if (timeAxis.exists(_.nonEmpty)) {
-        // the metadata of a shard only knows about its own part of the data
-        def format(instant: Long): String = {
-          val time = TemporalKey(instant).time
-          time.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")) + "T" + time.format(DateTimeFormatter.ofPattern("HH:mm:ss")) + "Z"
-        }
-        tempExtent.put("interval", Array(Array(format(timeAxis.get.min), format(timeAxis.get.max))))
-        extent.put("temporal", tempExtent)
-      } else if (metadata.bounds.nonEmpty) {
+      if (metadata.bounds.nonEmpty) {
         val key = metadata.bounds.get.asInstanceOf[KeyBounds[SpaceTimeKey]]
         key.minKey.temporalKey
         val minTemp = key.minKey.temporalKey.time.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")) + "T" + key.minKey.temporalKey.time.format(DateTimeFormatter.ofPattern("HH:mm:ss")) + "Z"

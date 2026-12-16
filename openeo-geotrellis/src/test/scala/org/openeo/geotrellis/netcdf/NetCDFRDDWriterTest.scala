@@ -64,7 +64,6 @@ object NetCDFRDDWriterTest {
   }
 }
 
-@EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasGdalInstalled")
 class NetCDFRDDWriterTest extends RasterMatchers {
 
   import org.openeo.geotrellis.netcdf.NetCDFRDDWriterTest._
@@ -185,11 +184,10 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val sample = samples.get(0)
       val assets = sample.assets
       assertEquals(1, assets.size())
-      val metadata = assets.get("openEO").metadata
+      val metadata = assets.get("openEO").toStacMap(sample.projectedExtent)
       assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
       assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
       val bbox = polygon.extent match {
-        case Extent(-18.0, 30.0, 18.0, 60) => Array(-18.281254492187486, 29.8828091796875, 18.28124449218752, 60.1171808203125)
         case extent => Array(extent.xmin, extent.ymin, extent.xmax, extent.ymax)
       }
       assertArrayEquals(bbox, metadata.get("proj:bbox").asInstanceOf[Array[Double]], 0.01)
@@ -336,7 +334,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       ).stream()
       .flatMap { item =>
         item.assets.values().stream().map[(String, Extent, String, Number)] { asset =>
-          (asset.path, item.bbox, asset.dataType, asset.nodata)
+          (asset.href, item.bbox, asset.dataType, asset.nodata)
         }
       }
       .collect(util.stream.Collectors.toSet())
@@ -383,11 +381,10 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val sample = samples.get(0)
       val assets = sample.assets
       assertEquals(1, assets.size())
-      val metadata = assets.get("openEO").metadata
+      val metadata = assets.get("openEO").toStacMap(sample.projectedExtent)
       assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
       assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
       val bbox = polygon.extent match {
-        case Extent(-18.0, 30.0, 18.0, 60) => Array(-18.281254492187486, 29.8828091796875, 18.28124449218752, 60.1171808203125)
         case extent => Array(extent.xmin, extent.ymin, extent.xmax, extent.ymax)
       }
       assertArrayEquals(bbox, metadata.get("proj:bbox").asInstanceOf[Array[Double]], 0.01)
@@ -456,7 +453,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
   private def assetFileNames(items: util.List[Item]): util.List[String] =
     items.stream()
       .flatMap { item =>
-        item.assets.values().stream().map[String] { asset => asset.path }
+        item.assets.values().stream().map[String] { asset => asset.href }
       }
       .collect(util.stream.Collectors.toList())
 
@@ -636,11 +633,10 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val item = items.get(0)
       assertEquals(1, item.assets.size())
       val asset = item.assets.get("openEO")
-      val metadata = asset.metadata
+      val metadata = asset.toStacMap(item.projectedExtent)
       assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
       assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
       val bbox = cropBounds match {
-        case Some(Extent(-18.0, 30.0, 18.0, 60)) => Array(-18.281254492187486, 29.8828091796875, 18.28124449218752, 60.1171808203125)
         case Some(extent) => Array(extent.xmin, extent.ymin, extent.xmax, extent.ymax)
         case _ => Array(-180.0, -90.0, 180.0, 90.0)
       }
@@ -828,6 +824,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     setup(DataType.INT, Some(255))
   }
 
+  @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasGdalInstalled")
   @Test
   def testDifferentCellTypes(@TempDir temporaryFolder: Path):Unit = {
     val layoutCols = 2

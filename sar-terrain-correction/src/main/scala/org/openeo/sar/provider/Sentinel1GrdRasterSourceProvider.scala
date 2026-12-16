@@ -10,6 +10,7 @@ import org.openeo.sar.backend.nativ.NativeBackend
 import org.openeo.sar.metadata.Polarisation
 import org.openeo.sar.provider.Sentinel1GrdRasterSourceProvider.{PolPattern, polarisationBandIndex, polarisationOfBandName, requestedPolarisation}
 import org.openeo.sar.raster.S1GrdRasterSource
+import org.openeo.sar.stac.{PolarisationAssets, StacAssets}
 import org.slf4j.LoggerFactory
 
 import java.net.URI
@@ -74,7 +75,6 @@ class Sentinel1GrdRasterSourceProvider(
   private def sceneSpec(definition: RasterSourceDefinition,
                         requestedPolarisations: Seq[Polarisation]): (SceneSpec, URI) = {
     val safeRoot: URI = deriveSafeRoot(definition)
-    val stacItemUrl: URI = definition.feature.selfUrl.getOrElse(unsupportedWithoutStacItem(safeRoot))
 
     // Per-request `sar_backscatter` arguments (openEO process graph), if any, override the
     // provider-level default processing config.
@@ -90,8 +90,13 @@ class Sentinel1GrdRasterSourceProvider(
     val demSearchExtent = definition.targetExtent.reproject(LatLng)
     val pols = derivePolarisations(definition, requestedPolarisations)
 
-    (SceneSpec(stacItemUrl, pols, effectiveProcessingConfig, Some(demSearchExtent),
-      definition.theResolution, definition.targetExtent.crs), safeRoot)
+    // Prefer the asset links already present in the feature; fall back to loading the STAC item.
+    val linkAssets = assetsFromLinks(definition, pols)
+    val sceneUrl: URI = definition.feature.selfUrl.orElse(linkAssets.map(_ => safeRoot))
+      .getOrElse(unsupportedWithoutStacItem(safeRoot))
+
+    (SceneSpec(sceneUrl, pols, effectiveProcessingConfig, Some(demSearchExtent),
+      definition.theResolution, definition.targetExtent.crs, linkAssets), safeRoot)
   }
 
   // ---- helpers ---------------------------------------------------------------
@@ -151,6 +156,32 @@ class Sentinel1GrdRasterSourceProvider(
     else if (fromBandNames.nonEmpty) fromBandNames.sortBy(_.code)
     else if (requestedPolarisations.nonEmpty) requestedPolarisations.distinct.sortBy(_.code)
     else Seq(Polarisation.VV)
+  }
+
+  /** Resolves the per-polarisation assets from the feature's links, by their standardized titles
+   *  (`vv`, `schema-product-vv`, `schema-calibration-vv`, `schema-noise-vv`, ...). None if any is missing
+   *  or the feature bbox is not in WGS84, in which case the STAC item has to be loaded. */
+  private def assetsFromLinks(definition: RasterSourceDefinition, pols: Seq[Polarisation]): Option[StacAssets] = {
+    val feature = definition.feature
+    val byTitle = feature.links.flatMap(l => l.title.map(_.toLowerCase -> l.href)).toMap
+
+    val perPol = pols.map { pol =>
+      val code = pol.code.toLowerCase
+      for {
+        measurement <- byTitle.get(code)
+        product <- byTitle.get(s"schema-product-$code")
+        calibration <- byTitle.get(s"schema-calibration-$code")
+        noise <- byTitle.get(s"schema-noise-$code")
+      } yield pol.code -> PolarisationAssets(measurement, product, calibration, noise)
+    }
+
+    if (perPol.nonEmpty && perPol.forall(_.isDefined) && feature.crs.forall(_ == LatLng)) {
+      val bbox = feature.bbox
+      Some(StacAssets(perPol.flatten.toMap, (bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax)))
+    } else {
+      logger.debug(s"sar_backscatter: feature ${feature.id} lacks complete asset links, falling back to its STAC item")
+      None
+    }
   }
 
   private def unsupportedWithoutStacItem(safeRoot: URI): Nothing =

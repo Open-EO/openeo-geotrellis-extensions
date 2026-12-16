@@ -9,7 +9,7 @@ import geotrellis.spark.{MultibandTileLayerRDD, _}
 import geotrellis.util.GetComponent
 import geotrellis.vector.{Extent, MultiPolygon, ProjectedExtent}
 import org.apache.spark.Partitioner
-import org.apache.spark.rdd.{CoGroupedRDD, RDD}
+import org.apache.spark.rdd.{CoGroupedRDD, RDD, ShuffledRDD}
 import org.openeo.geotrelliscommon.zcurve.SfCurveZSpaceTimeKeyIndex
 import org.slf4j.LoggerFactory
 
@@ -141,7 +141,7 @@ object DatacubeSupport {
     // focal operations (e.g. apply_kernel) only buffer a tile with its direct neighbours, so tiles should not get smaller than the pixel buffer
     val pixelBuffer = datacubeParams.map(p => math.max(p.pixelBufferX, p.pixelBufferY)).getOrElse(0.0)
     // smaller tiles change which pixels outside the requested geometry and which fully masked dates end up in the result
-    if (datacubeParams.isDefined && !datacubeParams.get.fixedLayout && datacubeParams.get.layoutScheme != "ZoomedLayoutScheme" && criterium && newTileSize >= DatacubeSupport.MIN_OPTIMIZED_TILE_SIZE && newTileSize >= pixelBuffer) {
+    if (datacubeParams.isDefined && datacubeParams.get.layoutScheme != "ZoomedLayoutScheme" && criterium && newTileSize >= DatacubeSupport.MIN_OPTIMIZED_TILE_SIZE && newTileSize >= pixelBuffer) {
       //it seems that polygons fit entirely within chunks, so chunks are too large
       logger.info(s"${metadata} resulted in ${spatialKeyCount} for ${polygons.length} polygons, trying to reduce tile size to $newTileSize.")
       val newLayout = LayoutDefinition(metadata, newTileSize)
@@ -221,35 +221,49 @@ object DatacubeSupport {
   }
 
 
+  /** Pairs every tile of the datacube with the tile of the mask of the same key, preserving the partitioner of the datacube. */
+  private def cogroupWithMask[K: Boundable : ClassTag, M: GetComponent[*, Bounds[K]]](datacube: RDD[(K, MultibandTile)],
+                                                       mask: RDD[(K, MultibandTile)] with Metadata[M],
+                                                       part: SpacePartitioner[K],
+                                                       keepKeysWithoutMask: Boolean): RDD[(K, (MultibandTile, Option[MultibandTile]))] = {
+    // not part(mask): that drops the mask keys that part doesn't contain, while the datacube can have such keys
+    val partitionedMask: RDD[(K, MultibandTile)] =
+      if (mask.partitioner.exists(_ eq part)) mask else new ShuffledRDD[K, MultibandTile, MultibandTile](mask, part)
+    new CoGroupedRDD[K](List(datacube, partitionedMask), part)
+      .flatMapValues { case Array(l, r) =>
+        if (l.isEmpty) {
+          Iterator.empty
+        } else if (r.isEmpty) {
+          if (keepKeysWithoutMask) for (v <- l.iterator) yield (v, None) else Iterator.empty
+        } else {
+          for (v <- l.iterator; w <- r.iterator) yield (v, Some(w))
+        }
+      }.asInstanceOf[RDD[(K, (MultibandTile, Option[MultibandTile]))]]
+  }
+
   def rasterMaskGeneric[K: Boundable : PartitionerIndex : ClassTag, M: GetComponent[*, Bounds[K]]]
                        (datacube: RDD[(K, MultibandTile)] with Metadata[M],
                         mask: RDD[(K, MultibandTile)] with Metadata[M],
                         replacement: java.lang.Double,
                         ignoreKeysWithoutMask: Boolean = false,
                        ): RDD[(K, MultibandTile)] with Metadata[M] = {
+    val maybeSpacePartitioner: Option[SpacePartitioner[K]] = datacube.partitioner.collect {
+      case part: SpacePartitioner[K @unchecked] => part
+    }
     val joined = if (ignoreKeysWithoutMask) {
       //inner join, try to preserve partitioner
-      val tmpRdd: RDD[(K, (MultibandTile, Option[MultibandTile]))] =
-        if (datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[K]]) {
-          val part = datacube.partitioner.get.asInstanceOf[SpacePartitioner[K]]
-          new CoGroupedRDD[K](List(datacube, part(mask)), part)
-            .flatMapValues { case Array(l, r) =>
-              if (l.isEmpty) {
-                Seq.empty[(MultibandTile, Option[MultibandTile])]
-              }
-              else if (r.isEmpty)
-                Seq.empty[(MultibandTile, Option[MultibandTile])]
-              else
-                for (v <- l.iterator; w <- r.iterator) yield (v, Some(w))
-            }.asInstanceOf[RDD[(K, (MultibandTile, Option[MultibandTile]))]]
-        } else {
-          SpatialJoin.join(datacube, mask).mapValues(v => (v._1, Option(v._2)))
-        }
-
+      val tmpRdd: RDD[(K, (MultibandTile, Option[MultibandTile]))] = maybeSpacePartitioner match {
+        case Some(part) => cogroupWithMask(datacube, mask, part, keepKeysWithoutMask = false)
+        case None => SpatialJoin.join(datacube, mask).mapValues(v => (v._1, Option(v._2)))
+      }
 
       ContextRDD(tmpRdd, datacube.metadata)
     } else {
-      SpatialJoin.leftOuterJoin(datacube, mask)
+      maybeSpacePartitioner match {
+        // SpatialJoin would repartition the datacube with the default partitioner index, losing the (sparse) index of the datacube
+        case Some(part) => ContextRDD(cogroupWithMask(datacube, mask, part, keepKeysWithoutMask = true), datacube.metadata)
+        case None => SpatialJoin.leftOuterJoin(datacube, mask)
+      }
     }
     val replacementInt: Int = if (replacement == null) NODATA else replacement.intValue()
     val replacementDouble: Double = if (replacement == null) doubleNODATA else replacement

@@ -308,6 +308,34 @@ class AggregatePolygonProcess {
       session.createDataFrame(aggregated.collectAsList(), aggregated.schema)
     }
 
+  /**
+   * Local empty DataFrame with the exact aggregated schema (date, feature_index, band/statistic columns),
+   * for empty or all-empty input polygon sets.
+   */
+  def emptyAggregateSpatialDataFrame(scriptBuilder: SparkAggregateScriptBuilder,
+                                     datacube: MultibandTileLayerRDD[SpaceTimeKey],
+                                     bandCount: Int): DataFrame = {
+    val sc = datacube.sparkContext
+    val aggregated = aggregateByDateAndPolygonDataFrame(
+      sc.emptyRDD[Row], scriptBuilder, bandCount, datacube.metadata.cellType, DatacubeSupport.maybeBandLabels(datacube)
+    )
+    aggregated.sparkSession.createDataFrame(java.util.Collections.emptyList[Row](), aggregated.schema)
+  }
+
+  /**
+   * Write an empty result (with schema header and `_SUCCESS` marker) so callers (including distributed fetches)
+   * observe a completed empty output immediately instead of waiting for missing files.
+   */
+  def writeEmptyAggregateSpatial(scriptBuilder: SparkAggregateScriptBuilder,
+                                 datacube: MultibandTileLayerRDD[SpaceTimeKey],
+                                 bandCount: Int,
+                                 outputOptions: AggregateOutputOptions): Unit = {
+    outputOptions.write(emptyAggregateSpatialDataFrame(scriptBuilder, datacube, bandCount))
+    if (outputOptions.filesystem == AggregateOutputOptions.FILE) {
+      CreoS3Utils.waitTillPathAvailable(Paths.get(outputOptions.path).resolve("_SUCCESS").toString)
+    }
+  }
+
   private def aggregateSpatialGenericWith[R](scriptBuilder:SparkAggregateScriptBuilder, datacube : MultibandTileLayerRDD[SpaceTimeKey], polygonsWithIndexMapping: PolygonsWithIndexMapping, crs: CRS, bandCount:Int)
                                          (finish: (RDD[Row], CellType, Option[Seq[String]]) => R): R = {
     import org.apache.spark.storage.StorageLevel._

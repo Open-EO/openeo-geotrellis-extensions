@@ -45,7 +45,7 @@ final class TerrainCorrectionProcessor(
   // Stage 1: scene-level initialisation
   // -------------------------------------------------------------------------
 
-  /** Parse a STAC item and open all required RasterSources.  Expensive; call
+  /** Open the scene from `linkAssets` if given, otherwise parse the STAC item at `stacItemUrl`, and open all required RasterSources.  Expensive; call
    *  once per scene, then reuse the returned [[SceneContext]] for all tiles.
    *
    *  `demSearchExtentWgs84` is the overall area of the request (all scenes): the DEM catalog is searched
@@ -55,13 +55,14 @@ final class TerrainCorrectionProcessor(
                 crs: CRS,
                 polarisations: Seq[Polarisation],
                 config: SarProcessingConfig = SarProcessingConfig.default,
-                demSearchExtentWgs84: Option[Extent] = None): SceneContext = {
+                demSearchExtentWgs84: Option[Extent] = None,
+                linkAssets: Option[StacAssets] = None): SceneContext = {
 
     val geoidFactory = geoidSourceFactory.getOrElse(throw new IllegalStateException(
       s"sar_backscatter: a geoid is required for terrain correction (item $stacItemUrl): " +
         "supply a geoidSourceFactory or use the bundled EGM96 default"))
 
-    val assets: StacAssets = StacItemLoader.load(stacItemUrl)
+    val assets: StacAssets = linkAssets.getOrElse(StacItemLoader.load(stacItemUrl))
 
     val perPol = polarisations.map { pol =>
       val a = assets.perPol.getOrElse(pol.code,
