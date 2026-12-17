@@ -1,11 +1,12 @@
 package org.openeo.geotrellis.layers.provider
 
-import geotrellis.raster.{CellSize, FloatConstantNoDataCellType, GridExtent, RasterSource}
+import geotrellis.raster.{CellSize, CellType, FloatConstantNoDataCellType, GridExtent, RasterSource}
 import geotrellis.vector.ProjectedExtent
 import org.openeo.geotrellis.layers.raster_source.SentinelAngleFields.Angle
 import org.openeo.geotrellis.layers.raster_source.SentinelAngleRasterSource.{TileAngles, tileAngles, viewReferenceBandId}
 import org.openeo.geotrellis.layers.raster_source.SentinelXMLMetadataRasterSource.DetectorMaskFormat
-import org.openeo.geotrellis.layers.raster_source.{AngleOutput, IndexedRasterSource, NoDataRasterSource, SentinelAngleRasterSource, SentinelXMLMetadataRasterSource}
+import org.openeo.geotrellis.layers.raster_source._
+import org.openeo.opensearch.OpenSearchResponses.Feature
 import org.slf4j.{Logger, LoggerFactory}
 import software.amazon.awssdk.core.exception.{AbortedException, SdkException}
 
@@ -45,6 +46,13 @@ class SentinelXmlMetadataRasterSourceProvider extends RasterSourceProvider {
   override def canProcess(definition: RasterSourceDefinition): Boolean = {
     definition.dataPath.endsWith("MTD_TL.xml")
   }
+
+  /** Angle bands are float: a missing metadata asset or soft error must not turn them into integer NoData. */
+  override def placeholderCellType(bandName: String, feature: Feature,
+                                   definition: Option[RasterSourceDefinition]): Option[CellType] =
+    if (definition.exists(canProcess) || SentinelXmlMetadataRasterSourceProvider.metadataBandNames.contains(bandName))
+      Some(FloatConstantNoDataCellType)
+    else None
 
   /**
    * Returns the angle band `definition.bandIndex`, already selected. Returns null for a soft error, which

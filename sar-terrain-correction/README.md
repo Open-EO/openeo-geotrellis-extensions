@@ -16,13 +16,33 @@ The backends accept the `TileComputeContext` (assembled metadata + raster
 sources) and produce the `MultibandTile` layout:
 
 ```
-band 0: sigma0 (linear, Float32, NaN where outside swath / invalid)
-band 1: localIncidenceAngle (degrees, Float32)
-band 2: validity mask       (0 = invalid, 1 = valid)
+band 0 .. nPols-1: backscatter (linear, Float32)
+[nPols]: ellipsoidal incidence angle (optional, degrees)
+[nPols+..]: local incidence angle (optional, degrees)
+nPols+..: validity mask (1 = valid, 0 = invalid, NaN = outside the swath)
+[nPols+..]: shadow/layover classification (optional; 0 = valid, 1 = layover, 2 = shadow)
 ```
+
+`S1GrdRasterSource` exposes these bands in a fixed order, whatever the
+polarisations of the scene or the processing config, so that scenes of different
+product types line up:
+
+```
+VV, VH, HH, HV, mask, contributing_area, local_incidence_angle,
+ellipsoid_incidence_angle, shadow_layover_mask, rtc_method
+```
+
+The computed bands follow the order of the `sar_backscatter` arguments. Bands not
+computed for a scene (a polarisation it lacks, a band that is not enabled) read as NaN.
+`contributing_area` is not computed yet.
 
 This module is single-tile: no Spark. It is designed to be wrapped in a
 Spark job that iterates over output tile keys.
+
+Computed `sar_backscatter` band names (such as `mask` and the incidence-angle
+bands) must be declared in `band_names` on the corresponding `schema-product-*`
+annotation XML STAC asset. The Scala provider recognizes these product
+annotations even when the item has a custom or missing collection id.
 
 ## Reading SAFE bytes from S3
 

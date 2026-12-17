@@ -145,10 +145,25 @@ class NativeBackendTest {
     }
   }
 
+  @Test
+  def validityMaskDistinguishesValidInvalidAndOutsideSwathPixels(): Unit = {
+    val scene = syntheticScene(Extent(-0.02, 0.0, 0.07, 0.03))
+    val config = SarProcessingConfig(normalization = BackscatterNormalization.Gamma0RTC, shadowLayoverMask = true)
+    val output = new NativeBackend().compute(scene.copy(request = scene.request.copy(config = config)))
+    val validityMask = output.band(1).toArrayDouble()
+    val shadowLayover = output.band(2).toArrayDouble()
+    assertTrue(validityMask.contains(1.0), "valid pixels must be 1")
+    assertTrue(validityMask.contains(0.0), "invalid and shadow/layover pixels must be 0")
+    assertTrue(validityMask.exists(_.isNaN), "pixels outside the swath must remain NaN")
+    validityMask.indices.foreach { i =>
+      if (java.lang.Double.isFinite(shadowLayover(i)) && shadowLayover(i) != 0.0)
+        assertEquals(0.0, validityMask(i), 0.0, "shadow/layover pixels must be invalid")
+    }
+  }
+
   /** A small scene of hills (with layover and steep slopes) near (0°, 0°), seen from a satellite in a polar orbit
    *  at 4° W, with a synthetic image. */
-  private def syntheticScene(): TileComputeContext = {
-    val extent = Extent(0.0, 0.0, 0.03, 0.03)
+  private def syntheticScene(extent: Extent = Extent(0.0, 0.0, 0.03, 0.03)): TileComputeContext = {
     val cellSize = CellSize(0.0002, 0.0002)
     val polarisation = Polarisation.VV
 

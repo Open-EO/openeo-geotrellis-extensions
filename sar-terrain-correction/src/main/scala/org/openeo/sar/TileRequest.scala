@@ -131,13 +131,14 @@ final case class SarProcessingConfig(
   def usesAreaRtc: Boolean =
     normalization == BackscatterNormalization.Gamma0RTC && rtcAlgorithm != RtcAlgorithm.Angle
 
-  /** Total number of output bands for `nPols` polarisations.
+  /** Total number of bands computed by the backend for `nPols` polarisations. Sources expose these in the fixed
+   *  layout of [[SarBands]] instead.
    *
-   *  Layout:
+   *  Backend layout:
    *    0..nPols-1                        backscatter (sigma0 or gamma0) per polarisation
    *    nPols                (optional)   ellipsoidal incidence angle (degrees)
    *    nPols+[0|1]          (optional)   local (terrain-relative) incidence angle (degrees)
-   *    nPols+[0..2]                      validity mask (1=valid, 0=outside swath)
+   *    nPols+[0..2]                      validity mask (1=valid, 0=invalid, NaN=outside swath)
    *    nPols+[1..3]         (optional)   shadow/layover mask (0=valid, 1=layover, 2=shadow)
    *    last                 (optional)   RTC method used (0=angle, 1=area-based), config.rtcMethodBand
    */

@@ -435,6 +435,7 @@ final class NativeBackend(maxWorkingMemoryBytes: Long) extends TerrainCorrection
             line >= 0 && line < numberOfLines &&
             gr   >= 0 && gr   < numberOfPixels) {
 
+          mask.setDouble(c, r, 0.0)
           val winLine = line - winMinLine
           val winPx   = gr   - winMinPx
 
@@ -510,13 +511,17 @@ final class NativeBackend(maxWorkingMemoryBytes: Long) extends TerrainCorrection
                     case Some(lut) => val b = lut(line, gr); clipNoise(if (b > 0) num / (b * b) else Float.NaN)
                     case None      => sigma0 / sinEl
                   }
-                  backscatter(p).setDouble(c, r, beta0 * areaFactor)
-                } else backscatter(p).setDouble(c, r, sigma0 * rtcFactor)
+                  val value = beta0 * areaFactor
+                  backscatter(p).setDouble(c, r, value)
+                } else {
+                  val value = sigma0 * rtcFactor
+                  backscatter(p).setDouble(c, r, value)
+                }
               }
               p += 1
             }
-            mask.setDouble(c, r, 1.0)
           }
+          mask.setDouble(c, r, if (isLayover || isShadow || isCastShadow) 0.0 else 1.0)
           methodBand.foreach(_.setDouble(c, r, if (areaPx) 1.0 else 0.0))
         }
         c += 1

@@ -1109,8 +1109,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     }
 
     // Each run of consecutive present bands becomes a single selection of the shared source, so that
-    // BandCompositeRasterSource reads (and transforms) those bands together; missing bands break a run
-    // and retain their own requested band name for placeholder creation.
+    // BandCompositeRasterSource reads (and transforms) those bands together; missing bands break a run.
     def bandRuns(bandIndicesInSource: Seq[Int]): Seq[Either[String, Seq[Int]]] = {
       val remainingBands = bandIndicesInSource.iterator
       val runs = mutable.ArrayBuffer[Either[String, mutable.ArrayBuffer[Int]]]()
@@ -1121,7 +1120,10 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
           case _ => runs += Right(mutable.ArrayBuffer(remainingBands.next()))
         }
       }
-      runs.toSeq.map(_.map(_.toSeq))
+      runs.toSeq.map {
+        case Left(bandName) => Left(bandName)
+        case Right(indices) => Right(indices.toSeq)
+      }
     }
 
     /**
@@ -1202,15 +1204,26 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
         context.exists(c => SentinelXmlMetadataRasterSourceProvider.canProcess(c.definition)) ||
           SentinelXmlMetadataRasterSourceProvider.metadataBandNames.contains(bandName)
 
+      // A provider computing a band (e.g. angles from metadata) decides its placeholder cell type, so that a missing
+      // asset or soft error does not turn e.g. a float angle band into integer NoData.
+      def placeholderCellType(context: Option[BandContext], bandName: String): Option[CellType] =
+        rasterSourceProviderChain.view
+          .flatMap(_.placeholderCellType(bandName, feature, context.map(_.definition)))
+          .headOption
+
       // Band names come from the request rather than from the resolved asset: a requested metadata band
       // "granule_metadata##N" resolves to an asset whose band name omits the "##N" suffix.
       val sources = NonEmptyList.fromListUnsafe(sourceEntries.toList)
         .map {
           case SourceEntry(Some(rasterSource), _, _, _) => rasterSource
-          case SourceEntry(None, context, bandName, _) if isMetadataBand(context, bandName) =>
-            // A missing metadata asset or soft error must not turn an angle band's placeholder into integer NoData.
-            new NoDataRasterSource(FloatConstantNoDataCellType, gridExtent, targetExtent.crs)
-          case _ => NoDataRasterSource.instance(gridExtent, targetExtent.crs)
+          case SourceEntry(None, context, bandName, _) =>
+            val cellType = placeholderCellType(context, bandName).orElse {
+              if (isMetadataBand(context, bandName)) Some(FloatConstantNoDataCellType) else None
+            }
+            cellType match {
+              case Some(cellType) => new NoDataRasterSource(cellType, gridExtent, targetExtent.crs)
+              case None => NoDataRasterSource.instance(gridExtent, targetExtent.crs)
+            }
         }
 
       val attributes = Predef.Map("date" -> feature.nominalDate.toString)

@@ -3,7 +3,7 @@ package org.openeo.geotrellis.layers
 import cats.data.NonEmptyList
 import geotrellis.layer.FloatingLayoutScheme
 import geotrellis.proj4.{CRS, LatLng}
-import geotrellis.raster.{CellSize, FloatConstantNoDataCellType, UShortConstantNoDataCellType}
+import geotrellis.raster.{CellSize, CellType, FloatConstantNoDataCellType, UShortConstantNoDataCellType}
 import geotrellis.spark.util.SparkUtils
 import geotrellis.vector.{Extent, MultiPolygon, ProjectedExtent}
 import org.apache.spark.SparkContext
@@ -22,7 +22,8 @@ import java.util.UUID
 /**
  * Exercises `FileLayerProvider`'s "whole-feature" multiband raster source strategy (see
  * `RasterSourceProvider.multibandRasterSource`) using [[TestMultibandRasterSourceProvider]] - a
- * synthetic, non-Sentinel1 provider that opens one physical 3-band [[org.openeo.geotrellis.layers.provider.ConstantMultibandRasterSource]]
+ * synthetic, non-Sentinel1 provider that opens one physical 4-band [[org.openeo.geotrellis.layers.provider.ConstantMultibandRasterSource]]
+ * (3 asset bands plus 1 computed band)
  * per scene and serves several output bands from it in one go.
  *
  * Verifies:
@@ -68,9 +69,11 @@ class MultibandRasterSourceProviderTest {
   private val requestedBandNames = NonEmptyList.of("C", "A", "B")
   private val expectedBandValues = Seq(30.0, 10.0, 20.0) // physical bands C, A, B respectively
 
-  private def buildFeature(sceneId: String): Feature = {
+  private def buildFeature(sceneId: String, declareComputedBand: Boolean = false): Feature = {
+    // A computed band is declared as an extra band name on an existing link, like `sar_backscatter`'s "mask".
+    val bandNamesOfA = if (declareComputedBand) Seq("A", TestMultibandRasterSourceProvider.ComputedBandName) else Seq("A")
     val links = Array(
-      Link(href = TestMultibandRasterSourceProvider.href(sceneId, 0), title = Some("A"), bandNames = Some(Seq("A"))),
+      Link(href = TestMultibandRasterSourceProvider.href(sceneId, 0), title = Some("A"), bandNames = Some(bandNamesOfA)),
       Link(href = TestMultibandRasterSourceProvider.href(sceneId, 1), title = Some("B"), bandNames = Some(Seq("B"))),
       Link(href = TestMultibandRasterSourceProvider.href(sceneId, 2), title = Some("C"), bandNames = Some(Seq("C")))
     )
@@ -87,8 +90,9 @@ class MultibandRasterSourceProviderTest {
     )
   }
 
-  private def loadCube(sceneId: String, loadPerProduct: Boolean, bandNames: NonEmptyList[String] = requestedBandNames) = {
-    val feature = buildFeature(sceneId)
+  private def loadCube(sceneId: String, loadPerProduct: Boolean, bandNames: NonEmptyList[String] = requestedBandNames,
+                       declareComputedBand: Boolean = false) = {
+    val feature = buildFeature(sceneId, declareComputedBand)
 
     val openSearchClient = new FixedFeaturesOpenSearchClient
     openSearchClient.addFeature(feature)
@@ -121,22 +125,33 @@ class MultibandRasterSourceProviderTest {
     )
   }
 
-  private def runAndCollect(sceneId: String, loadPerProduct: Boolean) =
-    loadCube(sceneId, loadPerProduct).values.collect()
+  private def runAndCollect(sceneId: String, loadPerProduct: Boolean, bandNames: NonEmptyList[String],
+                            declareComputedBand: Boolean) =
+    loadCube(sceneId, loadPerProduct, bandNames, declareComputedBand).values.collect()
 
-  private def check(loadPerProduct: Boolean): Unit = {
+  private def check(loadPerProduct: Boolean,
+                    bandNames: NonEmptyList[String] = requestedBandNames,
+                    bandValues: Seq[Double] = expectedBandValues,
+                    physicalBands: Seq[Int] = Seq(2, 0, 1),
+                    declareComputedBand: Boolean = false,
+                    missingBandCellType: Option[CellType] = None): Unit = {
     val sceneId = s"test-scene-${UUID.randomUUID()}"
     TestMultibandRasterSourceProvider.reset()
 
-    val tiles = runAndCollect(sceneId, loadPerProduct)
+    val tiles = runAndCollect(sceneId, loadPerProduct, bandNames, declareComputedBand)
 
     assertTrue(tiles.nonEmpty, "must have at least one output tile")
     tiles.foreach { tile =>
-      assertEquals(3, tile.bandCount, "each tile must carry 3 bands")
-      for (b <- expectedBandValues.indices) {
-        assertEquals(expectedBandValues(b), tile.band(b).getDouble(0, 0), 1e-9,
-          s"band $b (loadPerProduct=$loadPerProduct) should carry the value of the requested band")
+      assertEquals(bandValues.size, tile.bandCount, s"each tile must carry ${bandValues.size} bands")
+      for (b <- bandValues.indices) {
+        val actual = tile.band(b).getDouble(0, 0)
+        if (bandValues(b).isNaN)
+          assertTrue(actual.isNaN, s"band $b (loadPerProduct=$loadPerProduct) should be NoData")
+        else
+          assertEquals(bandValues(b), actual, 1e-9,
+            s"band $b (loadPerProduct=$loadPerProduct) should carry the value of the requested band")
       }
+      missingBandCellType.foreach(cellType => assertEquals(cellType, tile.band(tile.bandCount - 1).cellType))
     }
 
     // The physical source must be opened exactly once for the whole feature, regardless of how many
@@ -146,11 +161,11 @@ class MultibandRasterSourceProviderTest {
 
     val calls = ConstantMultibandRasterSource.readCalls(sceneId)
     assertTrue(calls.nonEmpty, "physical source must have been read at least once")
-    // Every physical read call must request ALL bands at once, in requested output order:
-    // requested bands C, A, B correspond to physical band indices 2, 0, 1. This guards the
-    // combined-read fast path in BandCompositeRasterSource (one physical read for all bands).
-    assertTrue(calls.forall(_ == Seq(2, 0, 1)),
-      s"expected combined multi-band read calls Seq(2, 0, 1), got: $calls")
+    // Every physical read call must request ALL bands at once, in requested output order (e.g. requested
+    // bands C, A, B correspond to physical band indices 2, 0, 1). This guards the combined-read fast path in
+    // BandCompositeRasterSource (one physical read for all bands).
+    assertTrue(calls.forall(_ == physicalBands),
+      s"expected combined multi-band read calls $physicalBands, got: $calls")
 
     if (loadPerProduct) {
       // "load per product" consolidates reads spatially: a single combined physical read for all
@@ -170,6 +185,18 @@ class MultibandRasterSourceProviderTest {
   @Test
   def bandsAreReturnedInRequestedOrder_loadPerProductFalse(): Unit = check(loadPerProduct = false)
 
+  /** A band computed by the provider, declared on another band's link (like `sar_backscatter`'s "mask"),
+   *  is served from the same physical source, together with the asset bands. */
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
+  def computedBandDeclaredOnExistingLink(loadPerProduct: Boolean): Unit = check(
+    loadPerProduct,
+    bandNames = NonEmptyList.of("C", TestMultibandRasterSourceProvider.ComputedBandName, "A"),
+    bandValues = Seq(30.0, 40.0, 10.0),
+    physicalBands = Seq(2, 3, 0),
+    declareComputedBand = true
+  )
+  
   @Test
   def sourceTrackerExcludesProvenanceAndRegistersSoftErrorCounterEarly(): Unit = {
     BatchJobMetadataTracker.setGlobalTracking(true)

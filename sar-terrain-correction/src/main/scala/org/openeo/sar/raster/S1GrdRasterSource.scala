@@ -4,9 +4,9 @@ import com.github.benmanes.caffeine.cache.Caffeine
 import geotrellis.proj4.CRS
 import geotrellis.raster.io.geotiff.OverviewStrategy
 import geotrellis.raster.resample.ResampleMethod
-import geotrellis.raster.{CellSize, CellType, FloatConstantNoDataCellType, GridBounds, GridExtent, MultibandTile, Raster, RasterMetadata, RasterSource, ResampleTarget, StringName, TargetCellType}
+import geotrellis.raster.{CellSize, CellType, FloatArrayTile, FloatConstantNoDataCellType, GridBounds, GridExtent, MultibandTile, Raster, RasterMetadata, RasterSource, ResampleTarget, StringName, TargetCellType}
 import geotrellis.vector.Extent
-import org.openeo.sar.{SceneContext, SceneSpec, TerrainCorrectionProcessor}
+import org.openeo.sar.{SarBands, SceneContext, SceneSpec, TerrainCorrectionProcessor}
 import org.slf4j.LoggerFactory
 
 import java.util.concurrent.TimeUnit
@@ -14,14 +14,8 @@ import java.util.concurrent.TimeUnit
 /** A [[RasterSource]] whose pixels are produced by SAR terrain correction
  *  (calibration + range-Doppler orthorectification).
  *
- *  Band layout is controlled by [[SarProcessingConfig]] stored in the [[SceneContext]].
- *  See [[org.openeo.sar.backend.TerrainCorrectionBackend]] for the full band index table.
- *  Default layout (sigma0, no angle bands, no shadow/layover mask):
- *    0 .. nPols-1 → backscatter (sigma0 or gamma0_RTC) per polarisation
- *    nPols        → validity mask (1.0 valid, 0.0 outside swath)
- *   [nPols+..]    → ellipsoidal incidence angle in degrees (optional, config.ellipsoidIncidenceAngle)
- *   [nPols+..]    → local terrain incidence angle in degrees (optional, config.localIncidenceAngle)
- *   [nPols+..]    → shadow/layover mask (optional, config.shadowLayoverMask; 0=ok, 1=layover, 2=shadow)
+ *  Bands follow the fixed layout of [[SarBands]] (VV, VH, HH, HV, mask, ...), whatever the polarisations of the
+ *  scene or the processing config: bands the backend does not compute for this scene read as NaN.
  *
  *  All expensive state (orbit, LUTs, open RasterSources) lives in the
  *  [[SceneContext]] which is built once and shared across all reads.
@@ -43,7 +37,7 @@ final class S1GrdRasterSource(
 
   override def metadata: RasterMetadata = this
 
-  override def bandCount: Int = sceneSpec.config.bandCount(sceneSpec.polarisations.size)
+  override def bandCount: Int = SarBands.count
 
   override def cellType: CellType =
     targetCellType.map(_.cellType).getOrElse(FloatConstantNoDataCellType)
@@ -87,8 +81,25 @@ final class S1GrdRasterSource(
   /** Efficient multi-extent read: shares per-pixel geometry work via the
    *  shared [[SceneContext]] (no repeated XML parsing or RasterSource opens). */
   override def readExtents(extents: Iterable[Extent],
-                           bands: Seq[Int]): Iterator[Raster[MultibandTile]] =
-    processor.readExtents(sceneContext, extents, bands)
+                           bands: Seq[Int]): Iterator[Raster[MultibandTile]] = {
+    val requested = if (bands.isEmpty) 0 until bandCount else bands
+    val backendBands = requested.map(SarBands.backendIndex(_, sceneSpec.polarisations, sceneSpec.config))
+    val computed = backendBands.flatten.distinct
+    if (computed.isEmpty) return extents.iterator.map { extent =>
+      val cols = math.round(extent.width / cellSize.width).toInt
+      val rows = math.round(extent.height / cellSize.height).toInt
+      Raster(MultibandTile(requested.map(_ => FloatArrayTile.empty(cols, rows))), extent)
+    }
+
+    val position = computed.zipWithIndex.toMap
+    processor.readExtents(sceneContext, extents, computed).map { raster =>
+      val tiles = backendBands.map {
+        case Some(band) => raster.tile.band(position(band))
+        case None => FloatArrayTile.empty(raster.tile.cols, raster.tile.rows)
+      }
+      Raster(MultibandTile(tiles), raster.extent)
+    }
+  }
 
   override def read(extent: Extent, bands: Seq[Int]): Option[Raster[MultibandTile]] = {
     extent.intersection(gridExtent.extent) match {
