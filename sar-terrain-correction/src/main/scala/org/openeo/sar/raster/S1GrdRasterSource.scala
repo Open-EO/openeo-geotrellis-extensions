@@ -1,31 +1,28 @@
 package org.openeo.sar.raster
 
+import com.github.benmanes.caffeine.cache.Caffeine
 import geotrellis.proj4.CRS
 import geotrellis.raster.io.geotiff.OverviewStrategy
 import geotrellis.raster.resample.ResampleMethod
-import geotrellis.raster.{CellSize, CellType, FloatConstantNoDataCellType, GridBounds, GridExtent, MultibandTile, Raster, RasterMetadata, RasterSource, ResampleTarget, StringName, TargetCellType}
+import geotrellis.raster.{CellSize, CellType, FloatArrayTile, FloatConstantNoDataCellType, GridBounds, GridExtent, MultibandTile, Raster, RasterMetadata, RasterSource, ResampleTarget, StringName, TargetCellType}
 import geotrellis.vector.Extent
-import org.openeo.sar.{SceneContext, TerrainCorrectionProcessor}
+import org.openeo.sar.{SarBands, SceneContext, SceneSpec, TerrainCorrectionProcessor}
 import org.slf4j.LoggerFactory
+
+import java.util.concurrent.TimeUnit
 
 /** A [[RasterSource]] whose pixels are produced by SAR terrain correction
  *  (calibration + range-Doppler orthorectification).
  *
- *  Band layout is controlled by [[SarProcessingConfig]] stored in the [[SceneContext]].
- *  See [[org.openeo.sar.backend.TerrainCorrectionBackend]] for the full band index table.
- *  Default layout (sigma0, no angle bands, no shadow/layover mask):
- *    0 .. nPols-1 → backscatter (sigma0 or gamma0_RTC) per polarisation
- *    nPols        → validity mask (1.0 valid, 0.0 outside swath)
- *   [nPols+..]    → ellipsoidal incidence angle in degrees (optional, config.ellipsoidIncidenceAngle)
- *   [nPols+..]    → local terrain incidence angle in degrees (optional, config.localIncidenceAngle)
- *   [nPols+..]    → shadow/layover mask (optional, config.shadowLayoverMask; 0=ok, 1=layover, 2=shadow)
+ *  Bands follow the fixed layout of [[SarBands]] (VV, VH, HH, HV, mask, ...), whatever the polarisations of the
+ *  scene or the processing config: bands the backend does not compute for this scene read as NaN.
  *
  *  All expensive state (orbit, LUTs, open RasterSources) lives in the
  *  [[SceneContext]] which is built once and shared across all reads.
  *  The [[TerrainCorrectionProcessor]] is injected so that the caller can
  *  choose backend (native / ONNX), DEM and geoid sources. */
 final class S1GrdRasterSource(
-  val sceneContext: SceneContext,
+  val sceneSpec: SceneSpec,
   val processor: TerrainCorrectionProcessor,
   override val gridExtent: GridExtent[Long],
   override val crs: CRS,
@@ -33,11 +30,14 @@ final class S1GrdRasterSource(
   override val targetCellType: Option[TargetCellType] = None
 ) extends RasterSource {
 
-  private val logger = LoggerFactory.getLogger(getClass)
+  @transient private lazy val logger = LoggerFactory.getLogger(getClass)
+
+  // Opened on first read, in the JVM that reads (the executor); never serialized.
+  @transient private lazy val sceneContext: SceneContext = S1GrdRasterSource.scene(processor, sceneSpec)
 
   override def metadata: RasterMetadata = this
 
-  override def bandCount: Int = sceneContext.config.bandCount(sceneContext.polarisations.size)
+  override def bandCount: Int = SarBands.count
 
   override def cellType: CellType =
     targetCellType.map(_.cellType).getOrElse(FloatConstantNoDataCellType)
@@ -56,7 +56,7 @@ final class S1GrdRasterSource(
                                       strategy: OverviewStrategy): RasterSource = {
     val newGridExtent = resampleTarget(gridExtent.reproject(crs, targetCRS))
     new S1GrdRasterSource(
-      sceneContext.copy(crs = targetCRS, cellSize = newGridExtent.cellSize),
+      sceneSpec.copy(crs = targetCRS, cellSize = newGridExtent.cellSize),
       processor, newGridExtent, targetCRS, name, targetCellType)
   }
 
@@ -65,7 +65,7 @@ final class S1GrdRasterSource(
                         strategy: OverviewStrategy): RasterSource = {
     val newGridExtent = resampleTarget(gridExtent)
     new S1GrdRasterSource(
-      sceneContext.copy(cellSize = newGridExtent.cellSize),
+      sceneSpec.copy(cellSize = newGridExtent.cellSize),
       processor, newGridExtent, crs, name, targetCellType)
   }
 
@@ -80,14 +80,31 @@ final class S1GrdRasterSource(
 
   /** Efficient multi-extent read: shares per-pixel geometry work via the
    *  shared [[SceneContext]] (no repeated XML parsing or RasterSource opens). */
-  override def readExtents(extents: Traversable[Extent],
-                           bands: Seq[Int]): Iterator[Raster[MultibandTile]] =
-    processor.readExtents(sceneContext, extents, bands)
+  override def readExtents(extents: Iterable[Extent],
+                           bands: Seq[Int]): Iterator[Raster[MultibandTile]] = {
+    val requested = if (bands.isEmpty) 0 until bandCount else bands
+    val backendBands = requested.map(SarBands.backendIndex(_, sceneSpec.polarisations, sceneSpec.config))
+    val computed = backendBands.flatten.distinct
+    if (computed.isEmpty) return extents.iterator.map { extent =>
+      val cols = math.round(extent.width / cellSize.width).toInt
+      val rows = math.round(extent.height / cellSize.height).toInt
+      Raster(MultibandTile(requested.map(_ => FloatArrayTile.empty(cols, rows))), extent)
+    }
+
+    val position = computed.zipWithIndex.toMap
+    processor.readExtents(sceneContext, extents, computed).map { raster =>
+      val tiles = backendBands.map {
+        case Some(band) => raster.tile.band(position(band))
+        case None => FloatArrayTile.empty(raster.tile.cols, raster.tile.rows)
+      }
+      Raster(MultibandTile(tiles), raster.extent)
+    }
+  }
 
   override def read(extent: Extent, bands: Seq[Int]): Option[Raster[MultibandTile]] = {
     extent.intersection(gridExtent.extent) match {
       case None =>
-        logger.debug(s"Requested extent $extent does not intersect scene extent ${gridExtent.extent}")
+        logger.debug(s"sar_backscatter: requested extent $extent does not intersect extent ${gridExtent.extent} of item ${sceneSpec.stacItemUrl}")
         None
       case Some(clipped) =>
         readExtents(List(clipped), bands).nextOption()
@@ -97,5 +114,33 @@ final class S1GrdRasterSource(
   override def read(bounds: GridBounds[Long], bands: Seq[Int]): Option[Raster[MultibandTile]] = {
     val extent = gridExtent.extentFor(bounds, clamp = true)
     read(extent, bands)
+  }
+}
+
+object S1GrdRasterSource {
+  private val logger = LoggerFactory.getLogger(getClass)
+
+  // String keys: Scala case objects are not guaranteed to stay singletons after Kryo deserialization.
+  private final case class Key(processorId: String, stacItemUrl: String, pols: Seq[String], config: String,
+                               demSearchExtent: Option[Extent])
+
+  // Executor data is grouped by product (= scene), so a handful of entries suffices; the cache only bridges
+  // separately deserialized copies of a source within a task.
+  private val scenes = Caffeine.newBuilder()
+    .maximumSize(4)
+    .expireAfterAccess(10, TimeUnit.MINUTES)
+    .build[Key, SceneContext]()
+
+  private[sar] def scene(processor: TerrainCorrectionProcessor, spec: SceneSpec): SceneContext = {
+    val key = Key(processor.instanceId, spec.stacItemUrl.toString, spec.polarisations.map(_.code),
+      spec.config.toString, spec.demSearchExtentWgs84)
+    val opened = scenes.get(key, (_: Key) => {
+      logger.info(s"sar_backscatter: Opening ${spec.stacItemUrl}, pols=${spec.polarisations.map(_.code).mkString(",")}, " +
+        s"crs=${spec.crs}, cellSize=${spec.cellSize}, coefficient=${spec.config.normalization}")
+      processor.openScene(spec.stacItemUrl, spec.cellSize, spec.crs, spec.polarisations, spec.config, spec.demSearchExtentWgs84,
+        spec.assets)
+    })
+    // cellSize/crs are not part of the key: they do not affect what openScene parses.
+    opened.copy(cellSize = spec.cellSize, crs = spec.crs)
   }
 }

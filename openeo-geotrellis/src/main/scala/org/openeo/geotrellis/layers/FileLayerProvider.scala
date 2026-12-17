@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 import scala.reflect.ClassTag
+import scala.util.Try
 import scala.util.matching.Regex
 
 /**
@@ -83,6 +84,61 @@ final case class RasterRegionContext(
 
 
 object FileLayerProvider {
+
+  private[geotrellis] def refineFeatureGeometry(f: Feature): Feature = {
+      f.geometry match {
+        case None => f
+        case Some(geom) =>
+          val originalPp = ProjectedPolygons(geom, LatLng)
+          var pp = originalPp
+          val fileIdPattern: Regex = "^.*_(\\d\\d)[^\\d]+_[^_]+_[^_]+$".r
+          val utmEpsgZone = (code: Int) => if ((code >= 32601 && code <= 32660) || (code >= 32701 && code <= 32760)) Some(f"${code % 100}%02d") else None
+          // Prefer the CRS provided by the feature, fall back to guessing the UTM zone from the id.
+          val crsAndZone: Option[(CRS, Option[String])] = f.crs.map(c => (c, c.epsgCode.flatMap(utmEpsgZone)))
+            .orElse(f.id match {
+              case fileIdPattern(zone) =>
+                Try(CRS.fromName("EPSG:326" + zone)).toOption.map(c => (c, Some(zone)))
+              case _ =>
+                logger.debug(s"${f.id} has no CRS and does not match UTM zone regex")
+                None
+            })
+          crsAndZone.foreach { case (crs, zone) =>
+            // The geom in the catalog does not take into account curvature.
+            // Doing a basic projection and a refined projection back fixes this.
+            def refine(start: ProjectedPolygons): ProjectedPolygons = start
+              .safeReproject(LatLng, refine = true)
+              .splitPolygonsOnWrapPoint()
+
+            pp = try {
+              refine(originalPp.safeReproject(crs, refine = false))
+            } catch {
+              case e: Exception =>
+                logger.warn(s"Soft error: could not refine geometry of feature ${f.id}, trying raster extent: ${e.getMessage}", e)
+                // Fall back to the raster extent as an exact bounding box in the feature CRS.
+                try {
+                  f.rasterExtent match {
+                    case Some(re) => refine(ProjectedPolygons(re.toPolygon(), crs))
+                    case None => originalPp
+                  }
+                } catch {
+                  case e2: Exception =>
+                    logger.warn(s"Soft error: could not refine raster extent of feature ${f.id}, continuing with original lat/lon geometry: ${e2.getMessage}", e2)
+                    originalPp
+                }
+            }
+
+            var ps = pp.getFlatMultiPolygon.polygons
+            // TODO: the antimeridian workaround below is UTM specific; find a more future proof way that also works for other CRSs
+            // This collection has huge chunks of nodata in tiles around the antimeridian, causing artifacts.
+            // Remove the polygons that cross the line to mitigate this
+            if (zone.contains("60")) ps = ps.filter(p => p.getCoordinate.x > 0)
+            if (zone.contains("01")) ps = ps.filter(p => p.getCoordinate.x < 0)
+            pp = ProjectedPolygons(MultiPolygon(ps), LatLng)
+          }
+          f.copy(geometry = Some(pp.getFlatMultiPolygon))
+      }
+  }
+
 
   private implicit val logger: Logger = LoggerFactory.getLogger(classOf[FileLayerProvider])
 
@@ -291,7 +347,7 @@ object FileLayerProvider {
 
     val inputNumberOfPartitions = if(maybeKeys.isDefined) {
       //spatial keys are already known and will determine partitioning?
-      10
+      10//Quickwin: better heuristic to reduce task count in typical spark job??
     }else{
       //cliptogrid generates a lot of keys, so requires more memory
       math.max(1, geometricFeatures.size)
@@ -871,7 +927,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     }
   }
 
-  private def convertToRasterRegions(
+  private[layers] def convertToRasterRegions(
     requiredSpacetimeKeys: RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])],
     layoutDefinition: LayoutDefinition,
     datacubeParams: Option[DataCubeParameters]
@@ -1054,17 +1110,20 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
 
     // Each run of consecutive present bands becomes a single selection of the shared source, so that
     // BandCompositeRasterSource reads (and transforms) those bands together; missing bands break a run.
-    def bandRuns(bandIndicesInSource: Seq[Int]): Seq[Option[Seq[Int]]] = {
+    def bandRuns(bandIndicesInSource: Seq[Int]): Seq[Either[String, Seq[Int]]] = {
       val remainingBands = bandIndicesInSource.iterator
-      val runs = mutable.ArrayBuffer[Option[mutable.ArrayBuffer[Int]]]()
-      bandContexts.foreach {
-        case None => runs += None
-        case Some(_) => runs.lastOption match {
-          case Some(Some(run)) => run += remainingBands.next()
-          case _ => runs += Some(mutable.ArrayBuffer(remainingBands.next()))
+      val runs = mutable.ArrayBuffer[Either[String, mutable.ArrayBuffer[Int]]]()
+      bandContexts.zip(bandNames).foreach {
+        case (None, bandName) => runs += Left(bandName)
+        case (Some(_), _) => runs.lastOption match {
+          case Some(Right(run)) => run += remainingBands.next()
+          case _ => runs += Right(mutable.ArrayBuffer(remainingBands.next()))
         }
       }
-      runs.toSeq.map(_.map(_.toSeq))
+      runs.toSeq.map {
+        case Left(bandName) => Left(bandName)
+        case Right(indices) => Right(indices.toSeq)
+      }
     }
 
     /**
@@ -1092,23 +1151,29 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       (source, usesPredefinedExtent)
     }
 
-    val sourcesWithExtentPolicy: Seq[(Option[RasterSource], Boolean)] = multibandResult match {
+    case class SourceEntry(source: Option[RasterSource], context: Option[BandContext], bandName: String,
+                           usesPredefinedExtent: Boolean)
+
+    val sourceEntries: Seq[SourceEntry] = multibandResult match {
       case Some((provider, source, bandIndicesInSource)) =>
         val usesPredefinedExtent = provider.usePredefinedExtent(bandContexts.flatten.head.definition)
-        bandRuns(bandIndicesInSource).map { run =>
-          (run.map(bands => BandSelectionRasterSource(source, bands): RasterSource), usesPredefinedExtent)
+        bandRuns(bandIndicesInSource).map {
+          case Right(bands) => SourceEntry(Some(BandSelectionRasterSource(source, bands)), None, "", usesPredefinedExtent)
+          case Left(bandName) => SourceEntry(None, None, bandName, usesPredefinedExtent)
         }
-      case None => bandContexts.map {
-        case Some(context) => perBandSource(context)
-        case None => (None, false)
+      case None => bandContexts.zip(bandNames).map {
+        case (Some(context), bandName) =>
+          val (source, usesPredefinedExtent) = perBandSource(context)
+          SourceEntry(source, Some(context), bandName, usesPredefinedExtent)
+        case (None, bandName) => SourceEntry(None, None, bandName, usesPredefinedExtent = false)
       }
     }
 
-    val rasterSources: Seq[Option[RasterSource]] = sourcesWithExtentPolicy.map(_._1)
+    val rasterSources: Seq[Option[RasterSource]] = sourceEntries.map(_.source)
     // Some providers cannot align to the target grid and ask for the feature grid instead (e.g. NetCDF
     // without UCAR or JPEG without a cloud mask).
     val predefinedExtent: Option[GridExtent[Long]] =
-      featureExtentInLayout.filter(_ => sourcesWithExtentPolicy.exists(_._2))
+      featureExtentInLayout.filter(_ => sourceEntries.exists(_.usesPredefinedExtent))
 
     if (rasterSources.isEmpty) {
       logger.warn(s"Excluding item ${feature.id} with available assets ${feature.links.map(_.title).mkString("(", ", ", ")")}")
@@ -1139,22 +1204,37 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
         context.exists(c => SentinelXmlMetadataRasterSourceProvider.canProcess(c.definition)) ||
           SentinelXmlMetadataRasterSourceProvider.metadataBandNames.contains(bandName)
 
+      // A provider computing a band (e.g. angles from metadata) decides its placeholder cell type, so that a missing
+      // asset or soft error does not turn e.g. a float angle band into integer NoData.
+      def placeholderCellType(context: Option[BandContext], bandName: String): Option[CellType] =
+        rasterSourceProviderChain.view
+          .flatMap(_.placeholderCellType(bandName, feature, context.map(_.definition)))
+          .headOption
+
       // Band names come from the request rather than from the resolved asset: a requested metadata band
       // "granule_metadata##N" resolves to an asset whose band name omits the "##N" suffix.
-      val sources = NonEmptyList.fromListUnsafe(rasterSources.zip(bandContexts).zip(bandNames).toList)
+      val sources = NonEmptyList.fromListUnsafe(sourceEntries.toList)
         .map {
-          case ((Some(rasterSource), _), _) => rasterSource
-          case ((None, context), bandName) if isMetadataBand(context, bandName) =>
-            // A missing metadata asset or soft error must not turn an angle band's placeholder into integer NoData.
-            new NoDataRasterSource(FloatConstantNoDataCellType, gridExtent, targetExtent.crs)
-          case _ => NoDataRasterSource.instance(gridExtent, targetExtent.crs)
+          case SourceEntry(Some(rasterSource), _, _, _) => rasterSource
+          case SourceEntry(None, context, bandName, _) =>
+            val cellType = placeholderCellType(context, bandName).orElse {
+              if (isMetadataBand(context, bandName)) Some(FloatConstantNoDataCellType) else None
+            }
+            cellType match {
+              case Some(cellType) => new NoDataRasterSource(cellType, gridExtent, targetExtent.crs)
+              case None => NoDataRasterSource.instance(gridExtent, targetExtent.crs)
+            }
         }
 
       val attributes = Predef.Map("date" -> feature.nominalDate.toString)
+      val tracker = BatchJobMetadataTracker.tracker("")
+      // Sources can be serialized during partitioner construction, before the loader registers its counters.
+      if (softErrors) tracker.registerCounter(RasterTileLoader.SOFT_ERROR_MEGAPIXEL_COUNTER)
+      val executorTracker = tracker.executorView()
 
       def composite(sources: NonEmptyList[RasterSource], readFullTile: Boolean): RasterSource =
         new BandCompositeRasterSource(sources, targetExtent.crs, attributes, readFullTile = readFullTile,
-          predefinedExtent = predefinedExtent, softErrors = softErrors)
+          predefinedExtent = predefinedExtent, softErrors = softErrors, metadataTracker = Some(executorTracker))
 
       if (byLinkTitle && bandIndices.isEmpty) {
         val actualNumberOfBands = bandContexts.size
@@ -1278,35 +1358,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     }
 
     if (datacubeParams.getOrElse(new DataCubeParameters()).useNewFeatureExtentIntersection2) {
-      overlappingFeatures = overlappingFeatures.map(f => {
-        f.geometry match {
-          case None => f
-          case Some(geom) =>
-            var pp = ProjectedPolygons(geom, LatLng)
-            val fileIdPattern: Regex = "^.*_(\\d\\d)[^\\d]+_[^_]+_[^_]+$".r
-            f.id match {
-              case fileIdPattern(zone) => {
-                val crs = CRS.fromName("EPSG:326" + zone)
-
-                // The geom in the catalog does not take into account curvature.
-                // Doing a basic projection and a refined projection back fixes this.
-                pp = pp
-                  .safeReproject(crs, refine = false)
-                  .safeReproject(LatLng, refine = true)
-                  .splitPolygonsOnWrapPoint()
-
-                var ps = pp.getFlatMultiPolygon.polygons
-                // This collection has huge chunks of nodata in tiles around the antimeridian, causing artifacts.
-                // Remove the polygons that cross the line to mitigate this
-                if (zone == "60") ps = ps.filter(p => p.getCoordinate.x > 0)
-                if (zone == "01") ps = ps.filter(p => p.getCoordinate.x < 0)
-                pp = ProjectedPolygons(MultiPolygon(ps), LatLng)
-              }
-              case _ => logger.debug(s"${f.id} does not match UTM zone regex")
-            }
-            f.copy(geometry = Some(pp.getFlatMultiPolygon))
-        }
-      })
+      overlappingFeatures = overlappingFeatures.map(refineFeatureGeometry)
     }
 
     val reprojectedBoundingBox: ProjectedExtent = targetBoundingBox(boundingBox, layoutScheme)

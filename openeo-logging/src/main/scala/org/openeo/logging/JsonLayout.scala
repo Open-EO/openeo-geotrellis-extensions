@@ -7,7 +7,9 @@ object JsonLayout {
   private final val sparkPropagatablePrefix = "mdc."
   private def addPrefix(mdcKey: String): String = sparkPropagatablePrefix + mdcKey
 
+  // Audience: records are user-facing (at any level), except records marked DEVELOPER.
   final val USER: Marker = MarkerFactory.getMarker("USER_FACING")
+  final val DEVELOPER: Marker = MarkerFactory.getMarker("DEVELOPER")
 
   final val UserId = addPrefix("user_id")
   final val RequestId = addPrefix("req_id")

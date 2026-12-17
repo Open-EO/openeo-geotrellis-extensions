@@ -7,9 +7,10 @@ import geotrellis.raster.summary.Statistics
 import geotrellis.spark._
 import geotrellis.vector._
 import org.apache.spark.SparkContext
+import org.apache.spark.sql.DataFrame
 import org.apache.spark.storage.StorageLevel.MEMORY_AND_DISK_SER
 import org.openeo.geotrellis.aggregate_polygon.intern._
-import org.openeo.geotrellis.aggregate_polygon.{AggregatePolygonProcess, SparkAggregateScriptBuilder, intern}
+import org.openeo.geotrellis.aggregate_polygon.{AggregateOutputOptions, AggregatePolygonProcess, SparkAggregateScriptBuilder, intern}
 import org.slf4j.{Logger, LoggerFactory}
 
 import java.io.File
@@ -91,21 +92,68 @@ class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: St
   /**
    * Writes means to an UTF-8 encoded JSON file.
    */
-  def compute_generic_timeseries_from_datacube(scriptBuilder:SparkAggregateScriptBuilder, datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: ProjectedPolygons, output_file: String): Unit = {
-    val computeStatsGeotrellis = new AggregatePolygonProcess()
+  def compute_generic_timeseries_from_datacube(scriptBuilder:SparkAggregateScriptBuilder, datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: ProjectedPolygons, output_file: String): Unit =
+    compute_generic_timeseries_from_datacube(scriptBuilder, datacube, polygons, AggregateOutputOptions(output_file))
 
-    if(polygons.polygons.isEmpty) {
-      return //not a lot we can compute here
+  def compute_generic_timeseries_from_datacube(scriptBuilder: SparkAggregateScriptBuilder, datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: ProjectedPolygons, outputOptions: AggregateOutputOptions): Unit = {
+    val computeStatsGeotrellis = new AggregatePolygonProcess()
+    val bandCount = new OpenEOProcesses().RDDBandCount(datacube)
+
+    if (polygons.polygons.isEmpty) {
+      computeStatsGeotrellis.writeEmptyAggregateSpatial(scriptBuilder, datacube, bandCount, outputOptions)
+      return
     }
     val splitPolygons = splitOverlappingPolygons(polygons.polygons)
 
-    if(splitPolygons._1.isEmpty) {
-      return //happens when all polygons are empty
+    if (splitPolygons._1.isEmpty) {
+      computeStatsGeotrellis.writeEmptyAggregateSpatial(scriptBuilder, datacube, bandCount, outputOptions)
+      return
     }
 
-    val bandCount = new OpenEOProcesses().RDDBandCount(datacube)
-    computeStatsGeotrellis.aggregateSpatialGeneric(scriptBuilder, datacube.persist(MEMORY_AND_DISK_SER),splitPolygons, polygons.crs, bandCount,output_file)
+    computeStatsGeotrellis.aggregateSpatialGeneric(scriptBuilder, datacube.persist(MEMORY_AND_DISK_SER), splitPolygons, polygons.crs, bandCount, outputOptions)
+  }
 
+  /**
+   * @param output_format     "csv" or "parquet"
+   * @param output_filesystem "file" (local path) or "distributed" (path/URI on the Spark filesystem, e.g. s3a://...)
+   */
+  def compute_generic_timeseries_from_datacube(reducer: String, datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: ProjectedPolygons,
+                                               output_path: String, output_format: String, output_filesystem: String): Unit = {
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd(reducer, new util.HashMap[String, Object]())
+    compute_generic_timeseries_from_datacube(builder, datacube, polygons, AggregateOutputOptions(output_path, output_format, output_filesystem))
+  }
+
+  /**
+   * Variant for a reducer defined as process graph (as built by the Python driver's aggregate_spatial).
+   */
+  def compute_generic_timeseries_from_datacube(scriptBuilder: SparkAggregateScriptBuilder, datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: ProjectedPolygons,
+                                               output_path: String, output_format: String, output_filesystem: String): Unit =
+    compute_generic_timeseries_from_datacube(scriptBuilder, datacube, polygons, AggregateOutputOptions(output_path, output_format, output_filesystem))
+
+  /**
+   * In-memory variant for small results: returns a local DataFrame (date, feature_index, band columns),
+   * to be converted on the Python side (toPandas), without writing any output files.
+   */
+  def compute_generic_timeseries_dataframe_from_datacube(reducer: String, datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: ProjectedPolygons): DataFrame = {
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd(reducer, new util.HashMap[String, Object]())
+    compute_generic_timeseries_dataframe_from_datacube(builder, datacube, polygons)
+  }
+
+  def compute_generic_timeseries_dataframe_from_datacube(scriptBuilder: SparkAggregateScriptBuilder, datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: ProjectedPolygons): DataFrame = {
+    val computeStatsGeotrellis = new AggregatePolygonProcess()
+    val bandCount = new OpenEOProcesses().RDDBandCount(datacube)
+
+    if (polygons.polygons.isEmpty) {
+      return computeStatsGeotrellis.emptyAggregateSpatialDataFrame(scriptBuilder, datacube, bandCount)
+    }
+    val splitPolygons = splitOverlappingPolygons(polygons.polygons)
+    if (splitPolygons._1.isEmpty) {
+      return computeStatsGeotrellis.emptyAggregateSpatialDataFrame(scriptBuilder, datacube, bandCount)
+    }
+
+    computeStatsGeotrellis.aggregateSpatialGenericInMemory(scriptBuilder, datacube.persist(MEMORY_AND_DISK_SER), splitPolygons, polygons.crs, bandCount)
   }
 
   def compute_generic_timeseries_from_datacube(reducer: String, datacube: MultibandTileLayerRDD[SpaceTimeKey],
@@ -127,6 +175,61 @@ class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: St
       bandCount = new OpenEOProcesses().RDDBandCount(datacube), output_dir)
   }
 
+  /**
+   * @param output_format     "csv" or "parquet"
+   * @param output_filesystem "file" (local path) or "distributed" (path/URI on the Spark filesystem, e.g. s3a://...)
+   */
+  def compute_generic_timeseries_from_datacube(reducer: String, datacube: MultibandTileLayerRDD[SpaceTimeKey],
+                                               geometry_wkts: JList[String], geometries_srs: String,
+                                               output_path: String, output_format: String, output_filesystem: String): Unit = {
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd(reducer, new util.HashMap[String, Object])
+    compute_generic_timeseries_from_datacube(builder, datacube, geometry_wkts, geometries_srs,
+      AggregateOutputOptions(output_path, output_format, output_filesystem))
+  }
+
+  /**
+   * Variant for a reducer defined as process graph (as built by the Python driver's aggregate_spatial).
+   */
+  def compute_generic_timeseries_from_datacube(scriptBuilder: SparkAggregateScriptBuilder,
+                                               datacube: MultibandTileLayerRDD[SpaceTimeKey],
+                                               geometry_wkts: JList[String], geometries_srs: String,
+                                               output_path: String, output_format: String, output_filesystem: String): Unit =
+    compute_generic_timeseries_from_datacube(scriptBuilder, datacube, geometry_wkts, geometries_srs,
+      AggregateOutputOptions(output_path, output_format, output_filesystem))
+
+  def compute_generic_timeseries_from_datacube(scriptBuilder: SparkAggregateScriptBuilder,
+                                               datacube: MultibandTileLayerRDD[SpaceTimeKey],
+                                               geometry_wkts: JList[String], geometries_srs: String,
+                                               outputOptions: AggregateOutputOptions): Unit = {
+    val geometries = geometry_wkts.asScala.map(_.parseWKT()).toSeq
+    val geometriesCrs = CRS.fromName(geometries_srs)
+
+    new AggregatePolygonProcess().aggregateSpatialForGeometry(scriptBuilder, datacube, geometries, geometriesCrs,
+      bandCount = new OpenEOProcesses().RDDBandCount(datacube), outputOptions)
+  }
+
+  /**
+   * In-memory variant for small results: returns a local DataFrame (date, feature_index, band columns),
+   * to be converted on the Python side (toPandas), without writing any output files.
+   */
+  def compute_generic_timeseries_dataframe_from_datacube(reducer: String, datacube: MultibandTileLayerRDD[SpaceTimeKey],
+                                                         geometry_wkts: JList[String], geometries_srs: String): DataFrame = {
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd(reducer, new util.HashMap[String, Object])
+    compute_generic_timeseries_dataframe_from_datacube(builder, datacube, geometry_wkts, geometries_srs)
+  }
+
+  def compute_generic_timeseries_dataframe_from_datacube(scriptBuilder: SparkAggregateScriptBuilder,
+                                                         datacube: MultibandTileLayerRDD[SpaceTimeKey],
+                                                         geometry_wkts: JList[String], geometries_srs: String): DataFrame = {
+    val geometries = geometry_wkts.asScala.map(_.parseWKT()).toSeq
+    val geometriesCrs = CRS.fromName(geometries_srs)
+
+    new AggregatePolygonProcess().aggregateSpatialForGeometryInMemory(scriptBuilder, datacube, geometries, geometriesCrs,
+      bandCount = new OpenEOProcesses().RDDBandCount(datacube))
+  }
+
   def compute_generic_timeseries_from_spatial_datacube(reducer: String,
                                                        datacube: MultibandTileLayerRDD[SpatialKey],
                                                        geometry_wkts: JList[String], geometries_srs: String,
@@ -145,6 +248,63 @@ class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: St
 
     new AggregatePolygonProcess().aggregateSpatialForGeometryWithSpatialCube(scriptBuilder, datacube, geometries,
       geometriesCrs, bandCount = new OpenEOProcesses().RDDBandCount(datacube), output_dir)
+  }
+
+  /**
+   * @param output_format     "csv" or "parquet"
+   * @param output_filesystem "file" (local path) or "distributed" (path/URI on the Spark filesystem, e.g. s3a://...)
+   */
+  def compute_generic_timeseries_from_spatial_datacube(reducer: String,
+                                                       datacube: MultibandTileLayerRDD[SpatialKey],
+                                                       geometry_wkts: JList[String], geometries_srs: String,
+                                                       output_path: String, output_format: String, output_filesystem: String): Unit = {
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd(reducer, new util.HashMap[String, Object])
+    compute_generic_timeseries_from_spatial_datacube(builder, datacube, geometry_wkts, geometries_srs,
+      AggregateOutputOptions(output_path, output_format, output_filesystem))
+  }
+
+  /**
+   * Variant for a reducer defined as process graph (as built by the Python driver's aggregate_spatial).
+   */
+  def compute_generic_timeseries_from_spatial_datacube(scriptBuilder: SparkAggregateScriptBuilder,
+                                                       datacube: MultibandTileLayerRDD[SpatialKey],
+                                                       geometry_wkts: JList[String], geometries_srs: String,
+                                                       output_path: String, output_format: String, output_filesystem: String): Unit =
+    compute_generic_timeseries_from_spatial_datacube(scriptBuilder, datacube, geometry_wkts, geometries_srs,
+      AggregateOutputOptions(output_path, output_format, output_filesystem))
+
+  def compute_generic_timeseries_from_spatial_datacube(scriptBuilder: SparkAggregateScriptBuilder,
+                                                       datacube: MultibandTileLayerRDD[SpatialKey],
+                                                       geometry_wkts: JList[String], geometries_srs: String,
+                                                       outputOptions: AggregateOutputOptions): Unit = {
+    val geometries = geometry_wkts.asScala.map(_.parseWKT()).toSeq
+    val geometriesCrs = CRS.fromName(geometries_srs)
+
+    new AggregatePolygonProcess().aggregateSpatialForGeometryWithSpatialCube(scriptBuilder, datacube, geometries,
+      geometriesCrs, bandCount = new OpenEOProcesses().RDDBandCount(datacube), outputOptions)
+  }
+
+  /**
+   * In-memory variant for small results: returns a local DataFrame (feature_index, band columns),
+   * to be converted on the Python side (toPandas), without writing any output files.
+   */
+  def compute_generic_timeseries_dataframe_from_spatial_datacube(reducer: String,
+                                                                 datacube: MultibandTileLayerRDD[SpatialKey],
+                                                                 geometry_wkts: JList[String], geometries_srs: String): DataFrame = {
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd(reducer, new util.HashMap[String, Object])
+    compute_generic_timeseries_dataframe_from_spatial_datacube(builder, datacube, geometry_wkts, geometries_srs)
+  }
+
+  def compute_generic_timeseries_dataframe_from_spatial_datacube(scriptBuilder: SparkAggregateScriptBuilder,
+                                                                 datacube: MultibandTileLayerRDD[SpatialKey],
+                                                                 geometry_wkts: JList[String], geometries_srs: String): DataFrame = {
+    val geometries = geometry_wkts.asScala.map(_.parseWKT()).toSeq
+    val geometriesCrs = CRS.fromName(geometries_srs)
+
+    new AggregatePolygonProcess().aggregateSpatialForGeometryWithSpatialCubeInMemory(scriptBuilder, datacube, geometries,
+      geometriesCrs, bandCount = new OpenEOProcesses().RDDBandCount(datacube))
   }
 
   /**
@@ -192,9 +352,51 @@ class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: St
     reduce_spatial.reduceSpatiotemporalCube(cube, scriptBuilder, outputDir)
 
   //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatiotemporal_cube(cube: MultibandTileLayerRDD[SpaceTimeKey],
+                                         scriptBuilder: SparkAggregateScriptBuilder,
+                                         output_path: String, output_format: String, output_filesystem: String): Unit =
+    reduce_spatial.reduceSpatiotemporalCube(cube, scriptBuilder,
+      AggregateOutputOptions(output_path, output_format, output_filesystem))
+
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatiotemporal_cube(cube: MultibandTileLayerRDD[SpaceTimeKey],
+                                         scriptBuilder: SparkAggregateScriptBuilder,
+                                         outputOptions: AggregateOutputOptions): Unit =
+    reduce_spatial.reduceSpatiotemporalCube(cube, scriptBuilder, outputOptions)
+
+  /**
+   * In-memory variant: returns a local DataFrame (date and band/statistic columns),
+   * to be converted on the Python side (toPandas), without writing any output files.
+   */
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatiotemporal_cube_dataframe(cube: MultibandTileLayerRDD[SpaceTimeKey],
+                                                   scriptBuilder: SparkAggregateScriptBuilder): DataFrame =
+    reduce_spatial.reduceSpatiotemporalCubeInMemory(cube, scriptBuilder)
+
+  //noinspection ScalaUnusedSymbol
   def reduce_spatial_spatial_cube(cube: MultibandTileLayerRDD[SpatialKey], scriptBuilder: SparkAggregateScriptBuilder,
                                   outputDir: String): Unit =
     reduce_spatial.reduceSpatialCube(cube, scriptBuilder, outputDir)
+
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatial_cube(cube: MultibandTileLayerRDD[SpatialKey], scriptBuilder: SparkAggregateScriptBuilder,
+                                  output_path: String, output_format: String, output_filesystem: String): Unit =
+    reduce_spatial.reduceSpatialCube(cube, scriptBuilder,
+      AggregateOutputOptions(output_path, output_format, output_filesystem))
+
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatial_cube(cube: MultibandTileLayerRDD[SpatialKey], scriptBuilder: SparkAggregateScriptBuilder,
+                                  outputOptions: AggregateOutputOptions): Unit =
+    reduce_spatial.reduceSpatialCube(cube, scriptBuilder, outputOptions)
+
+  /**
+   * In-memory variant: returns a local DataFrame (band/statistic columns),
+   * to be converted on the Python side (toPandas), without writing any output files.
+   */
+  //noinspection ScalaUnusedSymbol
+  def reduce_spatial_spatial_cube_dataframe(cube: MultibandTileLayerRDD[SpatialKey],
+                                            scriptBuilder: SparkAggregateScriptBuilder): DataFrame =
+    reduce_spatial.reduceSpatialCubeInMemory(cube, scriptBuilder)
 
   private def sc: SparkContext = SparkContext.getOrCreate()
 

@@ -1,8 +1,10 @@
 package org.openeo.geotrellis.zarr
+import org.openeo.geotrellis.FormatOptions
+
 import java.util
 import scala.jdk.CollectionConverters._
 
-class ZarrOptions  extends Serializable {
+class ZarrOptions extends FormatOptions {
   var bandNames = Array.fill(1)("Undefined")
   var numberBands = 1
 

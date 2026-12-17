@@ -10,7 +10,7 @@
   },
   "audience": {
     "$resolver": "pattern",
-    "pattern": "%replace{%equals{%marker}{USER_FACING}{user}}{^(?!user$).*$}{developer}",
+    "pattern": "%replace{%replace{%marker}{^DEVELOPER$}{developer}}{^(?!developer$).*$}{user}",
     "stackTraceEnabled": false
   },
   "message": {

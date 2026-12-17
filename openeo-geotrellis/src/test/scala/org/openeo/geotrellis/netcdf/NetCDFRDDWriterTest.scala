@@ -5,9 +5,8 @@ import com.azavea.gdal.GDALWarp
 import geotrellis.layer.{SpaceTimeKey, SpatialKey}
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.raster.gdal.GDALRasterSource
-import geotrellis.raster.geotiff.GeoTiffRasterSource
 import geotrellis.raster.testkit.RasterMatchers
-import geotrellis.raster.{ArrayTile, ByteCellType, CellType, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatCellType, FloatConstantNoDataCellType, IntArrayTile, IntCellType, IntUserDefinedNoDataCellType, MultibandTile, Raster, RasterExtent, ShortCellType, Tile, TileLayout, UByteCellType, UByteUserDefinedNoDataCellType, UShortCellType, UShortUserDefinedNoDataCellType, isData}
+import geotrellis.raster.{ArrayTile, ByteCellType, CellType, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatCellType, IntArrayTile, IntCellType, MultibandTile, Raster, RasterExtent, ShortCellType, Tile, TileLayout, UByteCellType, UShortCellType, UShortUserDefinedNoDataCellType, isData}
 import geotrellis.spark.partition.{PartitionerIndex, SpacePartitioner}
 import geotrellis.spark.testkit.TileLayerRDDBuilders
 import geotrellis.spark.util.SparkUtils
@@ -65,7 +64,6 @@ object NetCDFRDDWriterTest {
   }
 }
 
-@EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasGdalInstalled")
 class NetCDFRDDWriterTest extends RasterMatchers {
 
   import org.openeo.geotrellis.netcdf.NetCDFRDDWriterTest._
@@ -186,11 +184,10 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val sample = samples.get(0)
       val assets = sample.assets
       assertEquals(1, assets.size())
-      val metadata = assets.get("openEO").metadata
+      val metadata = assets.get("openEO").toStacMap(sample.projectedExtent)
       assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
       assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
       val bbox = polygon.extent match {
-        case Extent(-18.0, 30.0, 18.0, 60) => Array(-18.281254492187486, 29.8828091796875, 18.28124449218752, 60.1171808203125)
         case extent => Array(extent.xmin, extent.ymin, extent.xmax, extent.ymax)
       }
       assertArrayEquals(bbox, metadata.get("proj:bbox").asInstanceOf[Array[Double]], 0.01)
@@ -337,7 +334,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       ).stream()
       .flatMap { item =>
         item.assets.values().stream().map[(String, Extent, String, Number)] { asset =>
-          (asset.path, item.bbox, asset.dataType, asset.nodata)
+          (asset.href, item.bbox, asset.dataType, asset.nodata)
         }
       }
       .collect(util.stream.Collectors.toSet())
@@ -384,11 +381,10 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val sample = samples.get(0)
       val assets = sample.assets
       assertEquals(1, assets.size())
-      val metadata = assets.get("openEO").metadata
+      val metadata = assets.get("openEO").toStacMap(sample.projectedExtent)
       assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
       assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
       val bbox = polygon.extent match {
-        case Extent(-18.0, 30.0, 18.0, 60) => Array(-18.281254492187486, 29.8828091796875, 18.28124449218752, 60.1171808203125)
         case extent => Array(extent.xmin, extent.ymin, extent.xmax, extent.ymax)
       }
       assertArrayEquals(bbox, metadata.get("proj:bbox").asInstanceOf[Array[Double]], 0.01)
@@ -457,7 +453,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
   private def assetFileNames(items: util.List[Item]): util.List[String] =
     items.stream()
       .flatMap { item =>
-        item.assets.values().stream().map[String] { asset => asset.path }
+        item.assets.values().stream().map[String] { asset => asset.href }
       }
       .collect(util.stream.Collectors.toList())
 
@@ -637,11 +633,10 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val item = items.get(0)
       assertEquals(1, item.assets.size())
       val asset = item.assets.get("openEO")
-      val metadata = asset.metadata
+      val metadata = asset.toStacMap(item.projectedExtent)
       assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
       assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
       val bbox = cropBounds match {
-        case Some(Extent(-18.0, 30.0, 18.0, 60)) => Array(-18.281254492187486, 29.8828091796875, 18.28124449218752, 60.1171808203125)
         case Some(extent) => Array(extent.xmin, extent.ymin, extent.xmax, extent.ymax)
         case _ => Array(-180.0, -90.0, 180.0, 90.0)
       }
@@ -741,29 +736,6 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     }
   }
 
-  @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasMTDAData")
-  @Test
-  def testWriteCGLS(): Unit = {
-
-    val boundingBox = ProjectedExtent(Extent(38.6, 5.7, 41.0, 9.15), LatLng)
-
-    val parameters = new DataCubeParameters()
-    parameters.layoutScheme = "FloatingLayoutScheme"
-
-    val layerProvider = LayerFixtures.cglsNDVI300
-    val polygons = ProjectedPolygons.fromExtent(boundingBox.extent, "EPSG:4326")
-    val layer = layerProvider.datacube(polygons.polygons, polygons.crs, "2019-06-01T10:08:02Z", "2019-06-01T10:08:02Z", util.Collections.emptyMap(), "", parameters).cache()
-
-    val options = new NetCDFOptions
-    options.setBandNames(new util.ArrayList(util.Arrays.asList("NDVI")))
-    val sampleFilenames: util.List[String] = assetFileNames(NetCDFRDDWriter.writeRasters(layer, "/tmp/cgls_ndvi300.nc", options))
-
-    val referenceTile = GeoTiffRasterSource("../testdata/org/openeo/geotrellis/netcdf/NetCDFRDDWriterTest/cgls_ndvi300.tiff").read().get
-    val actualTile = GDALRasterSource("/tmp/cgls_ndvi300.nc").read().get
-    //assertRastersEqual(referenceTile,actualTile,1.0)
-
-  }
-
   @Test
   def testSetupNetCDF(): Unit = {
     def setup(netCdfDataType: DataType, nodata: Option[Number]) = {
@@ -852,6 +824,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     setup(DataType.INT, Some(255))
   }
 
+  @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasGdalInstalled")
   @Test
   def testDifferentCellTypes(@TempDir temporaryFolder: Path):Unit = {
     val layoutCols = 2

@@ -8,6 +8,8 @@ import geotrellis.raster.Tile;
 import org.junit.jupiter.api.Test;
 import org.openeo.geotrellis.icor.LookupTable;
 
+import java.util.Arrays;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
 public class TestDoubleDownsampledBlockProcessor {
@@ -65,6 +67,32 @@ public class TestDoubleDownsampledBlockProcessor {
 
     }
 
+
+    @Test
+    public void missingAnglesDoNotBiasWaterVaporForValidNeighbors() {
+        double[] sza = new double[16];
+        double[] vza = new double[16];
+        double[] raa = new double[16];
+        // Three invalid pixels in the same 2x2 block as a valid pixel. Zero degrees is valid.
+        sza[1] = Double.NaN;
+        vza[4] = Double.NaN;
+        raa[5] = Double.NaN;
+        double[] data = new double[16];
+        Arrays.fill(data, 1.0);
+        Tile valid = new DoubleRawArrayTile(data, 4, 4);
+        MultibandTile input = new ArrayMultibandTile(new Tile[]{
+                new DoubleRawArrayTile(sza, 4, 4), new DoubleRawArrayTile(vza, 4, 4),
+                new DoubleRawArrayTile(raa, 4, 4), valid, valid, valid, valid
+        });
+
+        Tile cwv = new DoubleDownsampledBlockProcessor().computeDoubleBlocks(input, 1, 0.1, 0.33, Double.NaN, null,
+                (lut, s, v, r, dem, aot, wv, r0, r1, ozone, invalid) ->
+                        Double.isNaN(s) || Double.isNaN(v) || Double.isNaN(r) ? 0.9 : 0.3);
+
+        double[] expected = new double[16];
+        Arrays.fill(expected, 0.3);
+        assertArrayEquals(expected, cwv.toArrayDouble(), 1.e-6);
+    }
 
     @Test
     public void testWaterVaporCalculatorAverage() {

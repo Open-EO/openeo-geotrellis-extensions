@@ -1,0 +1,143 @@
+{
+  "type": "FeatureCollection",
+  "properties": {
+    "id": "c8b624d7-6018-534e-b8e2-b3a3055f9b4c",
+    "totalResults": null,
+    "exactCount": 0,
+    "startIndex": 1,
+    "itemsPerPage": 100,
+    "query": {
+      "originalFilters": {
+        "box": "4.121885891932736,51.382835297969464,4.217139584182687,51.44876676478758",
+        "status": "ONLINE",
+        "dataset": "ESA-DATASET",
+        "productType": "L2SP",
+        "startDate": "2022-01-17T00:00:00Z",
+        "completionDate": "2022-01-17T23:59:59.999999999Z",
+        "collection": "LANDSAT-8"
+      },
+      "appliedFilters": {
+        "box": "4.121885891932736,51.382835297969464,4.217139584182687,51.44876676478758",
+        "status": "ONLINE",
+        "dataset": "ESA-DATASET",
+        "productType": "L2SP",
+        "startDate": "2022-01-17T00:00:00Z",
+        "completionDate": "2022-01-17T23:59:59.999999999Z",
+        "collection": "LANDSAT-8"
+      },
+      "processingTime": 0.081014034
+    },
+    "links": [
+      {
+        "rel": "self",
+        "type": "application/json",
+        "title": "self",
+        "href": "https://catalogue.dataspace.copernicus.eu/resto/api/collections/Landsat8/search.json?box=4.121885891932736%2C51.382835297969464%2C4.217139584182687%2C51.44876676478758&sortParam=startDate&sortOrder=ascending&page=1&maxRecords=100&status=ONLINE&dataset=ESA-DATASET&productType=L2SP&startDate=2022-01-17T00%3A00%3A00Z&completionDate=2022-01-17T23%3A59%3A59.999999999Z"
+      },
+      {
+        "rel": "search",
+        "type": "application/opensearchdescription+xml",
+        "title": "OpenSearch Description Document",
+        "href": "https://catalogue.dataspace.copernicus.eu/resto/api/collections/Landsat8/describe.xml"
+      }
+    ]
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "id": "baa9ca13-99ff-56db-a8bf-00012b93f61b",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              1.81443,
+              52.76151
+            ],
+            [
+              1.86942,
+              50.6067
+            ],
+            [
+              5.21387,
+              50.59115
+            ],
+            [
+              5.32146,
+              52.74471
+            ],
+            [
+              1.81443,
+              52.76151
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "collection": "LANDSAT-8",
+        "status": "ONLINE",
+        "license": {
+          "licenseId": "unlicensed",
+          "hasToBeSigned": "never",
+          "grantedCountries": null,
+          "grantedOrganizationCountries": null,
+          "grantedFlags": null,
+          "viewService": "public",
+          "signatureQuota": -1,
+          "description": {
+            "shortName": "No license"
+          }
+        },
+        "productIdentifier": "/eodata/Landsat-8-ESA/OLI_TIRS/L2SP/2022/01/17/LC08_L2SP_199024_20220117_20220123_02_T1",
+        "parentIdentifier": null,
+        "title": "LC08_L2SP_199024_20220117_20220123_02_T1",
+        "description": "Landsat-8 was launched on 11 February 2013. The satellite is part of the long-running Landsat programme led by USGS and NASA and carries the Operational Land Imager (OLI) and the Thermal Infrared Sensor (TIRS). The Operational Land Imager (OLI), on board Landsat-8 measures in the VIS, NIR and SWIR portions of the spectrum. Its images have 15 m panchromatic and 30 m multi-spectral spatial resolutions along a 185 km wide swath, covering wide areas of the Earth’s landscape while providing sufficient resolution to distinguish features like urban centres, farms, forests and other land uses. The entire Earth falls within view once every 16 days due to Landsat-8’s near-polar orbit. The Thermal Infra-Red Sensor instrument, on board Landsat-8, is a thermal imager operating in pushbroom mode with two Infra-Red channels: 10.8 µm and 12 µm with 100 m spatial resolution [https://creodias.eu/eodata/landsat-8/].",
+        "organisationName": "ESA",
+        "startDate": "2022-01-17T10:40:14.836Z",
+        "completionDate": "2022-01-17T10:40:14.836Z",
+        "productType": "L2SP",
+        "processingLevel": "LEVEL2",
+        "platform": "LANDSAT-8",
+        "instrument": "OLI_TIRS",
+        "resolution": 0,
+        "sensorMode": "DEFAULT",
+        "orbitNumber": 0,
+        "quicklook": null,
+        "thumbnail": "https://catalogue.dataspace.copernicus.eu/get-object?path=/Landsat-8/OLI_TIRS/L2SP/2022/01/17/LC08_L2SP_199024_20220117_20220123_02_T1/LC08_L2SP_199024_20220117_20220123_02_T1_thumb_small.jpeg",
+        "updated": "2022-05-15T13:39:30.539Z",
+        "published": "2022-05-15T13:39:30.539Z",
+        "snowCover": 0,
+        "cloudCover": 39.0,
+        "gmlgeometry": "<gml:Polygon srsName=\"EPSG:4326\"><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>1.81443,52.76151 1.86942,50.6067 5.21387,50.59115 5.32146,52.74471 1.81443,52.76151</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs></gml:Polygon>",
+        "centroid": {
+          "type": "Point",
+          "coordinates": [
+            3.5548350965870203,
+            51.68453761754036
+          ]
+        },
+        "bands": 12,
+        "path": 199,
+        "row": 24,
+        "sunAzimuth": 161.65625497,
+        "sunElevation": 15.73443051,
+        "version": 0,
+        "services": {
+          "download": {
+            "url": "https://catalogue.dataspace.copernicus.eu/download/baa9ca13-99ff-56db-a8bf-00012b93f61b",
+            "mimeType": "application/octet-stream",
+            "size": 0
+          }
+        },
+        "links": [
+          {
+            "rel": "self",
+            "type": "application/json",
+            "title": "GeoJSON link for baa9ca13-99ff-56db-a8bf-00012b93f61b",
+            "href": "https://catalogue.dataspace.copernicus.eu/resto/collections/LANDSAT-8/baa9ca13-99ff-56db-a8bf-00012b93f61b.json"
+          }
+        ]
+      }
+    }
+  ]
+}

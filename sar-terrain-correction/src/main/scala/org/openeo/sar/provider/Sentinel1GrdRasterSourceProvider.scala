@@ -1,69 +1,59 @@
 package org.openeo.sar.provider
 
 import cats.data.NonEmptyList
-import com.github.benmanes.caffeine.cache.Caffeine
-import geotrellis.proj4.CRS
-import geotrellis.raster.geotiff.GeoTiffRasterSource
-import geotrellis.raster.{CellSize, GridExtent, RasterSource, StringName}
-import geotrellis.vector.Extent
+import geotrellis.proj4.LatLng
+import geotrellis.raster.{CellType, FloatConstantNoDataCellType, GridExtent, RasterSource, StringName}
 import org.openeo.geotrellis.layers.provider.{RasterSourceDefinition, RasterSourceProvider}
 import org.openeo.geotrellis.layers.raster_source.IndexedRasterSource
+import org.openeo.opensearch.OpenSearchResponses.Feature
+import org.openeo.sar.SarBands.isComputedBand
 import org.openeo.sar._
 import org.openeo.sar.backend.nativ.NativeBackend
 import org.openeo.sar.metadata.Polarisation
-import org.openeo.sar.provider.Sentinel1GrdRasterSourceProvider.{PolPattern, polarisationBandIndex, polarisationOfBandName, requestedPolarisation}
+import org.openeo.sar.provider.Sentinel1GrdRasterSourceProvider.{PolPattern, polarisationOfBandName, requestedPolarisation, sourceBandIndex}
 import org.openeo.sar.raster.S1GrdRasterSource
+import org.openeo.sar.stac.{PolarisationAssets, StacAssets}
 import org.slf4j.LoggerFactory
 
 import java.net.URI
-import java.util.concurrent.TimeUnit
 
 /** Recognises Sentinel-1 GRD measurement TIFF or SAFE paths and returns an
  *  [[S1GrdRasterSource]] that performs sigma0 calibration and terrain
  *  correction on-the-fly.
  *
- *  Scene-level state ([[SceneContext]]) is expensive (XML parsing, RasterSource
- *  construction).  We cache it in a Caffeine cache keyed by the SAFE root URI
- *  so that different calls for the same scene / different polarisations share
- *  the same context without redundant I/O.
+ *  Opening a scene (STAC item, annotation XML parsing, DEM search, RasterSource
+ *  construction) is deferred until the returned source is first read, so that it
+ *  happens once per scene on the executor (data is grouped by product) rather than
+ *  on the driver, and is not serialized into shuffles.  Only a light [[SceneSpec]]
+ *  is carried by the source.
  *
  *  @param processor              pre-configured [[TerrainCorrectionProcessor]].
  *                                Callers can inject any backend, DEM and geoid.
- *  @param sceneContextCacheSize  max number of scenes to keep in the cache.
  * */
 class Sentinel1GrdRasterSourceProvider(
   val processor: TerrainCorrectionProcessor,
-  val processingConfig: SarProcessingConfig = SarProcessingConfig.default,
-  val sceneContextCacheSize: Int = 16
+  val processingConfig: SarProcessingConfig = SarProcessingConfig.default
 ) extends RasterSourceProvider {
 
   private val logger = LoggerFactory.getLogger(getClass)
-
-  // Cache SceneContext keyed by SAFE-root URI + CRS + CellSize to avoid
-  // re-parsing annotation XML / re-opening RasterSources for every band.
-  private val sceneCache = Caffeine.newBuilder()
-    .maximumSize(sceneContextCacheSize)
-    .expireAfterAccess(30, TimeUnit.MINUTES)
-    .build[SceneCacheKey, SceneContext]()
 
   // ---- RasterSourceProvider contract ----------------------------------------
 
   override def canProcess(definition: RasterSourceDefinition): Boolean = {
     val path = definition.dataPath
-    logger.debug(s"Checking if Sentinel1GrdRasterSourceProvider can process $path")
-    isS1GrdMeasurementTiff(path) || isS1SafePath(path) || isS1GrdStacItem(definition)
+    logger.debug(s"sar_backscatter: checking if Sentinel1GrdRasterSourceProvider can process $path")
+    isS1GrdMeasurementTiff(path) || isS1SafePath(path) || isS1GrdProductAnnotation(definition) ||
+      isS1GrdStacItem(definition.feature)
   }
 
   override def rasterSource(definition: RasterSourceDefinition): RasterSource = {
-    val (scene, safeRoot, crs, cellSize) = openScene(definition, requestedPolarisation(definition).toSeq)
-    val ge = GridExtent[Long](definition.targetExtent.extent, cellSize)
-    // The scene source carries all polarisations: select the one this definition refers to.
-    val bandIndex = polarisationBandIndex(definition, scene.polarisations, safeRoot)
+    val (spec, safeRoot) = sceneSpec(definition, requestedPolarisation(definition).toSeq)
+    val ge = GridExtent[Long](definition.targetExtent.extent, spec.cellSize)
+    // The scene source carries all polarisations and computed bands: select the one this definition refers to.
+    val bandIndex = sourceBandIndex(definition, spec.config)
 
-    IndexedRasterSource(new S1GrdRasterSource(scene, processor, ge, crs, StringName(safeRoot.toString)), bandIndex)
+    IndexedRasterSource(new S1GrdRasterSource(spec, processor, ge, spec.crs, StringName(safeRoot.toString)), bandIndex)
   }
-
-
 
   /** Serves all requested polarisation bands of one feature from a single [[S1GrdRasterSource]]: the
    *  scene (orbit/LUTs/RasterSources) is opened once and shared, and terrain correction for all
@@ -71,28 +61,28 @@ class Sentinel1GrdRasterSourceProvider(
   override def multibandRasterSource(definitions: NonEmptyList[RasterSourceDefinition]): Option[(RasterSource, Seq[Int])] = {
     // All definitions belong to the same feature/target extent (see FileLayerProvider), so scene state
     // (and hence the polarisation ordering used to open it) can be derived from any single one of them.
-    val (scene, safeRoot, crs, cellSize) = openScene(definitions.head, definitions.toList.flatMap(requestedPolarisation))
-    val ge = GridExtent[Long](definitions.head.targetExtent.extent, cellSize)
-    val source: RasterSource = new S1GrdRasterSource(scene, processor, ge, crs, StringName(safeRoot.toString))
+    val (spec, safeRoot) = sceneSpec(definitions.head, definitions.toList.flatMap(requestedPolarisation))
+    val ge = GridExtent[Long](definitions.head.targetExtent.extent, spec.cellSize)
+    val source: RasterSource = new S1GrdRasterSource(spec, processor, ge, spec.crs, StringName(safeRoot.toString))
 
-    val bandIndices = definitions.toList.map { definition =>
-      polarisationBandIndex(definition, scene.polarisations, safeRoot)
-    }
+    val bandIndices = definitions.toList.map(sourceBandIndex(_, spec.config))
 
     Some((source, bandIndices))
   }
 
-  /** Opens (or retrieves from cache) the [[SceneContext]] backing `definition`, alongside the SAFE
-   *  root/CRS/cellSize used to key it. Shared by `rasterSource` and `multibandRasterSource` so that a
-   *  scene opened for one band is reused for the others (both via the cache, and, in the latter case,
-   *  by construction - one open serves every requested polarisation). */
-  private def openScene(definition: RasterSourceDefinition,
-                        requestedPolarisations: Seq[Polarisation]): (SceneContext, URI, CRS, CellSize) = {
-    val crs      = definition.targetExtent.crs
-    val cellSize = definition.theResolution
+  /** Computed bands (`mask`, `local_incidence_angle`, ...) are float, like the backscatter itself. */
+  override def placeholderCellType(bandName: String, feature: Feature,
+                                   definition: Option[RasterSourceDefinition]): Option[CellType] =
+    if (isComputedBand(bandName) && (definition.exists(canProcess) || isS1GrdStacItem(feature)))
+      Some(FloatConstantNoDataCellType)
+    else None
 
+  /** Describes the scene backing `definition`, plus its SAFE root, without any I/O: the scene itself
+   *  (annotation XML, DEM search, RasterSources) is only opened when the source is first read, on the
+   *  executor, so that none of it is built on the driver or serialized into shuffles. */
+  private def sceneSpec(definition: RasterSourceDefinition,
+                        requestedPolarisations: Seq[Polarisation]): (SceneSpec, URI) = {
     val safeRoot: URI = deriveSafeRoot(definition)
-    val stacItemUrl: Option[URI] = definition.feature.selfUrl
 
     // Per-request `sar_backscatter` arguments (openEO process graph), if any, override the
     // provider-level default processing config.
@@ -102,22 +92,19 @@ class Sentinel1GrdRasterSourceProvider(
         .collect { case sarArgs: SarBackscatterParameters => sarArgs }
         .map(_.toSarProcessingConfig(processingConfig))
         .getOrElse(processingConfig)
+        .copy(softErrors = definition.softErrors)
 
-    val cacheKey = SceneCacheKey(safeRoot, crs, cellSize, effectiveProcessingConfig)
+    // All scenes of a load share the target extent: one DEM catalog search serves all of them.
+    val demSearchExtent = definition.targetExtent.reproject(LatLng)
+    val pols = derivePolarisations(definition, requestedPolarisations)
 
-    val scene = sceneCache.get(cacheKey, (_: SceneCacheKey) => {
-      val pols = derivePolarisations(definition, requestedPolarisations)
-      logger.info(s"Opening SAR scene $safeRoot, pols=${pols.map(_.code).mkString(",")}, crs=$crs, cellSize=$cellSize")
+    // Prefer the asset links already present in the feature; fall back to loading the STAC item.
+    val linkAssets = assetsFromLinks(definition, pols)
+    val sceneUrl: URI = definition.feature.selfUrl.orElse(linkAssets.map(_ => safeRoot))
+      .getOrElse(unsupportedWithoutStacItem(safeRoot))
 
-      stacItemUrl match {
-        case Some(url) =>
-          processor.openScene(url, cellSize, crs, pols, effectiveProcessingConfig)
-        case None =>
-          openSceneFromSafeRoot(safeRoot, pols, cellSize, crs)
-      }
-    })
-
-    (scene, safeRoot, crs, cellSize)
+    (SceneSpec(sceneUrl, pols, effectiveProcessingConfig, Some(demSearchExtent),
+      definition.theResolution, definition.targetExtent.crs, linkAssets), safeRoot)
   }
 
   // ---- helpers ---------------------------------------------------------------
@@ -125,22 +112,37 @@ class Sentinel1GrdRasterSourceProvider(
   private val S1MeasurementPattern =
     """(?i).*/measurement/s1[a-z0-9_-]+-(vv|vh|hh|hv)-[a-z0-9_-]+\.tiff?$""".r
 
+  private val S1GrdProductTitle = """(?i)schema-product-(vv|vh|hh|hv)""".r
+
   private val S1GrdPattern =
     """(?i).*(S1[AB]_IW_GRD|S1[A-Z]_IW_GRDH|S1[A-Z]_EW_GRDM|s1[a-z0-9]_iw_grd[a-z]?).*\.SAFE/?$""".r
 
   private def isS1GrdMeasurementTiff(path: String): Boolean =
     S1MeasurementPattern.matches(path)
 
+  /** Computed bands are declared on a product annotation XML link, not on a measurement TIFF. This
+   *  recognizes that contract from the link and companion calibration/noise assets, even when the
+   *  STAC collection id is absent or custom. */
+  private def isS1GrdProductAnnotation(definition: RasterSourceDefinition): Boolean = {
+     val annotationPath = Option(definition.link.href.getPath).getOrElse("").toLowerCase
+     val isAnnotationXml = annotationPath.contains("/annotation/") && annotationPath.endsWith(".xml")
+    val isProductLink = definition.link.title.exists(title => S1GrdProductTitle.matches(title))
+    val titles = definition.feature.links.flatMap(_.title.map(_.toLowerCase))
+    isAnnotationXml && isProductLink &&
+      titles.exists(_.startsWith("schema-calibration")) &&
+      titles.exists(_.startsWith("schema-noise"))
+  }
+
   private def isS1SafePath(path: String): Boolean =
     S1GrdPattern.matches(path)
 
-  private def isS1GrdStacItem(definition: RasterSourceDefinition): Boolean = {
-    val collectionId = definition.feature.collectionId
+  private def isS1GrdStacItem(feature: Feature): Boolean = {
+    val collectionId = feature.collectionId
     if (collectionId == null) return false
     val cid = collectionId.toLowerCase
     val isSentinel1 = cid.contains("sentinel-1") || cid.contains("sentinel1")
     // Only raw GRD items carry calibration and noise annotations; processed products (e.g. sentinel-1-rtc) do not.
-    val titles = definition.feature.links.flatMap(_.title.map(_.toLowerCase))
+    val titles = feature.links.flatMap(_.title.map(_.toLowerCase))
     isSentinel1 &&
     titles.exists(_.startsWith("schema-calibration")) &&
     titles.exists(_.startsWith("schema-noise"))
@@ -173,23 +175,43 @@ class Sentinel1GrdRasterSourceProvider(
       .flatMap(polarisationOfBandName)
       .distinct
 
-    if (fromHrefs.nonEmpty) fromHrefs.sorted.map(Polarisation.parse)
+    if (fromHrefs.nonEmpty) fromHrefs.sorted.map(Polarisation.parse).toSeq
     else if (fromBandNames.nonEmpty) fromBandNames.sortBy(_.code)
     else if (requestedPolarisations.nonEmpty) requestedPolarisations.distinct.sortBy(_.code)
     else Seq(Polarisation.VV)
   }
 
-  /** Open a scene when no STAC item URL is available.
-   *  Currently requires a STAC item URL — throws otherwise. */
-  private def openSceneFromSafeRoot(safeRoot: URI,
-                                    pols: Seq[Polarisation],
-                                    cellSize: CellSize,
-                                    crs: CRS): SceneContext = {
+  /** Resolves the per-polarisation assets from the feature's links, by their standardized titles
+   *  (`vv`, `schema-product-vv`, `schema-calibration-vv`, `schema-noise-vv`, ...). None if any is missing
+   *  or the feature bbox is not in WGS84, in which case the STAC item has to be loaded. */
+  private def assetsFromLinks(definition: RasterSourceDefinition, pols: Seq[Polarisation]): Option[StacAssets] = {
+    val feature = definition.feature
+    val byTitle = feature.links.flatMap(l => l.title.map(_.toLowerCase -> l.href)).toMap
+
+    val perPol = pols.map { pol =>
+      val code = pol.code.toLowerCase
+      for {
+        measurement <- byTitle.get(code)
+        product <- byTitle.get(s"schema-product-$code")
+        calibration <- byTitle.get(s"schema-calibration-$code")
+        noise <- byTitle.get(s"schema-noise-$code")
+      } yield pol.code -> PolarisationAssets(measurement, product, calibration, noise)
+    }
+
+    if (perPol.nonEmpty && perPol.forall(_.isDefined) && feature.crs.forall(_ == LatLng)) {
+      val bbox = feature.bbox
+      Some(StacAssets(perPol.flatten.toMap, (bbox.xmin, bbox.ymin, bbox.xmax, bbox.ymax)))
+    } else {
+      logger.debug(s"sar_backscatter: feature ${feature.id} lacks complete asset links, falling back to its STAC item")
+      None
+    }
+  }
+
+  private def unsupportedWithoutStacItem(safeRoot: URI): Nothing =
     throw new UnsupportedOperationException(
-      s"Cannot open SAR scene from SAFE root without a STAC item URL. " +
+      s"sar_backscatter: cannot open SAR scene from SAFE root without a STAC item URL. " +
       s"Ensure the OpenSearch feature has a selfUrl pointing to the STAC item. " +
       s"SAFE root: $safeRoot")
-  }
 }
 
 object Sentinel1GrdRasterSourceProvider {
@@ -210,74 +232,78 @@ object Sentinel1GrdRasterSourceProvider {
       .orElse(assetBandNames.flatMap(_.lift(bandIndex)).flatMap(polarisationOfBandName))
 
   private def requestedPolarisation(definition: RasterSourceDefinition): Option[Polarisation] =
-    requestedPolarisation(definition.dataPath, definition.bandName, definition.link.bandNames, definition.bandIndex)
+    if (computedBandName(definition).isDefined) None
+    else requestedPolarisation(definition.dataPath, definition.bandName, definition.link.bandNames, definition.bandIndex)
 
-  /** Index of the band within a scene source (one band per polarisation, in `scenePolarisations` order)
-   *  that holds the requested polarisation. Fails rather than guessing, so that a request for one
-   *  polarisation can never silently be served another polarisation's data. */
-  private[provider] def polarisationBandIndex(requested: Option[Polarisation], description: => String,
-                                              scenePolarisations: Seq[Polarisation], safeRoot: URI): Int = {
-    val pol = requested.getOrElse(throw new IllegalArgumentException(
-      s"Cannot determine the polarisation of $description (scene $safeRoot): neither the path nor the band metadata identify one"))
-    val index = scenePolarisations.indexOf(pol)
-    if (index < 0) throw new IllegalStateException(
-      s"Polarisation ${pol.code} of $description is not available in scene $safeRoot " +
-        s"(pols=${scenePolarisations.map(_.code).mkString(",")})")
-    index
-  }
+  /** The openEO `sar_backscatter` name of the computed band (e.g. `mask`, see [[SarBands.ComputedBandNames]])
+   *  a definition refers to, if any: the requested band name, otherwise the asset's own name for band `bandIndex`.
+   *  Such bands are declared on a `schema-product-*` annotation XML link, whose path can not identify them. */
+  private[provider] def computedBandName(bandName: String, assetBandNames: Option[Seq[String]], bandIndex: Int): Option[String] =
+    Option(bandName).filter(isComputedBand)
+      .orElse(assetBandNames.flatMap(_.lift(bandIndex)).filter(isComputedBand))
 
-  private def polarisationBandIndex(definition: RasterSourceDefinition, scenePolarisations: Seq[Polarisation], safeRoot: URI): Int =
-    polarisationBandIndex(requestedPolarisation(definition), s"${definition.dataPath} (band ${definition.bandName})",
-      scenePolarisations, safeRoot)
+  private def computedBandName(definition: RasterSourceDefinition): Option[String] =
+    computedBandName(definition.bandName, definition.link.bandNames, definition.bandIndex)
 
-  /** Convenience factory: NativeBackend + Copernicus DEM (COG via HTTPS). */
-  def withCopernicusDem(
+  /** Index, in the fixed layout of [[SarBands]], of the band a definition refers to. Computed bands are resolved
+   *  first: the path of the link declaring them (e.g. `.../annotation/s1a-iw-grd-vv-...xml`) names a polarisation
+   *  too. Fails rather than guessing, and on computed bands not enabled by `config`. */
+  private[provider] def sourceBandIndex(dataPath: String, bandName: String, assetBandNames: Option[Seq[String]],
+                                        bandIndex: Int, config: SarProcessingConfig): Int =
+    computedBandName(bandName, assetBandNames, bandIndex) match {
+      case Some(computed) =>
+        val index = SarBands.indexOf(computed).get
+        if (SarBands.backendIndex(index, Seq.empty, config).isEmpty) throw new IllegalArgumentException(
+          s"sar_backscatter: band $computed was requested but is not enabled by the processing parameters")
+        index
+      case None =>
+        val pol = requestedPolarisation(dataPath, bandName, assetBandNames, bandIndex).getOrElse(
+          throw new IllegalArgumentException(s"sar_backscatter: cannot determine the polarisation of $dataPath " +
+            s"(band $bandName): neither the path nor the band metadata identify one"))
+        SarBands.indexOf(pol)
+    }
+
+  private def sourceBandIndex(definition: RasterSourceDefinition, config: SarProcessingConfig): Int =
+    sourceBandIndex(definition.dataPath, definition.bandName, definition.link.bandNames, definition.bandIndex, config)
+
+  /** Convenience factory: NativeBackend with the given geoid, or bundled EGM96 when absent; the DEM follows the `elevation_model` of the
+   *  processing config (see [[org.openeo.sar.dem.ElevationModel]]). */
+  def withGeoid(
     geoidTiffUri: Option[URI] = None,
     config: SarProcessingConfig = SarProcessingConfig.default
   ): Sentinel1GrdRasterSourceProvider = {
-    val demFactory: Extent => RasterSource = extent => {
-      val lon0 = math.floor(extent.xmin).toInt
-      val lat0 = math.floor(extent.ymin).toInt
-      val lon1 = math.ceil(extent.xmax).toInt
-      val lat1 = math.ceil(extent.ymax).toInt
-      val urls = for {
-        lat <- lat0 until lat1
-        lon <- lon0 until lon1
-        latStr = f"${if (lat >= 0) "N" else "S"}${math.abs(lat)}%02d"
-        lonStr = f"${if (lon >= 0) "E" else "W"}${math.abs(lon)}%03d"
-        url = s"s3://eodata/auxdata/CopDEM_COG/copernicus-dem-30m/Copernicus_DSM_COG_10_${latStr}_00_${lonStr}_00_DEM/Copernicus_DSM_COG_10_${latStr}_00_${lonStr}_00_DEM.tif"
-      } yield url
-      urls.map(GeoTiffRasterSource(_)).head
-    }
-
-    val processor = geoidTiffUri match {
-      case Some(g) => TerrainCorrectionProcessor.withDemAndGeoid(new NativeBackend, demFactory, g)
-      case None    => new TerrainCorrectionProcessor(new NativeBackend, demFactory)
-    }
+    val processor = new TerrainCorrectionProcessor(
+      new NativeBackend,
+      geoidTiffUri.map(TerrainCorrectionProcessor.geoidFromTiff)
+        .orElse(Some(TerrainCorrectionProcessor.defaultGeoidSourceFactory))
+    )
     new Sentinel1GrdRasterSourceProvider(processor, config)
   }
 }
 
 /** Default no-arg service provider loaded via [[java.util.ServiceLoader]].
- *  Uses [[NativeBackend]] and Copernicus 30 m DEM tiles from CDSE S3.
+ *  Uses [[NativeBackend]]; the DEM is selected per request with the `elevation_model` argument of
+ *  `sar_backscatter` (e.g. `COPERNICUS_30`, or a STAC collection URL), no DEM if absent.
  *
  *  Environment variable overrides:
- *    S1_GEOID_TIFF_URI      – URI of a geoid undulation GeoTIFF (optional)
  *    S1_NORMALIZATION       – "sigma0" (default) or "gamma0rtc"
- *    S1_SHADOW_LAYOVER_MASK – "true" to add shadow/layover band */
+ *    S1_SHADOW_LAYOVER_MASK – "true" to add shadow/layover band
+ *    S1_RTC_ALGORITHM       – default RTC algorithm for gamma0rtc: "auto" (default), "angle" or "bilinear_distribution";
+ *                             overridden by the `rtc_algorithm` option of `sar_backscatter`
+ *    S1_MAX_TILE_MEMORY_MB  – Java heap budget (MB) for the working memory of one tile computation (default 512):
+ *                             larger tiles are computed in blocks that stay within it */
 class DefaultSentinel1GrdRasterSourceProvider
   extends Sentinel1GrdRasterSourceProvider(
-    processor = {
-      val geoidUri = Option(System.getenv("S1_GEOID_TIFF_URI")).map(URI.create)
-      Sentinel1GrdRasterSourceProvider.withCopernicusDem(geoidUri).processor
-    },
+    processor = new TerrainCorrectionProcessor(new NativeBackend(
+      Option(System.getenv("S1_MAX_TILE_MEMORY_MB")).map(_.trim.toLong * 1024 * 1024)
+        .getOrElse(NativeBackend.DefaultMaxWorkingMemoryBytes))),
     processingConfig = {
       val norm = Option(System.getenv("S1_NORMALIZATION")).map(_.toLowerCase) match {
         case Some("gamma0rtc") => BackscatterNormalization.Gamma0RTC
         case _                 => BackscatterNormalization.Sigma0
       }
       val shadow = Option(System.getenv("S1_SHADOW_LAYOVER_MASK")).exists(_.equalsIgnoreCase("true"))
-      SarProcessingConfig(norm, shadow)
+      val rtcAlgorithm = Option(System.getenv("S1_RTC_ALGORITHM")).map(RtcAlgorithm.parse).getOrElse(RtcAlgorithm.Auto)
+      SarProcessingConfig(norm, shadow, rtcAlgorithm = rtcAlgorithm)
     }
   )
-private final case class SceneCacheKey(safeRoot: URI, crs: CRS, cellSize: CellSize, config: SarProcessingConfig)

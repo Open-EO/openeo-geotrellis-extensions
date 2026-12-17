@@ -6,14 +6,16 @@ import geotrellis.spark.{ContextRDD, MultibandTileLayerRDD}
 import geotrellis.spark.testkit.TileLayerRDDBuilders
 import geotrellis.spark.util.SparkUtils
 import org.apache.spark._
-import org.junit.jupiter.api.Assertions.assertEquals
+import org.apache.spark.sql.SparkSession
+import org.junit.jupiter.api.Assertions.{assertEquals, assertThrows, assertTrue}
 import org.junit.jupiter.api.io.TempDir
-import org.junit.jupiter.api.{AfterAll, BeforeAll}
+import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.{Arguments, MethodSource}
-import org.openeo.geotrellis.aggregate_polygon.SparkAggregateScriptBuilder
+import org.openeo.geotrellis.aggregate_polygon.{AggregateOutputOptions, SparkAggregateScriptBuilder}
 
-import java.nio.file.Path
+import java.nio.file.{Files, Path}
+import java.sql.Timestamp
 import java.time.{LocalDate, ZoneOffset, ZonedDateTime}
 import java.util
 import java.util.stream.{Stream => JStream}
@@ -115,6 +117,132 @@ class ReduceSpatialTest extends TileLayerRDDBuilders {
 
     assertEquals(expectedTimestamp0BandValues, linesSortedByDate.head.split(",").toSeq.drop(1).map(_.toDouble))
     assertEquals(expectedTimestamp1BandValues, linesSortedByDate.last.split(",").toSeq.drop(1).map(_.toDouble))
+  }
+
+  @Test
+  def reduceSpatialDataCubeParquetAndDistributed(@TempDir tempDir: Path): Unit = {
+    val spatialCube = createMultibandTileLayerRDD(sc, multibandTile, tileLayout)
+    val adapter = new ComputeStatsGeotrellisAdapter()
+    val spark = SparkSession.builder().getOrCreate()
+
+    val localParquetDir = tempDir.resolve("local_parquet")
+    adapter.reduce_spatial_spatial_cube(
+      spatialCube,
+      scriptBuilder("mean"),
+      localParquetDir.toString,
+      AggregateOutputOptions.PARQUET,
+      AggregateOutputOptions.FILE
+    )
+    assertTrue(Files.list(localParquetDir).toScala(Seq).exists(_.toString.endsWith(".parquet")))
+    val localRow = spark.read.parquet(localParquetDir.toUri.toString).collect().head
+    assertEquals(3.0, localRow.getDouble(0), 1e-6)
+    assertEquals(7.5, localRow.getDouble(1), 1e-6)
+
+    val distParquetDir = tempDir.resolve("dist_parquet")
+    adapter.reduce_spatial_spatial_cube(
+      spatialCube,
+      scriptBuilder("sum"),
+      distParquetDir.toUri.toString,
+      AggregateOutputOptions.PARQUET,
+      AggregateOutputOptions.DISTRIBUTED
+    )
+    val distRow = spark.read.parquet(distParquetDir.toUri.toString).collect().head
+    assertEquals(27L, distRow.getLong(0))
+    assertEquals(90L, distRow.getLong(1))
+
+    val distCsvDir = tempDir.resolve("dist_csv")
+    adapter.reduce_spatial_spatial_cube(
+      spatialCube,
+      scriptBuilder("max"),
+      distCsvDir.toUri.toString,
+      AggregateOutputOptions.CSV,
+      AggregateOutputOptions.DISTRIBUTED
+    )
+    val Seq(csvLine) = csvLines(distCsvDir)
+    assertEquals(Seq(5.0, 9.0), csvLine.split(",").toSeq.map(_.toDouble))
+  }
+
+  @Test
+  def reduceSpatiotemporalDataCubeParquetAndDistributed(@TempDir tempDir: Path): Unit = {
+    val timestamp0 = LocalDate.of(1981, 4, 24).atStartOfDay(ZoneOffset.UTC)
+    val timestamp1 = timestamp0.plusDays(1)
+    val spaceTimeCube = this.spaceTimeCube(timestamp0, timestamp1)
+    val adapter = new ComputeStatsGeotrellisAdapter()
+    val spark = SparkSession.builder().getOrCreate()
+
+    val localParquetDir = tempDir.resolve("local_parquet")
+    adapter.reduce_spatial_spatiotemporal_cube(
+      spaceTimeCube,
+      scriptBuilder("mean"),
+      localParquetDir.toString,
+      AggregateOutputOptions.PARQUET,
+      AggregateOutputOptions.FILE
+    )
+    assertTrue(Files.list(localParquetDir).toScala(Seq).exists(_.toString.endsWith(".parquet")))
+    val localRows = spark.read.parquet(localParquetDir.toUri.toString).orderBy("date").collect()
+    assertEquals(2, localRows.length)
+    assertEquals(Timestamp.from(timestamp0.toInstant), localRows(0).getTimestamp(0))
+    assertEquals(3.0, localRows(0).getDouble(1), 1e-6)
+    assertEquals(7.5, localRows(0).getDouble(2), 1e-6)
+    assertEquals(Timestamp.from(timestamp1.toInstant), localRows(1).getTimestamp(0))
+    assertEquals(4.0, localRows(1).getDouble(1), 1e-6)
+    assertEquals(8.5, localRows(1).getDouble(2), 1e-6)
+
+    val distParquetDir = tempDir.resolve("dist_parquet")
+    adapter.reduce_spatial_spatiotemporal_cube(
+      spaceTimeCube,
+      scriptBuilder("min"),
+      AggregateOutputOptions(distParquetDir.toUri.toString, AggregateOutputOptions.PARQUET, AggregateOutputOptions.DISTRIBUTED)
+    )
+    val distRows = spark.read.parquet(distParquetDir.toUri.toString).orderBy("date").collect()
+    assertEquals(2, distRows.length)
+    assertEquals(1, distRows(0).getInt(1))
+    assertEquals(6, distRows(0).getInt(2))
+    assertEquals(2, distRows(1).getInt(1))
+    assertEquals(7, distRows(1).getInt(2))
+  }
+
+  @Test
+  def reduceSpatialDataCubeInMemory(): Unit = {
+    val spatialCube = createMultibandTileLayerRDD(sc, multibandTile, tileLayout)
+    val adapter = new ComputeStatsGeotrellisAdapter()
+
+    val df = adapter.reduce_spatial_spatial_cube_dataframe(spatialCube, scriptBuilder("mean"))
+    val rows = df.collect()
+    assertEquals(1, rows.length)
+    assertEquals(3.0, rows(0).getDouble(0), 1e-6)
+    assertEquals(7.5, rows(0).getDouble(1), 1e-6)
+  }
+
+  @Test
+  def reduceSpatiotemporalDataCubeInMemory(): Unit = {
+    val timestamp0 = LocalDate.of(1981, 4, 24).atStartOfDay(ZoneOffset.UTC)
+    val timestamp1 = timestamp0.plusDays(1)
+    val spaceTimeCube = this.spaceTimeCube(timestamp0, timestamp1)
+    val adapter = new ComputeStatsGeotrellisAdapter()
+
+    val df = adapter.reduce_spatial_spatiotemporal_cube_dataframe(spaceTimeCube, scriptBuilder("mean"))
+    val rows = df.orderBy("date").collect()
+    assertEquals(2, rows.length)
+    assertEquals(Timestamp.from(timestamp0.toInstant), rows(0).getTimestamp(0))
+    assertEquals(3.0, rows(0).getDouble(1), 1e-6)
+    assertEquals(7.5, rows(0).getDouble(2), 1e-6)
+    assertEquals(Timestamp.from(timestamp1.toInstant), rows(1).getTimestamp(0))
+    assertEquals(4.0, rows(1).getDouble(1), 1e-6)
+    assertEquals(8.5, rows(1).getDouble(2), 1e-6)
+  }
+
+  @Test
+  def reduceSpatialRejectsUnsupportedOutputOptions(@TempDir tempDir: Path): Unit = {
+    val spatialCube = createMultibandTileLayerRDD(sc, multibandTile, tileLayout)
+    val adapter = new ComputeStatsGeotrellisAdapter()
+
+    assertThrows(classOf[IllegalArgumentException], () =>
+      adapter.reduce_spatial_spatial_cube(spatialCube, scriptBuilder("mean"), tempDir.toString, "json", "file")
+    )
+    assertThrows(classOf[IllegalArgumentException], () =>
+      adapter.reduce_spatial_spatial_cube(spatialCube, scriptBuilder("mean"), tempDir.toString, "parquet", "hdfs")
+    )
   }
 
   private def spaceTimeCube(timestamp0: ZonedDateTime, timestamp1: ZonedDateTime): MultibandTileLayerRDD[SpaceTimeKey] = {

@@ -25,7 +25,7 @@ import org.junit.jupiter.params.provider.{Arguments, MethodSource, ValueSource}
 import org.openeo.geotrellis.LayerFixtures.loadFeaturesWithLocalTestdata
 import org.openeo.geotrellis.layers.{FileLayerProvider, SplitYearMonthDayPathDateExtractor}
 import org.openeo.geotrellis.stac.{Asset, Item}
-import org.openeo.geotrellis.{EmptyMultibandTile, LayerFixtures, OpenEOProcesses, ProjectedPolygons}
+import org.openeo.geotrellis.{EmptyMultibandTile, LayerFixtures, OpenEOProcesses, OutputPreprocessing, ProjectedPolygons}
 import org.slf4j.{Logger, LoggerFactory}
 
 import java.nio.file.{Files, Path, Paths}
@@ -404,8 +404,8 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
 
     val tileLayerRDD = TileLayerRDDBuilders.createMultibandTileLayerRDD(WriteRDDToGeotiffTest.sc,MultibandTile(imageTile),TileLayout(layoutCols,layoutRows,256,256),LatLng)
     val emptyRdd: ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] = tileLayerRDD.withContext{_.map{case(key,tile) => (key,new EmptyMultibandTile(tile.cols,tile.rows,tile.cellType,tile.bandCount)) }}
-    val (_,_,processedRdd) = preProcess(emptyRdd, None, retainNoDataTiles = true)
-    val (_,_,processedRddFiltered) = preProcess(emptyRdd, None, retainNoDataTiles = false)
+    val (_,_,processedRdd) = OutputPreprocessing.preProcess(emptyRdd, None, retainNoDataTiles = true)
+    val (_,_,processedRddFiltered) = OutputPreprocessing.preProcess(emptyRdd, None, retainNoDataTiles = false)
     val count = processedRdd.count()
     assertEquals(layoutCols*layoutRows,count)
     assertEquals(0,processedRddFiltered.count())
@@ -786,7 +786,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
 
     val assets = allAssets(tiles)
 
-    val actualPaths = assets.map(_.path).toSeq.sorted
+    val actualPaths = assets.map(_.href).toSeq.sorted
     assertEquals(expectedPaths, actualPaths)
 
     for (asset <- assets) {
@@ -837,7 +837,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
 
     val assets = allAssets(tiles)
 
-    val actualPaths = assets.map(_.path).toSeq.sorted
+    val actualPaths = assets.map(_.href).toSeq.sorted
     assertEquals(expectedPaths, actualPaths)
 
     for (asset <- assets) {
@@ -1014,7 +1014,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
 
     val assets = allAssets(items)
 
-    val actualPaths = assets.map(_.path).toSeq.sorted
+    val actualPaths = assets.map(_.href).toSeq.sorted
 
     assertEquals(expectedPaths, actualPaths)
 
@@ -1135,7 +1135,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     )
     val assets = allAssets(tiles)
 
-    val actualPaths = assets.map(_.path).toSeq.sorted
+    val actualPaths = assets.map(_.href).toSeq.sorted
     assertEquals(expectedPaths, actualPaths)
 
     for (path <- expectedPaths) {
@@ -1321,7 +1321,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
       items.forEach(item => {
         val assets = item.assets
         assertEquals(assetCount, assets.size())
-        val metadata = assets.get(assetName).metadata
+        val metadata = assets.get(assetName).toStacMap(item.projectedExtent)
         assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
         assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
         val bbox = Array[Double](extent.xmin, extent.ymin, extent.xmax, extent.ymax)
@@ -1376,7 +1376,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
       items.forEach(item => {
         val assets = item.assets
         assertEquals(assetCount, assets.size())
-        val metadata = assets.get(assetName).metadata
+        val metadata = assets.get(assetName).toStacMap(item.projectedExtent)
         assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
         assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
         val extent = cropBounds.getOrElse(layer.metadata.extent)
@@ -1469,7 +1469,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
       items.forEach(item => {
         val assets = item.assets
         assertEquals(1, assets.size())
-        val metadata = assets.get("openEO").metadata
+        val metadata = assets.get("openEO").toStacMap(item.projectedExtent)
         assertEquals(LatLng.epsgCode.get, metadata.get("proj:epsg"))
         assertArrayEquals(expectedShape, metadata.get("proj:shape").asInstanceOf[Array[Int]])
         val resultExtent = polygon.extent

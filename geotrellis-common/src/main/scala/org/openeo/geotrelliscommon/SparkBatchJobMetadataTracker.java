@@ -20,10 +20,25 @@ public class SparkBatchJobMetadataTracker extends BatchJobMetadataTracker {
 
     private static final Logger logger = LoggerFactory.getLogger(SparkBatchJobMetadataTracker.class);
 
-    private Map<String, AccumulatorV2<Long, Long>> counters = new HashMap<>();
-    private Map<String, AccumulatorV2<Double, Double>> doubleCounters = new HashMap<>();
+    private final Map<String, AccumulatorV2<Long, Long>> counters;
+    private final Map<String, AccumulatorV2<Double, Double>> doubleCounters;
     private Map<String, List<ProductIdAndUrl>> inputProducts = new HashMap<>();
     private List<AuxiliaryFile> auxiliaryFiles = new ArrayList<>();
+
+    public SparkBatchJobMetadataTracker() {
+        this(new HashMap<>(), new HashMap<>());
+    }
+
+    private SparkBatchJobMetadataTracker(Map<String, AccumulatorV2<Long, Long>> counters,
+                                         Map<String, AccumulatorV2<Double, Double>> doubleCounters) {
+        this.counters = counters;
+        this.doubleCounters = doubleCounters;
+    }
+
+    @Override
+    public BatchJobMetadataTracker executorView() {
+        return new SparkBatchJobMetadataTracker(counters, doubleCounters);
+    }
 
     @Override
     public void registerCounter(String name) {

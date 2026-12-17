@@ -7,19 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- start-of-changelog -->
 
-
-
 ## Unreleased
 
 ### Added
 
-- Sentinel-2 tile metadata (`MTD_TL.xml`): per-pixel angle bands `granule_metadata##4` to `##7`, for sun azimuth and zenith and for the B05 viewing azimuth and zenith. Viewing angles come from the grid of the detector that observed each pixel, found with the B05 detector mask. Values are calculated at each output pixel centre. The tile-mean bands `##0` to `##3` are unchanged. Products with GML detector masks (before processing baseline 04.00) get NoData viewing bands. See [docs/sentinel2-angle-bands.md](docs/sentinel2-angle-bands.md) ([#916](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/916)).
+- `reduce_spatial`: support CSV/Parquet output format options (`file` and `distributed` filesystems) and in-memory DataFrame results ([#1011](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1011)).
+- Python-Jep UDFs in `apply_neighborhood` can run per temporal window (e.g. `P1M`), optionally with a temporal overlap (Open-EO/openeo-geopyspark-driver#1977).
+- `load_stac` from Microsoft Planetary Computer: reads renew the SAS token of the asset URLs when it is about to expire, or after an HTTP 403, instead of failing once the token (valid for about 45 minutes) expires. Jobs that read for longer than that, e.g. large areas or busy clusters, failed with `403 Server failed to authenticate the request`. The new `PlanetaryComputerRangeReaderProvider` only claims Azure Blob URLs with a SAS token and wraps `CustomizableHttpRangeReader`; tokens come from `PC_SDK_SAS_URL` (default `https://planetarycomputer.microsoft.com/api/sas/v1/token`), like the planetary-computer Python SDK.
+ 
+ 
+### Changed
+
+- `load_collection` and `load_stac` keep input-product provenance out of raster-source shuffle records, reducing metadata memory and shuffle sizes for large multi-band jobs.
+- save_result zarr: `ZarrWriter` now writes Zarr v3 instead of v2 ([#932](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/932)):
+  - one `zarr.json` per node instead of `.zgroup`/`.zarray`/`.zattrs`; consolidated metadata is inlined in the root `zarr.json` instead of `.zmetadata`.
+  - dimensions are stored as `dimension_names` instead of the `_ARRAY_DIMENSIONS` attribute.
+  - chunks are stored at `c/[t/]row/col`, little-endian, zstd (level 3) compressed.
+  - dropped the `jzarr` dependency; the store is now written with `dev.zarr:zarr-java`.
+  - chunks that only contain the fill value are not written.
+  - data arrays carry a `_FillValue` attribute when the cell type defines no-data.
+
+
+## 2026-12-07
 
 ### Changed
 
+- `sar_backscatter`: computed bands are declared on `schema-product-*` annotation XML links; the standard `mask` band now exposes validity (`1` valid, `0` invalid, NaN outside the swath), while shadow/layover classification remains separate. Sentinel-1 GRD sources expose a fixed band order (`VV, VH, HH, HV, mask, contributing_area, local_incidence_angle, ellipsoid_incidence_angle, ...`), so scenes with different polarisations line up; bands a scene lacks read as NaN. Missing computed-band placeholders retain their correct floating-point cell type ([#869](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/869)).
+- `merge_cubes` of a spacetime and a spatial cube now uses a single full outer join with a partitioner that also covers right-only keys, instead of a left join followed by a key lookup (`withRightOnlyTiles`) that triggered an extra Spark job.
+- The `openeo-opensearch-client` library (formerly the separate [Open-EO/openeo-opensearch-client](https://github.com/Open-EO/openeo-opensearch-client) repository, moved from its `master` at `b34bfff6`) is now the `openeo-opensearch-client` module of this repository and shares its version (`${revision}`). Packages (`org.openeo.opensearch.*`) and the artifactId (`openeo-opensearch-client_2.13`) are unchanged, and it is still shaded into `geotrellis-extensions`. Changes to the client and to its users can now go into a single PR, and the client is built with this repository's Scala, GeoTrellis and AWS SDK versions.
+- `atmospheric_correction` on Sentinel-2 prefers per-pixel angle bands and falls back to tile means when needed. Legacy angle names and explicit overrides still work ([#965](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/965)).
+- Sentinel-2 angle bands: the per-pixel bands `granule_metadata##4` to `##7` are named `sunAzimuthAngles`, `sunZenithAngles`, `viewAzimuthAngles` and `viewZenithAngles`, and the tile-mean sun bands `##0` and `##1` are renamed to `sunAzimuthMean` and `sunZenithMean`, following the openEO federation naming convention. The values behind each index are unchanged, so selecting `sunAzimuthAngles` or `sunZenithAngles` now returns per-pixel values instead of tile means. The `SAA`, `SZA`, `VAA` and `VZA` aliases, and the `approximateViewAzimuth`/`approximateViewZenith` collective terms, now resolve to the accurate bands; the mean bands have no aliases. See [docs/sentinel2-angle-bands.md](docs/sentinel2-angle-bands.md) ([#916](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/916)).
+
+
+### Fixed
+
+- `openeo-logging`: `log4j-layout-template-json` and `log4j-core` are pinned to 2.24.3 (the log4j version shipped by Spark 4.0.x) again. The 2.25.4 layout introduced in #978 failed on Spark's log4j-core 2.24.3 with `NoClassDefFoundError: org/apache/logging/log4j/core/util/internal/instant/InstantFormatter`, so JSON logging was not initialised on YARN ([#1004](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1004)).
+- `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` and `compute_generic_timeseries_from_spatial_datacube`: added overloads taking a `SparkAggregateScriptBuilder` together with `output_path`, `output_format` and `output_filesystem`. The Python driver's `aggregate_spatial` always passes a process-graph builder, so the parquet/distributed options were unreachable without them ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
+- ONNX inference (`predict_onnx`): sessions are no longer leaked. They are now release when not used after a default timeout of 30x.
+
+### Added
+
+- Log `audience` (`user`/`developer`) is now derived from the marker in the JSON log layouts: all levels (including `debug`/`trace`) are `user` by default, `JsonLayout.DEVELOPER` marks developer-only statements ([#872](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/872)).
+- `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` (WKT geometries variant) now also accepts `AggregateOutputOptions` (csv/parquet, file/distributed), and there is an in-memory `compute_generic_timeseries_dataframe_from_datacube` variant for WKT geometries returning a DataFrame. Existing signatures are unchanged ([#970](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/970), part of [#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
+- `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_spatial_datacube` (time-less `aggregate_spatial`) now also accepts `AggregateOutputOptions` (csv/parquet, file/distributed), and there is an in-memory `compute_generic_timeseries_dataframe_from_spatial_datacube` variant returning a DataFrame. Existing signatures are unchanged ([#969](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/969), part of [#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
+- `sar_backscatter`: `coefficient="gamma0-terrain"` (radiometric terrain correction) is now available for Sentinel-1 GRD. By default the algorithm is `auto` (`options={"rtc_algorithm": "auto"}`): it uses the fast angle-based correction on flat terrain and switches to the more accurate area-based correction (`bilinear_distribution`) only for tiles or neighbourhoods with steep slopes. Use `rtc_algorithm="angle"` or `"bilinear_distribution"` to force one method. See [sar-terrain-correction/README.md](sar-terrain-correction/README.md) ([#869](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/869)).
+
+
+## Before 2026-11-23
+
+### Added
+
+- aggregate_spatial: `AggregateOutputOptions` (output path, `csv`/`parquet` format, `file`/`distributed` filesystem) and matching `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube` overloads. Existing signatures are unchanged and keep writing CSV to a local path ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
+- aggregate_spatial: `ComputeStatsGeotrellisAdapter.compute_generic_timeseries_dataframe_from_datacube` returns the aggregated result as a local DataFrame (no output files) for small timeseries ([#671](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/671)).
+
+### Changed
+
+- Upgrade GeoTrellis to 3.8.1+47-304ec619-SNAPSHOT, including the fix for truncated Deflate streams on incompressible GeoTIFF tiles ([#976](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/976)).
 - merge_cubes: the `overlap_resolver` is now evaluated with `OpenEOProcessScriptBuilder` instead of a separate operator mapping, so it behaves exactly like the same process in other callbacks (nodata handling, data types). Notable behaviour changes:
   - `sum` now ignores nodata (default `ignore_nodata=true`): if only one cube has a value, that value is returned instead of nodata. `add` still returns nodata if either input is nodata.
   - `divide` and `mean` now always result in floats (`float32`), also for integer inputs.
+- save_result: the GTiff, NetCDF, Zarr and PNG writers return STAC 1.1 items (`Item.toStacMap`/`toJson`) with geometry, bbox in EPSG:4326, `start_datetime`/`end_datetime` and asset media types. `Asset.path` is renamed to `href`, `Asset.bandIndices` is removed and `Item` requires a `crs`. `ZarrWriter.saveZarr*` returns an `Item` (asset key `openEO`). For results without dates, the driver passes the temporal extent with `setTemporalExtent(start, end)` on the output options; without a complete extent `properties.datetime` is `null` and a warning is logged.
+
+### Fixed
+
+- `RasterTileLoader`: no longer fails with `chunk at GridBounds(...) exceeds tile boundary` when a raster source returns the full padded window instead of a clipped raster; an inconsistent raster now fails with a descriptive error.
+- Zarr output: the `x`/`y` coordinates, `proj:bbox`, `proj:shape` and array shape now describe the written data, instead of the requested bbox. Coordinates are stored as float64 and the `time` axis is sorted ([#938](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/938)).
+- `sum` of boolean values (e.g. as reducer of `aggregate_temporal_period` on `cube > threshold`) now returns the count of `true` values, instead of the xor ([Open-EO/openeo-geopyspark-driver#1923](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1923)).
+- JEP UDFs: memory is limited to `spark.executor.pyspark.memory` again, with a soft limit instead of `RLIMIT_AS`, which limited the whole executor JVM. Python and numpy allocations are tracked with `tracemalloc`. When their total exceeds the limit, the running UDFs fail with `UdfMemoryLimitExceeded` (a `MemoryError`) ([#389](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/389)).
 
 ### Removed
 
@@ -46,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which resulted in far too small partitions for sparse cubes with many dates. ([#924](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/924))
 - Fix `tile_grid` option for GeoTIFF output of spatial data cube ([Open-EO/openeo-geopyspark-driver#1765](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1765))
 - Respect `retain_nodata_tiles` format option ([Open-EO/openeo-geopyspark-driver#1949](https://github.com/Open-EO/openeo-geopyspark-driver/issues/1949))
+- Fix job failure upon handling soft error: `java.lang.IllegalArgumentException: Counter SoftErrorMegaPixels is not registered.` ([#946](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/946))
 
 - Sentinel-2 angle bands: missing, malformed or unreadable `MTD_TL.xml` metadata and detector masks now follow the soft-error policy for both tile-mean and per-pixel bands, preserving healthy selected assets and using float32/NaN NoData. Strict reads still fail, cancellation still propagates, and extent-based composite reads preserve healthy bands ([#916](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/916)).
 

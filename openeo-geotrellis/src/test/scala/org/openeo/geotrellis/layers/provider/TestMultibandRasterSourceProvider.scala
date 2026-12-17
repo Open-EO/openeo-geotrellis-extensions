@@ -1,8 +1,9 @@
 package org.openeo.geotrellis.layers.provider
 
 import cats.data.NonEmptyList
-import geotrellis.raster.{GridExtent, RasterSource}
+import geotrellis.raster.{CellType, DoubleConstantNoDataCellType, FloatConstantNoDataCellType, GridExtent, RasterSource}
 import org.openeo.geotrellis.layers.raster_source.IndexedRasterSource
+import org.openeo.opensearch.OpenSearchResponses.Feature
 
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
@@ -29,11 +30,20 @@ import java.util.concurrent.atomic.AtomicInteger
 object TestMultibandRasterSourceProvider {
   private val HrefPattern = "test-multiband://([^#]+)#band=(\\d+)".r
 
-  /** Constant per-band values of the physical scene: band 0 -> 10.0, band 1 -> 20.0, band 2 -> 30.0. */
-  val PhysicalBandValues: Seq[Double] = Seq(10.0, 20.0, 30.0)
+  /** Constant per-band values of the physical scene: band 0 -> 10.0, band 1 -> 20.0, band 2 -> 30.0, band 3 -> 40.0. */
+  val PhysicalBandValues: Seq[Double] = Seq(10.0, 20.0, 30.0, 40.0)
+
+  /**
+   * Band computed by the provider (physical band 3) rather than read from an asset of its own: like e.g. the
+   * `sar_backscatter` "mask" band, it is declared as an extra band name on another band's link, so it is only
+   * recognized by its band name.
+   */
+  val ComputedBandName = "D"
+  private val ComputedBandIndex = 3
 
   private val physicalSources = new ConcurrentHashMap[String, RasterSource]()
   private val openCounts = new ConcurrentHashMap[String, AtomicInteger]()
+  @volatile var sourceCellType: CellType = DoubleConstantNoDataCellType
 
   /** `test-multiband://<sceneId>#band=<physicalBandIndex>` */
   def href(sceneId: String, physicalBandIndex: Int): URI = URI.create(s"test-multiband://$sceneId#band=$physicalBandIndex")
@@ -51,6 +61,7 @@ object TestMultibandRasterSourceProvider {
   def reset(): Unit = {
     physicalSources.clear()
     openCounts.clear()
+    sourceCellType = DoubleConstantNoDataCellType
     ConstantMultibandRasterSource.resetReadCalls()
   }
 
@@ -63,7 +74,7 @@ object TestMultibandRasterSourceProvider {
   private def openScene(sceneId: String, gridExtent: GridExtent[Long], crs: geotrellis.proj4.CRS, bandValues: Seq[Double]): RasterSource =
     physicalSources.computeIfAbsent(sceneId, _ => {
       openCounts.computeIfAbsent(sceneId, _ => new AtomicInteger(0)).incrementAndGet()
-      ConstantMultibandRasterSource(sceneId, gridExtent, crs, bandValues)
+      ConstantMultibandRasterSource(sceneId, gridExtent, crs, bandValues, sourceCellType)
     })
 }
 
@@ -73,10 +84,14 @@ class TestMultibandRasterSourceProvider extends RasterSourceProvider {
   override def canProcess(definition: RasterSourceDefinition): Boolean =
     parse(definition.dataPath).isDefined
 
+  override def placeholderCellType(bandName: String, feature: Feature,
+                                   definition: Option[RasterSourceDefinition]): Option[CellType] =
+    if (bandName == ComputedBandName) Some(FloatConstantNoDataCellType) else None
+
   override def rasterSource(definition: RasterSourceDefinition): RasterSource = {
-    val (sceneId, physicalBandIndex) = parse(definition.dataPath).get
+    val (sceneId, _) = parse(definition.dataPath).get
     val physical = openScene(sceneId, gridExtentOf(definition), definition.targetExtent.crs, bandValuesOf(definition))
-    IndexedRasterSource(physical, physicalBandIndex)
+    IndexedRasterSource(physical, physicalBandIndex(definition))
   }
 
   override def multibandRasterSource(definitions: NonEmptyList[RasterSourceDefinition]): Option[(RasterSource, Seq[Int])] = {
@@ -86,9 +101,13 @@ class TestMultibandRasterSourceProvider extends RasterSourceProvider {
     else {
       val sceneId = parsed.head.get._1
       val physical = openScene(sceneId, gridExtentOf(defs.head), defs.head.targetExtent.crs, bandValuesOf(defs.head))
-      Some((physical, parsed.map(_.get._2)))
+      Some((physical, defs.map(physicalBandIndex)))
     }
   }
+
+  private def physicalBandIndex(definition: RasterSourceDefinition): Int =
+    if (definition.bandName == ComputedBandName) ComputedBandIndex
+    else parse(definition.dataPath).get._2
 
   private def gridExtentOf(definition: RasterSourceDefinition): GridExtent[Long] = {
     val re = geotrellis.raster.RasterExtent(definition.targetExtent.extent, definition.theResolution)
@@ -96,6 +115,6 @@ class TestMultibandRasterSourceProvider extends RasterSourceProvider {
   }
 
   // The number of bands (and their constant values) making up the physical scene is fixed for this test
-  // provider: band 0 -> 10.0, band 1 -> 20.0, band 2 -> 30.0.
+  // provider: see PhysicalBandValues.
   private def bandValuesOf(definition: RasterSourceDefinition): Seq[Double] = TestMultibandRasterSourceProvider.PhysicalBandValues
 }

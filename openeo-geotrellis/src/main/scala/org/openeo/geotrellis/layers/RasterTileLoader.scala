@@ -28,6 +28,18 @@ object RasterTileLoader extends RasterTileLoader {
 
   private val metricsLogger = LoggerFactory.getLogger("org.openeo.geotrellis.layers.RasterTileLoader")
 
+  /**
+   * Offset at which a raster, read for a window that may extend beyond its source, has to be placed in that window.
+   * Normally the read raster is clipped to the source (smaller than the window), so it is offset by the amount
+   * the window sticks out. Some sources return the full window (padded) instead: then no offset is needed,
+   * and applying one would make the chunk exceed the tile boundary.
+   */
+  private[layers] def paddingOffset(windowMin: Long, intersectionMin: Long, windowSize: Long, rasterSize: Int): Int = {
+    val offset = math.abs(windowMin - intersectionMin)
+    require(offset <= Int.MaxValue, "Computed offsets are outside of RasterBounds")
+    if (rasterSize >= windowSize) 0 else offset.toInt
+  }
+
   private[layers] def recordLoadingMetrics(pixelCount: Long, durationNanos: Long, attributes: Attributes,
                                            counter: DoubleCounter, gauge: DoubleGauge): Unit = {
     val megapixels = pixelCount / 1000000.0
@@ -51,6 +63,18 @@ object RasterTileLoader extends RasterTileLoader {
       .flatMap { case (indices, multiband, _) => indices.zip(multiband.bands) }
       .groupBy(_._1)
       .map { case (bandIndex, bandTiles) => bandIndex -> bandTiles.map(_._2).reduce(_ merge _) }
+
+  // Accumulators carried in shuffled records are not registered with the reading task; use its closure instead.
+  private[layers] def withTracker(source: RasterSource, tracker: BatchJobMetadataTracker): RasterSource = source match {
+    case composite: BandCompositeRasterSource => composite.withMetadataTracker(tracker)
+    case other => other
+  }
+
+  private[layers] def withTracker(region: RasterRegion, tracker: BatchJobMetadataTracker): RasterRegion = region match {
+    case grid: GridBoundsRasterRegion if grid.source.isInstanceOf[BandCompositeRasterSource] =>
+      GridBoundsRasterRegion(withTracker(grid.source, tracker), grid.bounds)
+    case other => other
+  }
 }
 
 
@@ -160,10 +184,11 @@ case class RasterTileLoader() {
     val partitioner = partitionerOption.getOrElse(SpacePartitioner(metadata.bounds))
     logger.info(s"Cube partitioner index: ${partitioner.index}")
     val totalChunksAcc: LongAccumulator = rasterRegionRDD.sparkContext.longAccumulator("ChunkCount_" + rasterRegionRDD.name)
-    val tracker = BatchJobMetadataTracker.tracker("")
+    val driverTracker = BatchJobMetadataTracker.tracker("")
     // also reached via readMultibandTileLayer, which bypasses loadRasterRegionsToTiles
-    tracker.registerCounter(PIXEL_COUNTER)
-    tracker.registerCounter(SOFT_ERROR_MEGAPIXEL_COUNTER)
+    driverTracker.registerCounter(PIXEL_COUNTER)
+    driverTracker.registerCounter(SOFT_ERROR_MEGAPIXEL_COUNTER)
+    val tracker = driverTracker.executorView()
     val loadingTimeAcc = rasterRegionRDD.sparkContext.doubleAccumulator("SecondsPerChunk_" + rasterRegionRDD.name)
     val crs = metadata.crs
     val layout = metadata.layout
@@ -230,7 +255,7 @@ case class RasterTileLoader() {
 
     logger.info(s"Cube $collectionRef partitioner index: ${partitioner.index}")
     val totalChunksAcc: LongAccumulator = rasterRegionRDD.sparkContext.longAccumulator("ChunkCount_" + rasterRegionRDD.name)
-    val tracker = BatchJobMetadataTracker.tracker("")
+    val tracker = BatchJobMetadataTracker.tracker("").executorView()
     val loadingTimeAcc = rasterRegionRDD.sparkContext.doubleAccumulator("SecondsPerChunk_" + rasterRegionRDD.name)
     val crs = metadata.crs
     val layout = metadata.layout
@@ -265,7 +290,8 @@ case class RasterTileLoader() {
             compositeRasterSource.groupedBySource.map { case (sourceName, outputBandIndices, groupSources) =>
               val subRegion = GridBoundsRasterRegion(
                 new BandCompositeRasterSource(groupSources, compositeRasterSource.crs, compositeRasterSource.attributes,
-                  compositeRasterSource.predefinedExtent, readFullTile = true, softErrors = softErrors),
+                  compositeRasterSource.predefinedExtent, readFullTile = true, softErrors = softErrors,
+                  metadataTracker = compositeRasterSource.metadataTracker),
                 bounds)
               (sourceName, (outputBandIndices, key, subRegion))
             }
@@ -337,7 +363,8 @@ case class RasterTileLoader() {
     val loadedPartitions = partitionIterator.toParArray.map { case (spaceTimeKey, allRegions) =>
       val tileForRegion = allRegions
         .toSeq
-        .flatMap { case (rasterRegion, sourceName: SourceName) =>
+        .flatMap { case (unboundRegion, sourceName: SourceName) =>
+          val rasterRegion = RasterTileLoader.withTracker(unboundRegion, tracker)
           val result: Option[(MultibandTile, SourceName)] = cloudFilterStrategy match {
 
             case _ =>
@@ -416,7 +443,7 @@ case class RasterTileLoader() {
     var totalPixelsPartition = 0L
     val tiles: Iterator[(SpaceTimeKey, (Seq[Int], MultibandTile, SourceName))] = partition.flatMap((tuple: (SourceName, Iterable[(Seq[Int], SpaceTimeKey, RasterRegion)])) => {
       val keys = tuple._2.map(_._2).asJavaCollection
-      val source = tuple._2.head._3.asInstanceOf[GridBoundsRasterRegion].source
+      val source = RasterTileLoader.withTracker(tuple._2.head._3.asInstanceOf[GridBoundsRasterRegion].source, tracker)
       val bounds = tuple._2.map(_._3.asInstanceOf[GridBoundsRasterRegion].bounds).toSeq
       val intersections: Seq[Option[GridBounds[Long]]] = bounds.map(_.intersection(source.dimensions)).toSeq
       // The true, absolute output-band indices for this source group, as computed by BandCompositeRasterSource.groupedBySource.
@@ -445,9 +472,11 @@ case class RasterTileLoader() {
         else if (raster.tile.cols == theBounds.width && raster.tile.rows == theBounds.height)
           Some((theKey, raster))
         else {
-          val colOffset = math.abs(theBounds.colMin - intersection.get.colMin)
-          val rowOffset = math.abs(theBounds.rowMin - intersection.get.rowMin)
-          require(colOffset <= Int.MaxValue && rowOffset <= Int.MaxValue, "Computed offsets are outside of RasterBounds")
+          val colOffset = RasterTileLoader.paddingOffset(theBounds.colMin, intersection.get.colMin, theBounds.width, raster.tile.cols)
+          val rowOffset = RasterTileLoader.paddingOffset(theBounds.rowMin, intersection.get.rowMin, theBounds.height, raster.tile.rows)
+          if (raster.tile.cols + colOffset > theBounds.width || raster.tile.rows + rowOffset > theBounds.height)
+            throw new IllegalStateException(s"load_collection/load_stac: raster of ${raster.tile.cols}x${raster.tile.rows} read from ${source.name.toString} " +
+              s"for window $theBounds (source dimensions ${source.dimensions}, intersection ${intersection.get}) does not fit at offset ($colOffset, $rowOffset)")
           Some((theKey, raster.mapTile {
             //GridBounds(16,0,79,58)
             //coloffset = 16 , rowOffset = 0
@@ -455,7 +484,7 @@ case class RasterTileLoader() {
             //theBounds = 64x64
             //require((chunk.cols (64) + colOffset (16)  <= cols (64)) && (chunk.rows + rowOffset <= rows),
             // chunk at GridBounds(16,0,79,58) exceeds tile boundary at (64, 64)
-            _.mapBands { (_, band) => PaddedTile(band, colOffset.toInt, rowOffset.toInt, theBounds.width.toInt, theBounds.height.toInt) }
+            _.mapBands { (_, band) => PaddedTile(band, colOffset, rowOffset, theBounds.width.toInt, theBounds.height.toInt) }
           }))
         }
       }

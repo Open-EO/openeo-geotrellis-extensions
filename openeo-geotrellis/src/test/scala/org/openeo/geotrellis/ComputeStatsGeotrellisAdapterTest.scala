@@ -9,8 +9,10 @@ import geotrellis.spark.util.SparkUtils
 import geotrellis.vector.{Polygon, _}
 import org.apache.commons.io.IOUtils
 import org.apache.spark.rdd.RDD
+import org.apache.spark.sql.SparkSession
+import org.openeo.geotrellis.aggregate_polygon.{AggregateOutputOptions, SparkAggregateScriptBuilder}
 import org.apache.spark.{SparkConf, SparkContext}
-import org.junit.jupiter.api.Assertions.{assertArrayEquals, assertEquals, assertFalse, assertTrue}
+import org.junit.jupiter.api.Assertions.{assertArrayEquals, assertEquals, assertFalse, assertThrows, assertTrue}
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.condition.EnabledIf
 import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
@@ -193,7 +195,7 @@ class ComputeStatsGeotrellisAdapterTest() {
       _.mapValues(t => MultibandTile(Array(t.bands(0),t.bands(1),t.bands(0),t.bands(0),t.bands(0))))
     }
 
-    val outDir = "/tmp/csvoutput"
+    val outDir = Files.createTempDirectory("csvoutput_polygons").toString
     computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube("mean", datacube, ProjectedPolygons(Seq(polygon1, polygon2),  "EPSG:4326"), outDir)
 
     val groupedStats: Map[String, Seq[collection.Seq[Double]]] = parseCSV(outDir).toSeq.sortBy(_._1).map(t =>(t._1.substring(0,10),t._2)).toMap
@@ -207,12 +209,60 @@ class ComputeStatsGeotrellisAdapterTest() {
   }
 
   @Test
+  def compute_average_timeseries_on_datacube_to_parquet(): Unit = {
+    val datacube = buildCubeRdd(ZonedDateTime.parse("2017-01-01T00:00:00Z"), ZonedDateTime.parse("2017-03-10T00:00:00Z"))
+    val outDir = Files.createTempDirectory("parquetoutput").resolve("result").toString
+
+    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube(
+      "mean", datacube, ProjectedPolygons(Seq(polygon1, polygon2), "EPSG:4326"), outDir, "parquet", "file")
+
+    val rows = SparkSession.builder().getOrCreate().read.parquet("file://" + outDir).collect()
+    assertFalse(rows.isEmpty)
+    assertEquals(Set(0, 1), rows.map(_.getAs[Int]("feature_index")).toSet)
+  }
+
+  @Test
+  def compute_average_timeseries_on_datacube_with_process_graph_builder_to_parquet(): Unit = {
+    val datacube = buildCubeRdd(ZonedDateTime.parse("2017-01-01T00:00:00Z"), ZonedDateTime.parse("2017-03-10T00:00:00Z"))
+    val builder = new SparkAggregateScriptBuilder
+    builder.expressionEnd("mean", new java.util.HashMap[String, Object]())
+    val outDir = Files.createTempDirectory("parquetoutput_builder").resolve("result").toString
+
+    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube(
+      builder, datacube, ProjectedPolygons(Seq(polygon1, polygon2), "EPSG:4326"), outDir, "parquet", "file")
+
+    val rows = SparkSession.builder().getOrCreate().read.parquet("file://" + outDir).collect()
+    assertFalse(rows.isEmpty)
+    assertEquals(Set(0, 1), rows.map(_.getAs[Int]("feature_index")).toSet)
+  }
+
+  @Test
+  def compute_average_timeseries_on_datacube_in_memory(): Unit = {
+    val datacube = buildCubeRdd(ZonedDateTime.parse("2017-01-01T00:00:00Z"), ZonedDateTime.parse("2017-03-10T00:00:00Z"))
+
+    val df = computeStatsGeotrellisAdapter.compute_generic_timeseries_dataframe_from_datacube(
+      "mean", datacube, ProjectedPolygons(Seq(polygon1, polygon2), "EPSG:4326"))
+
+    assertEquals(Seq("date", "feature_index"), df.columns.toSeq.take(2))
+    val rows = df.collect()
+    assertEquals(Set(0, 1), rows.map(_.getAs[Int]("feature_index")).toSet)
+    assertEquals(Set(10.0), rows.flatMap(r => Option(r.get(2)).map(_.asInstanceOf[Double])).toSet)
+    assertEquals(3, rows.map(_.getAs[java.sql.Timestamp]("date")).toSet.size)
+  }
+
+  @Test
+  def unsupported_output_format_is_rejected(): Unit = {
+    assertThrows(classOf[IllegalArgumentException], () => AggregateOutputOptions("/tmp/x", "xml"))
+    assertThrows(classOf[IllegalArgumentException], () => AggregateOutputOptions("/tmp/x", "csv", "ftp"))
+  }
+
+  @Test
   def compute_average_timeseries_on_datacube_from_GeoJson_file(): Unit = {
     val from_date = "2017-01-01T00:00:00Z"
     val to_date = "2017-03-10T00:00:00Z"
 
 
-    val outDir = "/tmp/csvoutput"
+    val outDir = Files.createTempDirectory("csvoutput_geojson").toString
     computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube("mean", buildCubeRdd(ZonedDateTime.parse(from_date), ZonedDateTime.parse(to_date)),ProjectedPolygons.fromVectorFile(getClass.getResource("/org/openeo/geotrellis/GeometryCollection.json").getPath), outDir)
 
     val groupedStats: Map[String, Seq[collection.Seq[Double]]] = parseCSV(outDir).toSeq.sortBy(_._1).map(t => (t._1.substring(0, 10), t._2)).toMap
@@ -457,5 +507,28 @@ class ComputeStatsGeotrellisAdapterTest() {
       buildCubeRdd(ZonedDateTime.parse(from_date), ZonedDateTime.parse(to_date)), myEmptyPolygons)
 
     assertTrue(stats.isEmpty)
+  }
+
+  @Test
+  def testHandlingOfEmptyGeometriesInMemoryAndParquet(): Unit = {
+    val from_date = "2017-01-01T00:00:00Z"
+    val to_date = "2017-03-10T00:00:00Z"
+    val cube = buildCubeRdd(ZonedDateTime.parse(from_date), ZonedDateTime.parse(to_date))
+    val emptyGeom = MultiPolygon(polygon1).buffer(-10)
+    val adapter = new ComputeStatsGeotrellisAdapter("unused", "unused")
+
+    for (polygons <- Seq(ProjectedPolygons(Array.empty[Geometry], LatLng), ProjectedPolygons(Array(emptyGeom), LatLng))) {
+      val df = adapter.compute_generic_timeseries_dataframe_from_datacube("mean", cube, polygons)
+      assertEquals(0L, df.count())
+      assertEquals(Seq("date", "feature_index"), df.columns.take(2).toSeq)
+
+      val outDir = java.nio.file.Files.createTempDirectory("empty_polygons_parquet_")
+      try {
+        adapter.compute_generic_timeseries_from_datacube("mean", cube, polygons, outDir.toString, "parquet", "file")
+        assertTrue(java.nio.file.Files.exists(outDir.resolve("_SUCCESS")))
+      } finally {
+        org.apache.commons.io.FileUtils.deleteDirectory(outDir.toFile)
+      }
+    }
   }
 }

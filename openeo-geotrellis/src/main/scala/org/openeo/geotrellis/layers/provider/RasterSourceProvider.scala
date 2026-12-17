@@ -1,7 +1,8 @@
 package org.openeo.geotrellis.layers.provider
 
 import cats.data.NonEmptyList
-import geotrellis.raster.RasterSource
+import geotrellis.raster.{CellType, RasterSource}
+import org.openeo.opensearch.OpenSearchResponses.Feature
 
 trait RasterSourceProvider {
 
@@ -36,4 +37,12 @@ trait RasterSourceProvider {
    *         `None` to fall back to the default per-band strategy.
    */
   def multibandRasterSource(definitions: NonEmptyList[RasterSourceDefinition]): Option[(RasterSource, Seq[Int])] = None
+
+  /**
+   * Cell type of the NoData placeholder that `FileLayerProvider` inserts for requested band `bandName` of `feature`
+   * when it can not be read: no asset declares it (`definition` is None) or the source failed with a soft error.
+   * Providers that compute bands themselves (e.g. angle bands derived from metadata) return the cell type of those
+   * bands here, so that a placeholder does not turn them into integer NoData. None: not a band of this provider.
+   */
+  def placeholderCellType(bandName: String, feature: Feature, definition: Option[RasterSourceDefinition]): Option[CellType] = None
 }
