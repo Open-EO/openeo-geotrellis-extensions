@@ -69,7 +69,7 @@ class BandCompositeRasterSource(override val sources: NonEmptyList[RasterSource]
   import BandCompositeRasterSource._
 
   private val maxRetries = sys.env.getOrElse("GDALREAD_MAXRETRIES", "20").toInt
-  private val requestContext = RequestContext.get
+  private var requestContext = RequestContext.get
 
   private def reprojectedSources: NonEmptyList[RasterSource] = sources map {
     _.reproject(crs)
@@ -325,6 +325,13 @@ class BandCompositeRasterSource(override val sources: NonEmptyList[RasterSource]
                           newPredefinedExtent: Option[GridExtent[Long]] = predefinedExtent): BandCompositeRasterSource =
     new BandCompositeRasterSource(newSources, newCrs, attributes, newPredefinedExtent,
       parallelRead = parallelRead, softErrors = softErrors, readFullTile = readFullTile, metadataTracker = metadataTracker)
+
+  private[layers] def withMetadataTracker(tracker: BatchJobMetadataTracker): BandCompositeRasterSource = {
+    val copy = new BandCompositeRasterSource(sources, crs, attributes, predefinedExtent,
+      parallelRead = parallelRead, softErrors = softErrors, readFullTile = readFullTile, metadataTracker = Some(tracker))
+    copy.requestContext = requestContext
+    copy
+  }
 
   override def resample(
                          resampleTarget: ResampleTarget,

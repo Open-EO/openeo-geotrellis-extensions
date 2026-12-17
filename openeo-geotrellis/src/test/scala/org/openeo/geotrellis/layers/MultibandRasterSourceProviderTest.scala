@@ -13,7 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.openeo.geotrellis.file.FixedFeaturesOpenSearchClient
 import org.openeo.geotrellis.layers.provider.{ConstantMultibandRasterSource, TestMultibandRasterSourceProvider}
-import org.openeo.geotrelliscommon.DataCubeParameters
+import org.openeo.geotrelliscommon.{BatchJobMetadataTracker, DataCubeParameters}
 import org.openeo.opensearch.OpenSearchResponses.{Feature, Link}
 
 import java.time.ZonedDateTime
@@ -196,6 +196,30 @@ class MultibandRasterSourceProviderTest {
     physicalBands = Seq(2, 3, 0),
     declareComputedBand = true
   )
+  
+  @Test
+  def sourceTrackerExcludesProvenanceAndRegistersSoftErrorCounterEarly(): Unit = {
+    BatchJobMetadataTracker.setGlobalTracking(true)
+    BatchJobMetadataTracker.clearGlobalTracker()
+    try {
+      val sceneId = s"test-scene-${UUID.randomUUID()}"
+      val client = new FixedFeaturesOpenSearchClient
+      client.addFeature(buildFeature(sceneId))
+      val provider = FileLayerProvider(client, "test-multiband-collection", requestedBandNames, null, outputCellSize,
+        SplitYearMonthDayPathDateExtractor, layoutScheme = FloatingLayoutScheme(8), maxSoftErrorsRatio = 1.0)
+      val sources = provider.loadRasterSourceRDD(ProjectedExtent(outputExtent, outputCrs), acquisitionTime, acquisitionTime, 0)
+      val composite = sources.head._1.asInstanceOf[BandCompositeRasterSource]
+      val sourceTracker = composite.metadataTracker.get
+      assertEquals(0L, sourceTracker.asDict().get(RasterTileLoader.SOFT_ERROR_MEGAPIXEL_COUNTER))
+      assertTrue(sourceTracker.asDict().get("links").asInstanceOf[java.util.Map[_, _]].isEmpty)
+      val links = BatchJobMetadataTracker.tracker("").asDict().get("links")
+        .asInstanceOf[java.util.Map[String, java.util.List[_]]]
+      assertEquals(1, links.get("test-multiband-collection").size())
+    } finally {
+      BatchJobMetadataTracker.setGlobalTracking(false)
+      BatchJobMetadataTracker.clearGlobalTracker()
+    }
+  }
 
   /**
    * Regression test: when `multibandRasterSource` collapses 2+ consecutive present bands into a single

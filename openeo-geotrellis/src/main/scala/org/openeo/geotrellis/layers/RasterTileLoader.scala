@@ -63,6 +63,18 @@ object RasterTileLoader extends RasterTileLoader {
       .flatMap { case (indices, multiband, _) => indices.zip(multiband.bands) }
       .groupBy(_._1)
       .map { case (bandIndex, bandTiles) => bandIndex -> bandTiles.map(_._2).reduce(_ merge _) }
+
+  // Accumulators carried in shuffled records are not registered with the reading task; use its closure instead.
+  private[layers] def withTracker(source: RasterSource, tracker: BatchJobMetadataTracker): RasterSource = source match {
+    case composite: BandCompositeRasterSource => composite.withMetadataTracker(tracker)
+    case other => other
+  }
+
+  private[layers] def withTracker(region: RasterRegion, tracker: BatchJobMetadataTracker): RasterRegion = region match {
+    case grid: GridBoundsRasterRegion if grid.source.isInstanceOf[BandCompositeRasterSource] =>
+      GridBoundsRasterRegion(withTracker(grid.source, tracker), grid.bounds)
+    case other => other
+  }
 }
 
 
@@ -172,10 +184,11 @@ case class RasterTileLoader() {
     val partitioner = partitionerOption.getOrElse(SpacePartitioner(metadata.bounds))
     logger.info(s"Cube partitioner index: ${partitioner.index}")
     val totalChunksAcc: LongAccumulator = rasterRegionRDD.sparkContext.longAccumulator("ChunkCount_" + rasterRegionRDD.name)
-    val tracker = BatchJobMetadataTracker.tracker("")
+    val driverTracker = BatchJobMetadataTracker.tracker("")
     // also reached via readMultibandTileLayer, which bypasses loadRasterRegionsToTiles
-    tracker.registerCounter(PIXEL_COUNTER)
-    tracker.registerCounter(SOFT_ERROR_MEGAPIXEL_COUNTER)
+    driverTracker.registerCounter(PIXEL_COUNTER)
+    driverTracker.registerCounter(SOFT_ERROR_MEGAPIXEL_COUNTER)
+    val tracker = driverTracker.executorView()
     val loadingTimeAcc = rasterRegionRDD.sparkContext.doubleAccumulator("SecondsPerChunk_" + rasterRegionRDD.name)
     val crs = metadata.crs
     val layout = metadata.layout
@@ -242,7 +255,7 @@ case class RasterTileLoader() {
 
     logger.info(s"Cube $collectionRef partitioner index: ${partitioner.index}")
     val totalChunksAcc: LongAccumulator = rasterRegionRDD.sparkContext.longAccumulator("ChunkCount_" + rasterRegionRDD.name)
-    val tracker = BatchJobMetadataTracker.tracker("")
+    val tracker = BatchJobMetadataTracker.tracker("").executorView()
     val loadingTimeAcc = rasterRegionRDD.sparkContext.doubleAccumulator("SecondsPerChunk_" + rasterRegionRDD.name)
     val crs = metadata.crs
     val layout = metadata.layout
@@ -350,7 +363,8 @@ case class RasterTileLoader() {
     val loadedPartitions = partitionIterator.toParArray.map { case (spaceTimeKey, allRegions) =>
       val tileForRegion = allRegions
         .toSeq
-        .flatMap { case (rasterRegion, sourceName: SourceName) =>
+        .flatMap { case (unboundRegion, sourceName: SourceName) =>
+          val rasterRegion = RasterTileLoader.withTracker(unboundRegion, tracker)
           val result: Option[(MultibandTile, SourceName)] = cloudFilterStrategy match {
 
             case _ =>
@@ -429,7 +443,7 @@ case class RasterTileLoader() {
     var totalPixelsPartition = 0L
     val tiles: Iterator[(SpaceTimeKey, (Seq[Int], MultibandTile, SourceName))] = partition.flatMap((tuple: (SourceName, Iterable[(Seq[Int], SpaceTimeKey, RasterRegion)])) => {
       val keys = tuple._2.map(_._2).asJavaCollection
-      val source = tuple._2.head._3.asInstanceOf[GridBoundsRasterRegion].source
+      val source = RasterTileLoader.withTracker(tuple._2.head._3.asInstanceOf[GridBoundsRasterRegion].source, tracker)
       val bounds = tuple._2.map(_._3.asInstanceOf[GridBoundsRasterRegion].bounds).toSeq
       val intersections: Seq[Option[GridBounds[Long]]] = bounds.map(_.intersection(source.dimensions)).toSeq
       // The true, absolute output-band indices for this source group, as computed by BandCompositeRasterSource.groupedBySource.

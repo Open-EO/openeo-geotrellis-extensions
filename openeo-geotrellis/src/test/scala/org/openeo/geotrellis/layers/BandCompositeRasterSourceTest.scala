@@ -2,19 +2,21 @@ package org.openeo.geotrellis.layers
 
 import cats.data.NonEmptyList
 import geotrellis.proj4.{CRS, LatLng, WebMercator}
-import geotrellis.raster.{CellSize, CellType, FloatConstantNoDataCellType, GridBounds, GridExtent, MultibandTile, Raster, RasterSource, ResampleMethod, ResampleTarget, TargetCellSize, UByteCellType}
 import geotrellis.raster.gdal.{GDALRasterSource, GDALWarpOptions}
 import geotrellis.raster.geotiff.GeoTiffRasterSource
 import geotrellis.raster.io.geotiff.OverviewStrategy
 import geotrellis.raster.testkit.RasterMatchers
+import geotrellis.raster.{CellSize, CellType, FloatConstantNoDataCellType, GridBounds, GridExtent, MultibandTile, Raster, RasterSource, ResampleMethod, ResampleTarget, TargetCellSize, UByteCellType}
 import geotrellis.vector.{Extent, ProjectedExtent}
 import org.junit.jupiter.api.Assertions.{assertEquals, assertFalse, assertSame, assertTrue, assertThrows => assertThrowsJunit}
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIf
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
-import org.openeo.geotrellis.layers.raster_source.{BandSelectionRasterSource, IndexedRasterSource, NoDataRasterSource, OpenEoSourcePath, SentinelXMLMetadataRasterSource, ValueOffsetRasterSource}
+import org.openeo.geotrellis.layers.raster_source._
 import org.openeo.geotrelliscommon.BatchJobMetadataTracker
+import org.openeo.logging.JsonLayout
+import org.slf4j.MDC
 import software.amazon.awssdk.core.exception.AbortedException
 
 import java.io.IOException
@@ -376,5 +378,24 @@ class BandCompositeRasterSourceTest extends RasterMatchers {
       BatchJobMetadataTracker.clearGlobalTracker()
       BatchJobMetadataTracker.setGlobalTracking(false)
     }
+  }
+
+  @Test
+  def rebindingTrackerPreservesRequestContext(): Unit = {
+    val grid = GridExtent(Extent(0, 0, 10, 10), 10L, 10L)
+    var observedRequestId: String = null
+    val source: RasterSource = new NoDataRasterSource(UByteCellType, grid, LatLng) {
+      override protected def reprojection(targetCRS: CRS, target: ResampleTarget, method: ResampleMethod, strategy: OverviewStrategy): RasterSource = this
+      override def read(bounds: GridBounds[Long], bands: Seq[Int]): Option[Raster[MultibandTile]] = {
+        observedRequestId = MDC.get(JsonLayout.RequestId)
+        super.read(bounds, bands)
+      }
+    }
+
+    MDC.put(JsonLayout.RequestId, "original-request")
+    val composite = try new BandCompositeRasterSource(NonEmptyList.one(source), LatLng, parallelRead = false)
+    finally MDC.remove(JsonLayout.RequestId)
+    composite.withMetadataTracker(BatchJobMetadataTracker.tracker("")).read(GridBounds(0L, 0L, 9L, 9L), Seq(0))
+    assertEquals("original-request", observedRequestId)
   }
 }

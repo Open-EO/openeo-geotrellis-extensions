@@ -42,7 +42,7 @@ env:
   BASE_IMAGE: ${{ vars.BASE_IMAGE || 'ghcr.io/open-eo/almalinux9-spark4-py311-openeo:latest' }}
   TEST_HELPER_IMAGE: ${{ vars.TEST_HELPER_IMAGE || 'ghcr.io/open-eo/geotrellis_process_graph_test_helper:latest' }}
   # Name hardcoded in ProcessGraphRunner; the GHCR image is re-tagged to it so tests use the local copy.
-  TEST_HELPER_IMAGE_ALIAS: vito-docker.artifactory.vgt.vito.be/geotrellis_process_graph_test_helper:latest
+  TEST_HELPER_IMAGE_ALIAS: openeo-docker-local-prod.repo.vito.be/geotrellis_process_graph_test_helper:latest
   MAVEN_PACKAGES_URL: ${{ vars.MAVEN_PACKAGES_URL || format('https://maven.pkg.github.com/{0}', github.repository) }}
   MAVEN_DEPLOY_REPO: github::default::https://maven.pkg.github.com/${{ github.repository }}
   MAVEN_PROFILES: default,wmts
@@ -157,7 +157,7 @@ jobs:
             deploy_opts="-DaltDeploymentRepository=${MAVEN_DEPLOY_REPO}"
           fi
           ./.github/scripts/run-in-test-image.sh \
-            mvn -B -s /root/.m2/ci-settings.xml -P "$MAVEN_PROFILES" -U clean "$goal" $MAVEN_EXTRA_OPTS $deploy_opts
+            mvn -B -T 2 -s /root/.m2/ci-settings.xml -P "$MAVEN_PROFILES" clean "$goal" $MAVEN_EXTRA_OPTS $deploy_opts
 
       - name: Upload JARs
         uses: actions/upload-artifact@v4

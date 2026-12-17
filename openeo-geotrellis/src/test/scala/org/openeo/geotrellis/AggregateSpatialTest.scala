@@ -265,7 +265,8 @@ class AggregateSpatialTest {
   @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasMTDAData")
   @Test def computeVectorCube_on_datacube_from_polygons(): Unit = {
     val cube = LayerFixtures.sentinel2B04Layer
-    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube("max",cube,LayerFixtures.b04Polygons,"/tmp/csvoutput")
+    val outDir = Files.createTempDirectory("csvoutput_computeVectorCube").toString
+    computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube("max",cube,LayerFixtures.b04Polygons,outDir)
   }
 
   @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasHttpCredentials")
@@ -284,7 +285,7 @@ class AggregateSpatialTest {
     builder.expressionEnd("sum",emptyMap)
     builder.expressionEnd("count",emptyMap)
     builder.expressionEnd("count",countMap)
-    val outDir = "/tmp/csvoutput"
+    val outDir = Files.createTempDirectory("csvoutput_multiple_statistics").toString
     computeStatsGeotrellisAdapter.compute_generic_timeseries_from_datacube(builder,cube,LayerFixtures.b04Polygons,outDir)
 
     val groupedStats = parseCSV(outDir).toSeq.sortBy(_._1).map(_._2)

@@ -108,6 +108,14 @@ public abstract class BatchJobMetadataTracker implements Serializable {
         }
     }
 
+    /**
+     * Counter-only view to ship to executors instead of driver-side provenance and output metadata.
+     * Implementations that have no separate driver-only state may return themselves.
+     */
+    public BatchJobMetadataTracker executorView() {
+        return this;
+    }
+
     public abstract void registerCounter(String name);
 
     public abstract void registerDoubleCounter(String name);
