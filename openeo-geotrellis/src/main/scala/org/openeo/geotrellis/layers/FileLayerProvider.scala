@@ -927,7 +927,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     }
   }
 
-  private def convertToRasterRegions(
+  private[layers] def convertToRasterRegions(
     requiredSpacetimeKeys: RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])],
     layoutDefinition: LayoutDefinition,
     datacubeParams: Option[DataCubeParameters]
@@ -1215,10 +1215,13 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
 
       val attributes = Predef.Map("date" -> feature.nominalDate.toString)
       val tracker = BatchJobMetadataTracker.tracker("")
+      // Sources can be serialized during partitioner construction, before the loader registers its counters.
+      if (softErrors) tracker.registerCounter(RasterTileLoader.SOFT_ERROR_MEGAPIXEL_COUNTER)
+      val executorTracker = tracker.executorView()
 
       def composite(sources: NonEmptyList[RasterSource], readFullTile: Boolean): RasterSource =
         new BandCompositeRasterSource(sources, targetExtent.crs, attributes, readFullTile = readFullTile,
-          predefinedExtent = predefinedExtent, softErrors = softErrors, metadataTracker = Some(tracker))
+          predefinedExtent = predefinedExtent, softErrors = softErrors, metadataTracker = Some(executorTracker))
 
       if (byLinkTitle && bandIndices.isEmpty) {
         val actualNumberOfBands = bandContexts.size
