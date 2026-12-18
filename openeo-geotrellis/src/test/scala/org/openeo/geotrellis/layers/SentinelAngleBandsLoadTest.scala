@@ -628,7 +628,7 @@ class SentinelAngleBandsLoadTest {
     val bands = Seq("granule_metadata##1", "granule_metadata##6")
     val layer = loadLayer(factory(bands, 10, xmlPath = path, softErrors = true), aoi, utm31)
 
-    assertTrue(layer.isEmpty, "all-NoData angle-only tiles must follow the default retention policy")
+    assertTrue(layer.isEmpty(), "all-NoData angle-only tiles must follow the default retention policy")
   }
 
   @Test

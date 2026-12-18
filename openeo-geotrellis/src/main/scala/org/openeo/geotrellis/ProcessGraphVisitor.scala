@@ -12,40 +12,43 @@ abstract class ProcessGraphVisitor() {
 
     def resolveFromNode(node: Any, fromNode: Any): java.util.Map[String,Any] = {
       processGraph.getOrDefault(fromNode,null) match {
-        case value:java.util.Map[String,Any] => value
+        case value: java.util.Map[_, _] => value.asInstanceOf[java.util.Map[String, Any]]
         case null => throw new ProcessGraphVisitException(s"from_node $fromNode (referenced by $node) not in process graph.")
       }
     }
 
     var resultNode: Option[String] = None
     processGraph.forEach {
-      case (node, nodeDict: java.util.Map[String,Object]) =>
+      case (node, nodeDict: java.util.Map[_, _]) =>
         if (nodeDict.containsKey("result")) {
           if (resultNode.isDefined)
             throw new ProcessGraphVisitException(s"Multiple result nodes found: $resultNode, $node")
           resultNode = Some(node)
         }
         var arguments: java.util.Map[String, Object] = nodeDict.get("arguments") match {
-          case v:java.util.Map[String,Object] => v
+          case v: java.util.Map[_, _] => v.asInstanceOf[java.util.Map[String, Object]]
           case _ => new java.util.HashMap[String, Object]
         }
 
         arguments.forEach {
-          case (_, value: java.util.Map[String, Object]) =>
+          case (_, valueRaw: java.util.Map[_, _]) =>
+            val value = valueRaw.asInstanceOf[java.util.Map[String, Object]]
             value.getOrDefault("from_node",null) match {
               case fromNode: String =>
                 value.put("node", resolveFromNode(node, fromNode))
               case null =>
                 value.forEach {
-                  case (k, v: Map[String, Object]) =>
+                  case (k, vRaw: Map[_, _]) =>
+                      val v = vRaw.asInstanceOf[Map[String, Object]]
                       if (v.contains("from_node"))
                         value.put(k, resolveFromNode(node, v("from_node")))
                   case _ =>
                 }
             }
-          case (argId, value: List[Object]) =>
+          case (argId, value: List[_]) =>
             value.foreach {
-              case elem: Map[String, Object] =>
+              case elemRaw: Map[_, _] =>
+                val elem = elemRaw.asInstanceOf[Map[String, Object]]
                 if (elem.contains("from_node"))
                   arguments.put(argId, resolveFromNode(node, elem("from_node")))
             }
@@ -59,8 +62,8 @@ abstract class ProcessGraphVisitor() {
   def acceptProcessGraph(graph: java.util.Map[String, Object]): ProcessGraphVisitor = {
     val topLevelNode = dereferenceFromNodeArguments(graph)
     graph.get(topLevelNode) match {
-      case map: java.util.Map[String,Object] =>
-        acceptNode(map)
+      case map: java.util.Map[_, _] =>
+        acceptNode(map.asInstanceOf[java.util.Map[String, Object]])
     }
     this
   }
@@ -70,7 +73,7 @@ abstract class ProcessGraphVisitor() {
       case v : String => v
     }
     val arguments = node.get("arguments") match {
-      case v : java.util.Map[String,Object] => v
+      case v: java.util.Map[_, _] => v.asInstanceOf[java.util.Map[String, Object]]
       case _ => new java.util.HashMap[String,Object]
     }
     val namespace = node.getOrDefault("namespace",null) match {
@@ -88,7 +91,8 @@ abstract class ProcessGraphVisitor() {
         enterArray(argId)
         _acceptArgumentList(value)
         leaveArray(argId)
-      case (argId, value: java.util.Map[String, Object]) =>
+      case (argId, valueRaw: java.util.Map[_, _]) =>
+        val value = valueRaw.asInstanceOf[java.util.Map[String, Object]]
         enterArgument(argId, value)
         _acceptArgumentDict(value)
         leaveArgument(argId, value)
@@ -101,7 +105,8 @@ abstract class ProcessGraphVisitor() {
 
   private def _acceptArgumentList(elements: List[Any]): Unit = {
     elements.foreach {
-      case elem: java.util.Map[String, Object] =>
+      case elemRaw: java.util.Map[_, _] =>
+        val elem = elemRaw.asInstanceOf[java.util.Map[String, Object]]
         _acceptArgumentDict(elem)
         arrayElementDone(elem)
       case elem: Number =>
@@ -112,10 +117,10 @@ abstract class ProcessGraphVisitor() {
   // Accept a dictionary argument
   private def _acceptArgumentDict(value: java.util.Map[String, Object]): Unit = {
     value.getOrDefault("from_node",null) match {
-      case node: java.util.Map[String, Object] => acceptNode(node)
+      case node: java.util.Map[_, _] => acceptNode(node.asInstanceOf[java.util.Map[String, Object]])
       case _: String =>
         value.getOrDefault("node",null) match {
-          case node: java.util.Map[String,Object] => acceptNode(node)
+          case node: java.util.Map[_, _] => acceptNode(node.asInstanceOf[java.util.Map[String, Object]])
           case null =>
             value.getOrDefault("process_id",None) match {
               case Some(_) => acceptNode(value)
@@ -128,7 +133,7 @@ abstract class ProcessGraphVisitor() {
         }
       case null =>
         value.getOrDefault("process_id",null) match {
-          case _:java.util.Map[String,Any] => acceptNode(value)
+          case _: java.util.Map[_, _] => acceptNode(value)
           case null =>
             value.getOrDefault("from_parameter",null) match {
               case parameter:String => fromParameter(parameter)
@@ -219,7 +224,7 @@ class GeotrellisTileProcessGraphVisitor (_builder: Option[OpenEOProcessScriptBui
 
   def _acceptDict(value: java.util.Map[String, Object]): Unit = {
       value.get("process_graph") match {
-      case v: java.util.Map[String,Object] => acceptProcessGraph(v)
+      case v: java.util.Map[_, _] => acceptProcessGraph(v.asInstanceOf[java.util.Map[String, Object]])
     }
   }
 

@@ -15,12 +15,12 @@ import org.openeo.geotrelliscommon.{BatchJobMetadataTracker, DataCubeParameters,
 import org.openeo.opensearch.OpenSearchClient
 import org.openeo.opensearch.OpenSearchResponses.{Feature, Link}
 import org.openeo.opensearch.backends.{CreodiasClient, OscarsClient}
-import org.slf4j.LoggerFactory
+import org.slf4j.{Logger, LoggerFactory}
 
 import java.net.URL
 import java.time.ZonedDateTime
 import java.util
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 /**
  * A class that looks like a pyramid factory, but does not build a full datacube. Instead, it generates an RDD[SpaceTimeKey, ProductPath].
@@ -81,7 +81,7 @@ class FileRDDFactory(openSearch: OpenSearchClient, openSearchCollectionId: Strin
     )
 
     //construct Spatial Keys that we want to load
-    val requiredKeys: RDD[SpatialKey] = sc.parallelize(polygons.polygons)
+    val requiredKeys: RDD[SpatialKey] = sc.parallelize(polygons.polygons.toIndexedSeq)
       .map(_.reproject(polygons.crs, metadata.crs))
       .clipToGrid(metadata.layout)
       .groupByKey()
@@ -142,7 +142,7 @@ class FileRDDFactory(openSearch: OpenSearchClient, openSearchCollectionId: Strin
 
 object FileRDDFactory {
   // Ignore trailing $'s in the class names for Scala objects
-  private implicit val logger = LoggerFactory.getLogger(this.getClass.getName.stripSuffix("$"))
+  private implicit val logger: Logger = LoggerFactory.getLogger(this.getClass.getName.stripSuffix("$"))
 
   /*
    * Poor man's JSON serialization

@@ -11,7 +11,7 @@ object PythonTranslator {
   def toPython[T, M <: GeneratedMessage](
     rdd: RDD[T]
   )(implicit codec: ProtoBufCodec[T, M]): JavaRDD[Array[Byte]] = {
-    val result = rdd.map { v => codec.encode(v).toByteArray }.toJavaRDD
+    val result = rdd.map { v => codec.encode(v).toByteArray }.toJavaRDD()
     result
   }
 

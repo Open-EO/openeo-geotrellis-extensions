@@ -10,7 +10,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import org.openeo.geotrellis.ComputeStatsGeotrellisAdapterTest.{polygon1, polygon2}
 
 import java.nio.file.{Files, Paths}
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 object ProjectedPolygonsTest {
   val outDir: java.nio.file.Path = Paths.get("tmp/ProjectedPolygonsTest/")
@@ -148,7 +148,7 @@ class ProjectedPolygonsTest {
 
     val filename = path.substring(path.lastIndexOf("/") + 1) + "_split.geojson"
     // Prepare to manually inspect output in QGIS:
-    dumpGeoJson(toGeoJsonDebug(ppSplit), Some(outDir + "/" + filename))
+    dumpGeoJson(toGeoJsonDebug(ppSplit), Some(s"$outDir/$filename"))
 
     if (path != "/org/openeo/geotrellis/geojson/inputShapes/world_extent_bigger.json") {
       // world_extent_bigger goes larger than the world extent, so after cutting it will intersect itself
@@ -181,7 +181,7 @@ class ProjectedPolygonsTest {
     val reference = ProjectedPolygons.fromVectorFile(referencePath.getPath)
 
     // Prepare to manually inspect output in QGIS:
-    dumpGeoJson(toGeoJsonDebug(ppReprojected), Some(outDir / path.substring(path.lastIndexOf("/") + 1) + "_reprojected_" + targetCrs))
+    dumpGeoJson(toGeoJsonDebug(ppReprojected), Some(s"${outDir / path.substring(path.lastIndexOf("/") + 1)}_reprojected_$targetCrs"))
     assertTrue(outlineEquals(reference.getFlatMultiPolygon, ppReprojected.getFlatMultiPolygon, 0.1))
 
     val end = System.currentTimeMillis()
@@ -197,7 +197,7 @@ class ProjectedPolygonsTest {
       Point(728000, 7751000),
       pointBegin,
     ))), CRS.fromName("EPSG:32660"))
-    dumpGeoJson(toGeoJsonDebug(pp), Some(outDir + "/testRefineToLatLngOverAntimeridian"))
+    dumpGeoJson(toGeoJsonDebug(pp), Some(s"$outDir/testRefineToLatLngOverAntimeridian"))
 
     val ppReprojected = projectedPolygonWrapAntimeridian(pp.safeReproject(LatLng, refine = true))
     val pReprojected = ppReprojected.getFlatMultiPolygon
@@ -205,7 +205,7 @@ class ProjectedPolygonsTest {
     // Prepare to manually inspect output in QGIS:
     val filename = "testRefineToLatLngOverAntimeridian_reprojected.geojson"
 
-    dumpGeoJson(toGeoJsonDebug(ppReprojected), Some(outDir + "/" + filename))
+    dumpGeoJson(toGeoJsonDebug(ppReprojected), Some(s"$outDir/$filename"))
     ppReprojected.splitPolygonsOnWrapPoint()  // test if error is thrown.
 
     val referencePath = getClass.getResource("/org/openeo/geotrellis/geojson/testRefineToLatLngOverAntimeridianReference/" + filename)

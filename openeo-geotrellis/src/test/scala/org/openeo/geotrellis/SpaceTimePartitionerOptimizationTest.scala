@@ -63,7 +63,7 @@ class SpaceTimePartitionerOptimizationTest {
       }
     }
     //print to show partitioning scheme
-    matrix foreach { row => row foreach{x => print(s"${x} - ")}; println }
+    matrix foreach { row => row foreach{x => print(s"${x} - ")}; println() }
   }
 
   @Test
@@ -106,12 +106,12 @@ class SpaceTimePartitionerOptimizationTest {
       }
     }
     //print to show partitioning scheme
-    matrix foreach { row => row foreach{x => print(s"${x} - ")}; println }
+    matrix foreach { row => row foreach{x => print(s"${x} - ")}; println() }
 
   }
 
   @Test
-  def testKeyIndexPreservesOrdering(){
+  def testKeyIndexPreservesOrdering(): Unit = {
 
 
     val allKeys: immutable.Seq[SpaceTimeKey] = generateKeys

@@ -11,24 +11,25 @@ import org.openeo.geotrellis.file.AbstractPyramidFactory.{FileIMGeoTiffAttribute
 import org.openeo.geotrellis.file.Sentinel2RadiometryPyramidFactory._
 
 import scala.jdk.CollectionConverters._
+import scala.language.implicitConversions
 
 object Sentinel2RadiometryPyramidFactory {
   object Band extends Enumeration {
     // Jesus Christ almighty
-    private[file] case class Val(fileMarker: String) extends super.Val
-    implicit def valueToVal(x: Value): Val = x.asInstanceOf[Val]
+    private[file] case class BandVal(fileMarker: String) extends super.Val
+    implicit def valueToVal(x: Value): BandVal = x.asInstanceOf[BandVal]
 
-    val B01 = Val("TOC-B01_60M")
-    val B02 = Val("TOC-B02_10M")
-    val B03 = Val("TOC-B03_10M")
-    val B04 = Val("TOC-B04_10M")
-    val B05 = Val("TOC-B05_20M")
-    val B06 = Val("TOC-B06_20M")
-    val B07 = Val("TOC-B07_20M")
-    val B08 = Val("TOC-B08_10M")
-    val B11 = Val("TOC-B11_20M")
-    val B12 = Val("TOC-B12_20M")
-    val B8A = Val("TOC-B8A_20M")
+    val B01 = BandVal("TOC-B01_60M")
+    val B02 = BandVal("TOC-B02_10M")
+    val B03 = BandVal("TOC-B03_10M")
+    val B04 = BandVal("TOC-B04_10M")
+    val B05 = BandVal("TOC-B05_20M")
+    val B06 = BandVal("TOC-B06_20M")
+    val B07 = BandVal("TOC-B07_20M")
+    val B08 = BandVal("TOC-B08_10M")
+    val B11 = BandVal("TOC-B11_20M")
+    val B12 = BandVal("TOC-B12_20M")
+    val B8A = BandVal("TOC-B8A_20M")
   }
 }
 

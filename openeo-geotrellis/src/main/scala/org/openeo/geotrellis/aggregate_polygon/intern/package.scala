@@ -59,7 +59,7 @@ package object intern {
 
     val splitPolygons =
       try {
-        Some(splitOverlappingPolygons(polygons))
+        Some(splitOverlappingPolygons(polygons.toIndexedSeq))
       } catch {
         case e: Exception =>
           e.printStackTrace()
@@ -91,7 +91,7 @@ package object intern {
 
       dates.foreach(d => statisticsCallback.onComputed(d, {
         val maybeResultses: Array[Option[Array[MeanResult]]] = results.map(_.get(d))
-        val converted: Seq[Seq[_ <: MeanResult]] = maybeResultses.map {
+        val converted: Seq[Seq[_ <: MeanResult]] = maybeResultses.toIndexedSeq.map {
           case Some(r) => r.map { meanResult => new MeanResult(meanResult.sum, meanResult.valid, meanResult.total, Option.empty, Option.empty) }.toSeq
           case None => Seq.empty
         }
@@ -170,12 +170,12 @@ package object intern {
           val lower = SpaceTimeKey(minKey, TemporalKey(day))
           val upper = SpaceTimeKey(maxKey, TemporalKey(day))
           val dataLayer = datacube.partitioner match {
-            case Some(rp: SpacePartitioner[SpaceTimeKey]) =>
+            case Some(rp: SpacePartitioner[_]) =>
               val partitionIndicies = (rp.getPartition(lower), rp.getPartition(upper)) match {
                 case (l, u) => Math.min(l, u) to Math.max(l, u)
               }
               PartitionPruningRDD.create(datacube, partitionIndicies.contains).filterByRange(lower, upper)
-            case Some(rp: RangePartitioner[SpaceTimeKey, MultibandTile]) =>
+            case Some(rp: RangePartitioner[_, _]) =>
               datacube.filterByRange(lower, upper)
             case _ =>
               datacube.persist(MEMORY_AND_DISK_SER).filterByRange(lower, upper)
@@ -247,7 +247,7 @@ package object intern {
       val histogramsForDate = MultibandZonal.histogramDouble(dataLayer.toSpatial(date), zoneLayer, zoneLayer.partitioner)
       val doubleHistograms = histogramsForDate
         .filter { case (zone, _) => zone != Int.MinValue } // noDataValue for IntConstantNoDataCellType of mask layer
-        .mapValues(_.map((hist: Histogram[Double]) => {
+        .view.mapValues(_.map((hist: Histogram[Double]) => {
           val mutableCopy = hist.mutable()
 
           mutableCopy.values()
@@ -315,7 +315,7 @@ package object intern {
 
     val splitPolygons =
       try {
-        Some(splitOverlappingPolygons(polygons))
+        Some(splitOverlappingPolygons(polygons.toIndexedSeq))
       } catch {
         case e: Exception =>
           e.printStackTrace()
@@ -351,7 +351,7 @@ package object intern {
         newHist
       }
 
-      dates.foreach(d => statisticsCallback.onComputed(d, results.flatMap(_.get(d)).map(_.map(filterNoDataFromHistogram).toSeq)))
+      dates.foreach(d => statisticsCallback.onComputed(d, results.flatMap(_.get(d)).map(_.map(filterNoDataFromHistogram).toSeq).toIndexedSeq))
     }
   }
 
@@ -359,7 +359,7 @@ package object intern {
   private def computeHistogramTimeSeries(maskedRdd: MultibandTileLayerRDD[SpaceTimeKey], multiPolygons: Array[MultiPolygon], crs: CRS, sc: SparkContext): Array[RDD[(TemporalKey, Array[Histogram[Double]])]] = {
 
     if (multiPolygons.length > 1) {
-      maskedRdd.cache
+      maskedRdd.cache()
     }
 
     val reprojected = multiPolygons.map(_.reproject(crs, maskedRdd.metadata.crs))

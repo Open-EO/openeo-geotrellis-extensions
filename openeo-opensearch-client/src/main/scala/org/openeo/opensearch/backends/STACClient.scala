@@ -34,7 +34,7 @@ class STACClient(private val endpoint: URL = new URI("https://earth-search.aws.e
       def from(page: Int): Seq[Feature] = {
         val FeatureCollection(itemsPerPage, features) = getProductsFromPage(
           collectionId, dateRange, bbox, attributeValues, correlationId, processingLevel, page)
-        if (itemsPerPage <= 0) Seq() else features ++ from(page + 1)
+        if (itemsPerPage <= 0) Seq() else features.toIndexedSeq ++ from(page + 1)
       }
 
       from(page = 1)
@@ -44,7 +44,7 @@ class STACClient(private val endpoint: URL = new URI("https://earth-search.aws.e
           val getProducts = http(uri.toString)
           val json = execute(getProducts)
           val (featureCollection, nextPage) = STACFeatureCollection.parse(json, toS3URL = s3URLS, dedup = true)
-          featureCollection.features ++ from(nextPage)
+          featureCollection.features.toIndexedSeq ++ from(nextPage)
         case None => Seq()
       }
 
@@ -52,7 +52,7 @@ class STACClient(private val endpoint: URL = new URI("https://earth-search.aws.e
         collectionId, dateRange, bbox, attributeValues
       )
 
-      firstPageFeatures ++ from(secondPage)
+      firstPageFeatures.toIndexedSeq ++ from(secondPage)
     }
   }
 

@@ -9,7 +9,7 @@ import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
 import java.time.ZonedDateTime
 import java.util
 import java.util.UUID
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 object BatchProcessingService {
   case class BatchProcess(id: String, status: String, value_estimate: java.math.BigDecimal, errorMessage: String)
@@ -190,9 +190,9 @@ class BatchProcessingService(endpoint: String, val bucketName: String, authorize
     }
 
     // their intersections with input polygons (all should be in LatLng)
-    val intersectionFeatures = features.mapValues(feature =>
+    val intersectionFeatures = features.view.mapValues(feature =>
       feature.mapGeom(geom => geom intersection geometry)
-    )
+    ).toMap
 
     val batchProcessingApi = new BatchProcessingApi(endpoint)
 

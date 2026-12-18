@@ -38,7 +38,7 @@ class GetInfoSparkListener extends SparkListener {
 
   def getJobsCompleted: Int = jobsCompleted.get()
 
-  def getPeakMemoryMB:Float = peakMemory.get()/(1024*1024)
+  def getPeakMemoryMB:Float = (peakMemory.get()/(1024*1024)).toFloat
 
   def printStatus(): Unit = {
     println("***************** Aggregate metrics *****************************")

@@ -41,7 +41,8 @@ import protos.tupleMessages._
 import spire.syntax.cfor._
 
 import java.util.ArrayList
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
+import scala.language.implicitConversions
 import scala.language.postfixOps
 
 
@@ -313,7 +314,7 @@ class SpatialTiledRasterLayer(
   }
 
   def stitch: Array[Byte] =
-    PythonTranslator.toPython[MultibandTile, ProtoMultibandTile](ContextRDD(rdd, rdd.metadata).stitch.tile)
+    PythonTranslator.toPython[MultibandTile, ProtoMultibandTile](ContextRDD(rdd, rdd.metadata).stitch().tile)
 
   def saveStitched(path: String): Unit =
     saveStitched(path, None, None)
@@ -436,7 +437,7 @@ class SpatialTiledRasterLayer(
   }
 
   def collectKeys(): java.util.ArrayList[Array[Byte]] =
-    PythonTranslator.toPython[SpatialKey, ProtoSpatialKey](rdd.keys.collect)
+    PythonTranslator.toPython[SpatialKey, ProtoSpatialKey](rdd.keys.collect().toIndexedSeq)
 
   def getPointValues(
     points: java.util.Map[Long, Array[Byte]],
@@ -447,6 +448,7 @@ class SpatialTiledRasterLayer(
     val idedKeys: Map[Long, Point] =
       points
         .asScala
+        .view
         .mapValues { WKB.read(_).asInstanceOf[Point] }
         .toMap
 
@@ -739,7 +741,7 @@ object SpatialTiledRasterLayer {
       val re = RasterExtent(ex, ld.tileCols, ld.tileRows)
       val tile = ArrayTile.empty(cellType, re.cols, re.rows)
       val vd = new VoronoiDiagram(dt.value, ex)
-      vd.voronoiCellsWithPoints.foreach(EuclideanDistanceTile.rasterizeDistanceCell(re, tile)(_))
+      vd.voronoiCellsWithPoints().foreach(EuclideanDistanceTile.rasterizeDistanceCell(re, tile)(_))
       (sk, MultibandTile(tile))
     } }, preservesPartitioning=true)
 

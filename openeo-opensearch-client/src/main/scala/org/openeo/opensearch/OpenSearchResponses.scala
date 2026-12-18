@@ -306,7 +306,7 @@ object OpenSearchResponses {
           if (isDuplicate(featuresSorted(i), featuresSorted(j))) {
             dupClusters(featuresSorted(j)) += featuresSorted(i)
             foundDupToAttachTo = true
-            break
+            break()
           }
         }
       }
@@ -890,7 +890,7 @@ object OpenSearchResponses {
             deduplicationOrderValue = c.downField("properties").downField("published").as[String].toOption
             cloudCover = c.downField("properties").downField("cloudCover").as[Double].toOption
           } yield {
-            val theGeometry = tryToMakeGeometryValid(ensureValidGeometry(geometry).toString().parseGeoJson[Geometry], Some(id))
+            val theGeometry = tryToMakeGeometryValid(ensureValidGeometry(geometry).toString().parseGeoJson[Geometry](), Some(id))
             val extent = theGeometry.extent
             val tileIDMatcher = TILE_PATTERN.matcher(id)
             val tileID =
@@ -965,9 +965,12 @@ object OpenSearchResponses {
     private def retainTileIds(features: Array[Feature], tileIdValue: Option[Any]): Array[Feature] =
       tileIdValue match {
         case Some(pattern: String) => retainTileIds(features, tileIdValue = Some(Collections.singletonList(pattern)))
-        case Some(patterns: java.util.List[String]) => features.filter(feature => feature.tileID match {
+        case Some(patterns: java.util.List[_]) => features.filter(feature => feature.tileID match {
           case Some(tileId) =>
-            val matchesPatterns = patterns.stream().anyMatch(pattern => tileId matches pattern.replace("*", ".*"))
+            val matchesPatterns = patterns.asScala.exists {
+              case pattern: String => tileId matches pattern.replace("*", ".*")
+              case _ => false
+            }
             logger.debug(s"${if (matchesPatterns) "retaining" else "omitting"} feature ${feature.id} with tileId $tileId")
             matchesPatterns
           case _ =>

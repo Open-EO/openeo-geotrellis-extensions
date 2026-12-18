@@ -268,12 +268,12 @@ class TileGridTest {
     gtiffOptions.setOverview("ALL")
     gtiffOptions.setTileSize(128)
 
-    val tiles = geotiff.saveStitchedTileGridTemporal(layer, outDir + "/", "10km", DeflateCompression(6), gtiffOptions)
+    val tiles = geotiff.saveStitchedTileGridTemporal(layer, s"$outDir/", "10km", DeflateCompression(6), gtiffOptions)
     val expectedTiles = Set(
-      (outDir + "/openEO_2020-04-05Z_31UDS_3_4.tif", isoFormattedDate),
-      (outDir + "/openEO_2020-04-05Z_31UDS_2_4.tif", isoFormattedDate),
-      (outDir + "/openEO_2020-04-05Z_31UDS_3_5.tif", isoFormattedDate),
-      (outDir + "/openEO_2020-04-05Z_31UDS_2_5.tif", isoFormattedDate)
+      (s"$outDir/openEO_2020-04-05Z_31UDS_3_4.tif", isoFormattedDate),
+      (s"$outDir/openEO_2020-04-05Z_31UDS_2_4.tif", isoFormattedDate),
+      (s"$outDir/openEO_2020-04-05Z_31UDS_3_5.tif", isoFormattedDate),
+      (s"$outDir/openEO_2020-04-05Z_31UDS_2_5.tif", isoFormattedDate)
     )
 
     Assertions.assertEquals(expectedTiles, tiles.asScala.map { case item => (item.assets.values().iterator().next().href, item.datetime) }.toSet.asInstanceOf[Set[(String, String)]])

@@ -7,7 +7,7 @@ import geotrellis.raster._
 import org.openeo.geotrellis.croptype.CroptypeInference.TargetDatatype
 import org.slf4j.LoggerFactory
 
-import java.net.URL
+import java.net.URI
 import java.nio.file.{Files, Paths}
 import scala.jdk.CollectionConverters._
 
@@ -85,7 +85,7 @@ object OnnxInferenceUtils {
       if (Files.exists(path)) {
         Files.readAllBytes(path)
       } else {
-        new URL(model).openStream() match {
+        URI.create(model).toURL.openStream() match {
           case s => try s.readAllBytes() finally s.close()
         }
       }

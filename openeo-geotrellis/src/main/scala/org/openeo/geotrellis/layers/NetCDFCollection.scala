@@ -106,7 +106,7 @@ object NetCDFCollection {
                 val extraDim = dimensions.filterNot(d => d == "x" || d == "y")
                 val tVar = Option(ds.findVariable("t"))
                   .getOrElse(throw new IllegalArgumentException(s"Time dimension variable 't' not found in ${rs.path}."))
-                val units = Option(tVar.findAttributeIgnoreCase("units")).map(_.getStringValue).orNull
+                val units = Option(tVar.attributes().findAttributeIgnoreCase("units")).map(_.getStringValue).orNull
 
                 if (!conventions.startsWith("CF-1")) {
                   throw new IllegalArgumentException(s"Only netCDF files with CF-1.x conventions are supported by this openEO backend, but found ${conventions}.")
@@ -143,7 +143,7 @@ object NetCDFCollection {
 
         })
       })
-      val byTime: Map[ZonedDateTime, Array[(String, ProjectedExtent, Tile)]] = allTiles.groupBy(_._1).mapValues(_.map(_._2)).toMap
+      val byTime: Map[ZonedDateTime, Array[(String, ProjectedExtent, Tile)]] = allTiles.groupBy(_._1).view.mapValues(_.map(_._2)).toMap
       byTime.map(t => {
         val sortedBands = t._2.sortBy(_._1)
         (TemporalProjectedExtent(t._2.head._2, t._1), MultibandTile(sortedBands.map(_._3)))

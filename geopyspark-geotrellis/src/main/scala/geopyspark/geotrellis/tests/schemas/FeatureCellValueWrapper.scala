@@ -23,7 +23,7 @@ object FeatureCellValueWrapper {
     val multiLines = MultiLineString(lines)
 
     sc.parallelize(
-      Array(
+      Seq(
         Feature(multiLines, CellValue(1, 0)),
         Feature(lines.head, CellValue(1, 0)),
         Feature(points.head, CellValue(2, 1))

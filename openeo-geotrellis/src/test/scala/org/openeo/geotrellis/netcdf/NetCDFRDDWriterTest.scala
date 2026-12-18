@@ -23,7 +23,7 @@ import org.openeo.geotrellis.{LayerFixtures, ProjectedPolygons, TemporalResoluti
 import org.openeo.geotrelliscommon.{ByKeyPartitioner, DataCubeParameters, SparseSpaceTimePartitioner}
 import org.slf4j.LoggerFactory
 import ucar.ma2.DataType
-import ucar.nc2.dataset.NetcdfDataset
+import ucar.nc2.dataset.NetcdfDatasets
 
 import java.nio.file.Path
 import java.time.LocalTime.MIDNIGHT
@@ -76,7 +76,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val geometriesPath = getClass.getResource("/org/openeo/geotrellis/minimallyOverlappingGeometryCollection.json").getPath
     val polygons = ProjectedPolygons.fromVectorFile(geometriesPath)
 
-    val extent = polygons.polygons.seq.extent
+    val extent = polygons.polygons.toIndexedSeq.extent
     val bbox = ProjectedExtent(ProjectedExtent(extent, LatLng).reproject(utm31), utm31)
     val polygonsUTM31 = ProjectedPolygons.reproject(polygons, 32631)
 
@@ -87,7 +87,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
 
     val layer = LayerFixtures.testLayerProvider(NonEmptyList.of("TOC-B04_10M", "TOC-B03_10M", "TOC-B02_10M", "SCENECLASSIFICATION_20M"), "org/openeo/geotrellis/testWriteSamples_features.json").readMultibandTileLayer(from = date, to = date.plusDays(20), bbox, polygonsUTM31.polygons, utm31, 14, sc = sc, Some(dcParams))
     val partitioner = layer.partitioner.get
-    assert(partitioner.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assert(partitioner.isInstanceOf[SpacePartitioner[_]])
     val index: PartitionerIndex[SpaceTimeKey] = partitioner.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
     assert(index.isInstanceOf[SparseSpaceTimePartitioner])
     assert(layer.metadata.tileCols == 64)
@@ -245,7 +245,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val polySeq = List(MultiPolygon(polygon1_nativecrs), MultiPolygon(polygon2_nativecrs), MultiPolygon(polygon3_nativecrs)).toArray
     val polygons = ProjectedPolygons(polySeq, CRS.fromEpsgCode(32630))
 
-    val extent = polygons.polygons.seq.extent
+    val extent = polygons.polygons.toIndexedSeq.extent
     val bbox = ProjectedExtent(extent, utm30)
 
     val dcParams = new DataCubeParameters()
@@ -305,7 +305,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val utm31 = CRS.fromEpsgCode(32631)
     val polygons = ProjectedPolygons.fromVectorFile(getClass.getResource("/org/openeo/geotrellis/minimallyOverlappingGeometryCollection.json").getPath)
 
-    val extent = polygons.polygons.seq.extent
+    val extent = polygons.polygons.toIndexedSeq.extent
     val bbox = ProjectedExtent(ProjectedExtent(extent, LatLng).reproject(utm31), utm31)
     val polygonsUTM31 = ProjectedPolygons.reproject(polygons, 32631)
 
@@ -363,7 +363,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     def testStatistics(imageTile: Tile, expectedStatistics: util.HashMap[String, Any] = null, polygon: Geometry = polygon0, expectedShape: Array[Int] = Array(512, 512), addStatistics: Boolean = true): Unit = {
       val polygons = ProjectedPolygons(polygon, CRS.fromEpsgCode(4326))
       val sampleNames = polygons.polygons.indices.map(_.toString)
-      val layer = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, Raster(MultibandTile(imageTile, imageTile, imageTile), extentWorld), TileLayout(imageTile.cols / 256, imageTile.rows / 256, 256, 256), LatLng)
+      val layer = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate(), Raster(MultibandTile(imageTile, imageTile, imageTile), extentWorld), TileLayout(imageTile.cols / 256, imageTile.rows / 256, 256, 256), LatLng)
 
       val formatOptions = new NetCDFOptions
       formatOptions.setBandNames(new util.ArrayList(util.Arrays.asList("B04", "B03", "B02")))
@@ -389,7 +389,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       }
       assertArrayEquals(bbox, metadata.get("proj:bbox").asInstanceOf[Array[Double]], 0.01)
       assertTrue(metadata.containsKey("bands"))
-      assertTrue(metadata.get("bands").isInstanceOf[java.util.ArrayList[java.util.HashMap[String, Any]]])
+      assertTrue(metadata.get("bands").isInstanceOf[java.util.ArrayList[_]])
       val bands = metadata.get("bands").asInstanceOf[java.util.ArrayList[java.util.HashMap[String, Any]]]
       assertEquals(3, bands.size())
       bands.forEach(band => {
@@ -479,7 +479,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val expectedPaths = util.Collections.singletonList("/tmp/stitched.nc")
 
     assertEquals(expectedPaths, sampleFilenames)
-    val ds = NetcdfDataset.openDataset("/tmp/stitched.nc", true, null)
+    val ds = NetcdfDatasets.openDataset("/tmp/stitched.nc", true, null)
     val b04 = ds.findVariable("TOC-B04_10M")
 
     val assets = allAssets(items)
@@ -502,29 +502,29 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val expectedPaths = util.Collections.singletonList("/tmp/stitched.nc")
     assertEquals(expectedPaths, sampleFilenames)
 
-    val ds = NetcdfDataset.openDataset("/tmp/stitched.nc", true, null)
+    val ds = NetcdfDatasets.openDataset("/tmp/stitched.nc", true, null)
     val b04 = ds.findVariable("TOC-B04_10M")
 
     assertEquals(2, ds.findDimension("t").getLength)
 
-    val unsigned = b04.findAttributeIgnoreCase("_Unsigned")
+    val unsigned = b04.attributes().findAttributeIgnoreCase("_Unsigned")
     assertEquals("true", unsigned.getValue(0))
 
-    val longName = b04.findAttributeIgnoreCase("long_name")
+    val longName = b04.attributes().findAttributeIgnoreCase("long_name")
     assertEquals("TOC-B04_10M", longName.getValue(0))
 
-    val units = b04.findAttributeIgnoreCase("units")
+    val units = b04.attributes().findAttributeIgnoreCase("units")
     assertEquals("", units.getValue(0))
 
-    val fillValueDefault = b04.findAttributeIgnoreCase("_fillValue")
+    val fillValueDefault = b04.attributes().findAttributeIgnoreCase("_fillValue")
     assertEquals(-1.toShort, fillValueDefault.getValue(0))
 
 
-    val gridMapping = b04.findAttributeIgnoreCase("grid_mapping")
+    val gridMapping = b04.attributes().findAttributeIgnoreCase("grid_mapping")
     assertEquals("crs", gridMapping.getValue(0))
 
 
-    val chunking = b04.findAttributeIgnoreCase("_ChunkSizes")
+    val chunking = b04.attributes().findAttributeIgnoreCase("_ChunkSizes")
     assertEquals(1, chunking.getValue(0))
     assertEquals(256, chunking.getValue(1))
     assertEquals(256, chunking.getValue(2))
@@ -545,26 +545,26 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val sampleFilenamesChosen: util.List[String] = assetFileNames(NetCDFRDDWriter.writeRasters(layerChosen, "/tmp/stitched.nc", options))
     assertEquals(expectedPaths, sampleFilenamesChosen)
 
-    val dsChosen = NetcdfDataset.openDataset("/tmp/stitched.nc", true, null)
+    val dsChosen = NetcdfDatasets.openDataset("/tmp/stitched.nc", true, null)
     val b04Chosen = dsChosen.findVariable("TOC-B04_10M")
 
     assertEquals(2, dsChosen.findDimension("t").getLength)
 
-    val unsignedChosen = b04Chosen.findAttributeIgnoreCase("_Unsigned")
+    val unsignedChosen = b04Chosen.attributes().findAttributeIgnoreCase("_Unsigned")
     assertEquals("true", unsignedChosen.getValue(0))
 
-    val longNameChosen = b04Chosen.findAttributeIgnoreCase("long_name")
+    val longNameChosen = b04Chosen.attributes().findAttributeIgnoreCase("long_name")
     assertEquals("TOC-B04_10M", longNameChosen.getValue(0))
-    val unitsChosen = b04Chosen.findAttributeIgnoreCase("units")
+    val unitsChosen = b04Chosen.attributes().findAttributeIgnoreCase("units")
     assertEquals("", unitsChosen.getValue(0))
 
-    val fillValueChosen = b04Chosen.findAttributeIgnoreCase("_fillValue")
+    val fillValueChosen = b04Chosen.attributes().findAttributeIgnoreCase("_fillValue")
     assertEquals(9.toShort, fillValueChosen.getValue(0))
 
-    val gridMappingChosen = b04Chosen.findAttributeIgnoreCase("grid_mapping")
+    val gridMappingChosen = b04Chosen.attributes().findAttributeIgnoreCase("grid_mapping")
     assertEquals("crs", gridMappingChosen.getValue(0))
 
-    val chunkingChosen = b04Chosen.findAttributeIgnoreCase("_ChunkSizes")
+    val chunkingChosen = b04Chosen.attributes().findAttributeIgnoreCase("_ChunkSizes")
     assertEquals(1, chunkingChosen.getValue(0))
     assertEquals(256, chunkingChosen.getValue(1))
     assertEquals(256, chunkingChosen.getValue(2))
@@ -597,16 +597,16 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val expectedPaths = util.Collections.singletonList("/tmp/stitched.nc")
 
     assertEquals(expectedPaths, sampleFilenames)
-    val ds = NetcdfDataset.openDataset("/tmp/stitched.nc", true, null)
+    val ds = NetcdfDatasets.openDataset("/tmp/stitched.nc", true, null)
     val b04 = ds.findVariable("TOC-B04_10M")
 
-    val chunking = b04.findAttributeIgnoreCase("_ChunkSizes")
+    val chunking = b04.attributes().findAttributeIgnoreCase("_ChunkSizes")
     assertEquals(256, chunking.getValue(0))
     assertEquals(256, chunking.getValue(1))
     assertEquals("y", b04.getDimension(0).getShortName)
     assertEquals("x", b04.getDimension(1).getShortName)
     val crs = ds.findVariable("x")
-    val units = crs.findAttributeIgnoreCase("units")
+    val units = crs.attributes().findAttributeIgnoreCase("units")
     assertEquals("degrees_east", units.getStringValue)
 
     val assets = allAssets(items)
@@ -621,7 +621,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
   def testWriteSingleNetCDFSpatialItem(): Unit = {
     def testStatistics(imageTile: Tile, expectedStatistics: util.HashMap[String, Any] = null, cropBounds: Option[Extent] = None, expectedShape: Array[Int] = Array(512, 512), addStatistics: Boolean = true, retainTiles:Boolean = true): Unit = {
       val worldExtent = Extent(-180.0, -90.0, 180.0, 90.0)
-      val layer = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, Raster(MultibandTile(imageTile, imageTile, imageTile),worldExtent), TileLayout(imageTile.cols / 256, imageTile.rows / 256, 256, 256), LatLng)
+      val layer = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate(), Raster(MultibandTile(imageTile, imageTile, imageTile),worldExtent), TileLayout(imageTile.cols / 256, imageTile.rows / 256, 256, 256), LatLng)
 
       val options = new NetCDFOptions
       options.setBandNames(new util.ArrayList(util.Arrays.asList("TOC-B04_10M", "TOC-B03_10M", "TOC-B02_10M")))
@@ -723,7 +723,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
         options
       )
       val sampleFilenames: util.List[String] = assetFileNames(items)
-      val ds = NetcdfDataset.openDataset(sampleFilenames.get(0), true, null)
+      val ds = NetcdfDatasets.openDataset(sampleFilenames.get(0), true, null)
       // When the samples are in the same day, they should still be separate
       assertEquals(dates.length, ds.findDimension("t").getLength)
 
@@ -928,7 +928,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     )
     assertTrue(asset.bandStatistics.contains("250m_16_days_EVI"))
 
-    val ds = NetcdfDataset.openDataset(path, false, null)
+    val ds = NetcdfDatasets.openDataset(path, false, null)
     try {
       val evi = ds.findVariable("250m_16_days_EVI")
       assertNotNull(evi)
@@ -960,7 +960,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val items = NetCDFRDDWriter.saveSingleNetCDFGeneric(layer, path, options)
     assertEquals(Seq("VH_VV", "VH_VV_1", "crs_1"), items.get(0).assets.get("openEO").bandNames)
 
-    val ds = NetcdfDataset.openDataset(path, false, null)
+    val ds = NetcdfDatasets.openDataset(path, false, null)
     try {
       val vhvv = ds.findVariable("VH_VV")
       assertNotNull(vhvv)
@@ -999,12 +999,12 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     assertEquals(Seq("Flat:1", "Flat:2", "Flat:3"), asset.bandNames)
     assertTrue(asset.bandStatistics.contains("Flat:1"))
 
-    val ds = NetcdfDataset.openDataset(path, false, null)
+    val ds = NetcdfDatasets.openDataset(path, false, null)
     try {
       for (name <- Seq("Flat:1", "Flat:2", "Flat:3")) {
         val v = ds.findVariable(name)
         assertNotNull(v)
-        assertEquals(name, v.findAttribute("long_name").getStringValue)
+        assertEquals(name, v.attributes().findAttribute("long_name").getStringValue)
         assertEquals(7, v.read("0,0,0").getInt(0))
       }
     } finally {
@@ -1043,7 +1043,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     )
     assertTrue(asset.bandStatistics.contains("250m_16_days_EVI"))
 
-    val ds = NetcdfDataset.openDataset(asset.href, false, null)
+    val ds = NetcdfDatasets.openDataset(asset.href, false, null)
     try {
       val evi = ds.findVariable("250m_16_days_EVI")
       assertNotNull(evi)

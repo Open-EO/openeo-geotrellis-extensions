@@ -20,7 +20,7 @@ import java.time.temporal.ChronoUnit.SECONDS
 import java.time.{Instant, ZoneOffset, ZonedDateTime}
 import java.util
 import java.util.Collections
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 import scala.compat.java8.FunctionConverters._
 
 package object geotrellissentinelhub {
@@ -149,8 +149,8 @@ package object geotrellissentinelhub {
   private[geotrellissentinelhub] def simplify(multiPolygons: Iterable[MultiPolygon]): Geometry with Polygonal =
     dissolve(polygonExteriors(multiPolygons))
 
-  private[geotrellissentinelhub] def sequentialDays(from: ZonedDateTime, to: ZonedDateTime): Stream[ZonedDateTime] = {
-    def sequentialDays0(from: ZonedDateTime): Stream[ZonedDateTime] = from #:: sequentialDays0(from plusDays 1)
+  private[geotrellissentinelhub] def sequentialDays(from: ZonedDateTime, to: ZonedDateTime): LazyList[ZonedDateTime] = {
+    def sequentialDays0(from: ZonedDateTime): LazyList[ZonedDateTime] = from #:: sequentialDays0(from plusDays 1)
 
     sequentialDays0(from)
       .takeWhile(date => !(date isAfter to))

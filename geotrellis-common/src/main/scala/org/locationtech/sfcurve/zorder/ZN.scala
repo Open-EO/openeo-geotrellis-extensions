@@ -13,6 +13,7 @@ package org.locationtech.sfcurve.zorder
 
 import org.locationtech.sfcurve.IndexRange
 
+import scala.collection.immutable.ArraySeq
 import scala.collection.mutable.ArrayBuffer
 
 /**
@@ -125,7 +126,7 @@ abstract class ZN {
     val remaining = new java.util.ArrayDeque[(Long, Long)](100)
 
     // calculate the common prefix in the z-values - we start processing with the first diff
-    val ZPrefix(commonPrefix, commonBits) = longestCommonPrefix(zbounds.flatMap(b => Seq(b.min, b.max)): _*)
+    val ZPrefix(commonPrefix, commonBits) = longestCommonPrefix(ArraySeq.unsafeWrapArray(zbounds.flatMap(b => Seq(b.min, b.max))): _*)
 
     var offset = 64 - commonBits
 

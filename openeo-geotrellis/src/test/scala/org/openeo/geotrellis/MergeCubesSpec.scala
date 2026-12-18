@@ -75,13 +75,15 @@ object MergeCubesSpec {
   }
 
   object AggregationType extends Enumeration {
-    case class Val(fileMarker: String) extends super.Val
+    import scala.language.implicitConversions
 
-    implicit def valueToVal(x: Value): Val = x.asInstanceOf[Val]
+    case class AggregationVal(fileMarker: String) extends super.Val
 
-    val no: Val = Val("noAggregate")
-    val simple: Val = Val("simpleAggregate")
-    val extraNoData: Val = Val("extraNoDataAggregate")
+    implicit def valueToVal(x: Value): AggregationVal = x.asInstanceOf[AggregationVal]
+
+    val no: AggregationVal = AggregationVal("noAggregate")
+    val simple: AggregationVal = AggregationVal("simpleAggregate")
+    val extraNoData: AggregationVal = AggregationVal("extraNoDataAggregate")
   }
 
   def testMergeCubesTiledNoDataArguments: java.util.stream.Stream[Arguments] = util.Arrays.stream((
@@ -129,7 +131,7 @@ class MergeCubesSpec {
     saveRDD(wrappedRDD.toSpatial(wrappedRDD.keys.collect().head.time), 1, path + "wrappedRDD.tiff")
     saveRDD(merged.toSpatial(merged.keys.collect().head.time), 1, path + "merged.tiff")
 
-    val firstTile: MultibandTile = merged.toJavaRDD.take(1).get(0)._2
+    val firstTile: MultibandTile = merged.toJavaRDD().take(1).get(0)._2
     assertEquals(4, firstTile.bandCount)
     assertEquals(specialTile, firstTile.band(0))
 
@@ -152,7 +154,7 @@ class MergeCubesSpec {
     saveRDD(wrappedRDD.toSpatial(wrappedRDD.keys.collect().head.time), 1, path + "wrappedRDD.tiff")
     saveRDD(merged.toSpatial(merged.keys.collect().head.time), 1, path + "merged.tiff")
 
-    val firstTile: MultibandTile = merged.toJavaRDD.take(1).get(0)._2
+    val firstTile: MultibandTile = merged.toJavaRDD().take(1).get(0)._2
     assertEquals(4, firstTile.bandCount)
     assertEquals(specialTile, firstTile.band(0))
 
@@ -249,14 +251,14 @@ class MergeCubesSpec {
   }
 
   @Test def testMergeCubesBasic(): Unit = {
-    val celltype: DataType = CellType.fromName("int8raw").withDefaultNoData
+    val celltype: DataType = CellType.fromName("int8raw").withDefaultNoData()
     val zeroTile: MutableArrayTile = ByteArrayTile.fill(0.toByte, 256, 256)
     zeroTile.set(0, 0, 1)
     zeroTile.set(0, 1, ByteConstantNoDataCellType.noDataValue)
     val tileLayerRDD: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = tileToSpaceTimeDataCube(zeroTile)
     val wrappedRDD = new OpenEORasterCube[SpaceTimeKey](tileLayerRDD.rdd,tileLayerRDD.metadata,new OpenEORasterCubeMetadata(Seq("B01","B02")))
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(wrappedRDD, tileLayerRDD, null)
-    val firstTile: MultibandTile = merged.toJavaRDD.take(1).get(0)._2
+    val firstTile: MultibandTile = merged.toJavaRDD().take(1).get(0)._2
     System.out.println("firstTile = " + firstTile)
     assertEquals(4, firstTile.bandCount)
     assertEquals(zeroTile, firstTile.band(0))
@@ -264,13 +266,13 @@ class MergeCubesSpec {
   }
 
   @Test def testMergeCubesSumOperator(): Unit = {
-    val celltype: DataType = CellType.fromName("int8raw").withDefaultNoData
+    val celltype: DataType = CellType.fromName("int8raw").withDefaultNoData()
     val zeroTile: MutableArrayTile = ByteArrayTile.fill(0.toByte, 256, 256)
     zeroTile.set(0, 0, 1)
     zeroTile.set(0, 1, ByteConstantNoDataCellType.noDataValue)
     val tileLayerRDD: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = tileToSpaceTimeDataCube(zeroTile)
     val mergedOr: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(tileLayerRDD, tileLayerRDD, "sum")
-    val firstTileSum: MultibandTile = mergedOr.toJavaRDD.take(1).get(0)._2
+    val firstTileSum: MultibandTile = mergedOr.toJavaRDD().take(1).get(0)._2
     System.out.println("firstTileOr = " + firstTileSum)
     assertEquals(2, firstTileSum.bandCount)
     assertEquals(2, firstTileSum.band(0).get(0, 0))
@@ -286,9 +288,9 @@ class MergeCubesSpec {
     // Do merge
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(cube1, cube2, null)
     // Check result
-    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect
+    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect()
     assertEquals(2, mergedTimes.size)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(5, item._2.bandCount)
       assertEquals(2, item._2.band(0).get(0, 0))
       assertEquals(3, item._2.band(1).get(0, 0))
@@ -308,9 +310,9 @@ class MergeCubesSpec {
     val cube1: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = LayerFixtures.buildSpatioTemporalDataCube(util.Arrays.asList(band1, band2), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z", "2020-03-03T00:00:00Z"))
     val cube2: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = LayerFixtures.buildSpatioTemporalDataCube(util.Arrays.asList(band3, band4), Seq("2020-11-11T00:00:00Z", "2020-12-12T00:00:00Z"))
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(cube1, cube2, null)
-    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect
+    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect()
     assertEquals(5, mergedTimes.size)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(4, item._2.bandCount)
       if (item._1.temporalKey.time.isBefore(ZonedDateTime.parse("2020-10-01T00:00:00Z"))) { // time range with left part bands
         assertEquals(2, item._2.band(0).get(0, 0))
@@ -335,9 +337,9 @@ class MergeCubesSpec {
     val cube1: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = LayerFixtures.buildSpatioTemporalDataCube(util.Arrays.asList(band1, band2), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"))
     val cube2: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = LayerFixtures.buildSpatioTemporalDataCube(util.Arrays.asList(band3, band4), Seq("2020-02-02T00:00:00Z", "2020-03-03T00:00:00Z"))
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(cube1, cube2, "subtract")
-    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect
+    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect()
     assertEquals(3, mergedTimes.size)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       val month: Int = item._1.temporalKey.time.getMonthValue
       if (month == 1) {
@@ -367,7 +369,7 @@ class MergeCubesSpec {
     val processes = new OpenEOProcesses()
     val merged: MultibandTileLayerRDD[SpatialKey] = processes.mergeSpatialCubes(cube1, cube2, "subtract")
 
-    for (item: (SpatialKey, MultibandTile) <- merged.collect) {
+    for (item: (SpatialKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       assertEquals(-3, item._2.band(0).get(0, 0))
       assertEquals(-5, item._2.band(1).get(0, 0))
@@ -397,7 +399,7 @@ class MergeCubesSpec {
     assertEquals(merged.metadata.extent, extentLatLng)
     assertEquals(merged.metadata.crs, LatLng)
 
-    for (item: (SpatialKey, MultibandTile) <- merged.collect) {
+    for (item: (SpatialKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       assertEquals(7, item._2.band(0).get(0, 0))
       assertEquals(3, item._2.band(1).get(0, 0))
@@ -428,7 +430,7 @@ class MergeCubesSpec {
 
     assertEquals(LayoutDefinition(extent1.combine(extent2),TileLayout(3,3,tilesSize/2,tilesSize/2)), merged.metadata.layout)
 
-    for (item: (SpatialKey, MultibandTile) <- merged.collect) {
+    for (item: (SpatialKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       item match {
         case (SpatialKey(0,0), tile) =>
@@ -473,9 +475,9 @@ class MergeCubesSpec {
     val cube2: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(MergeCubesSpec.sc,MultibandTile(band3,band4),cube1.metadata.tileLayout)
     val processes = new OpenEOProcesses()
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = processes.mergeCubes_SpaceTime_Spatial(ContextRDD(processes.applySpacePartitioner(cube1,cube1.metadata.bounds.get),cube1.metadata), cube2, "subtract",true)
-    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect
+    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect()
     assertEquals(2, mergedTimes.size)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       val month: Int = item._1.temporalKey.time.getMonthValue
       if (month == 1) {
@@ -578,9 +580,9 @@ class MergeCubesSpec {
     val cube2: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(sc, Raster(tile2, extent2), tileLayout2, LatLng)
     val processes = new OpenEOProcesses()
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = processes.mergeCubes_SpaceTime_Spatial(ContextRDD(processes.applySpacePartitioner(cube1,cube1.metadata.bounds.get),cube1.metadata), cube2, "mean",swapOperands = false)
-    val mergedTimes: Array[TemporalKey] = merged.map((p: (SpaceTimeKey, MultibandTile)) => p._1.temporalKey).collect.distinct
+    val mergedTimes: Array[TemporalKey] = merged.map((p: (SpaceTimeKey, MultibandTile)) => p._1.temporalKey).collect().distinct
     assertEquals(2, mergedTimes.length)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       item match {
         case (SpaceTimeKey(0,0,t), tile) =>
@@ -680,7 +682,7 @@ class MergeCubesSpec {
     assertEquals(merged.metadata.extent, extentLatLng)
     assertEquals(merged.metadata.crs, LatLng)
 
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       assertEquals(7, item._2.band(0).get(0, 0))
       assertEquals(3, item._2.band(1).get(0, 0))
@@ -1014,9 +1016,9 @@ class MergeCubesSpec {
     val cube1: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = LayerFixtures.buildSpatioTemporalDataCube(util.Arrays.asList(band1, band2), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"))
     val cube2: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = LayerFixtures.buildSpatioTemporalDataCube(util.Arrays.asList(band3, band4), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"))
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(cube1, cube2, null)
-    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect
+    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect()
     assertEquals(2, mergedTimes.size)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(4, item._2.bandCount)
       assertEquals(1, item._2.band(0).get(0, 0))
       assertEquals(2, item._2.band(1).get(0, 0))
@@ -1033,9 +1035,9 @@ class MergeCubesSpec {
     val cube1: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = buildSpatioTemporalDataCube(util.Arrays.asList(band1, band2), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"))
     val cube2: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = buildSpatioTemporalDataCube(util.Arrays.asList(band3, band4), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"))
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(cube1, cube2, "subtract")
-    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect
+    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect()
     assertEquals(2, mergedTimes.length)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       assertEquals(-(3), item._2.band(0).get(0, 0))
       assertEquals(-(5), item._2.band(1).get(0, 0))
@@ -1050,9 +1052,9 @@ class MergeCubesSpec {
     val cube1: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = buildSpatioTemporalDataCube(util.Arrays.asList(band1, band2), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"))
     val cube2: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = buildSpatioTemporalDataCube(util.Arrays.asList(band3, band4), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"))
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(cube1, cube2, "mean")
-    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect
+    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect()
     assertEquals(2, mergedTimes.length)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       // mean(2, 6) = 4, mean(4, 8) = 6
       assertEquals(4, item._2.band(0).get(0, 0))
@@ -1074,9 +1076,9 @@ class MergeCubesSpec {
     val cube1: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = buildSpatioTemporalDataCube(util.Arrays.asList(band1, band2), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"), Some(extent1), tilingFactor = 2)
     val cube2: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = buildSpatioTemporalDataCube(util.Arrays.asList(band3, band4), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"), Some(extent2), tilingFactor = 2)
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(cube1, cube2, "mean")
-    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect.distinct
+    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect().distinct
     assertEquals(2, mergedTimes.length)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       item match {
         case (SpaceTimeKey(0,0,t), tile) =>
@@ -1133,7 +1135,7 @@ class MergeCubesSpec {
     assertEquals(merged.metadata.extent, extentLatLng)
     assertEquals(merged.metadata.crs, LatLng)
 
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       assertEquals(7, item._2.band(0).get(0, 0))
       assertEquals(3, item._2.band(1).get(0, 0))
@@ -1150,7 +1152,7 @@ class MergeCubesSpec {
     val plainLayerRDD: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = tileToSpaceTimeDataCube(plainTile)
 
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(tileLayerRDD, plainLayerRDD, "mean")
-    val firstTile: MultibandTile = merged.toJavaRDD.take(1).get(0)._2
+    val firstTile: MultibandTile = merged.toJavaRDD().take(1).get(0)._2
     // mean(4, 6) = 5 for normal cells
     assertEquals(5, firstTile.band(0).get(0, 0))
     // when one value is NoData, return the other
@@ -1165,9 +1167,9 @@ class MergeCubesSpec {
     val cube1: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = buildSpatioTemporalDataCube(util.Arrays.asList(band1, band2), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"))
     val cube2: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = buildSpatioTemporalDataCube(util.Arrays.asList(band3, band4), Seq("2020-01-01T00:00:00Z", "2020-02-02T00:00:00Z"))
     val merged: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = new OpenEOProcesses().mergeCubes(cube1, cube2, "subtract")
-    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect
+    val mergedTimes: Array[TemporalKey] = merged.map((p: Tuple2[SpaceTimeKey, MultibandTile]) => p._1.temporalKey).collect()
     assertEquals(2, mergedTimes.size)
-    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect) {
+    for (item: (SpaceTimeKey, MultibandTile) <- merged.collect()) {
       assertEquals(2, item._2.bandCount)
       assertEquals(-(3), item._2.band(0).get(0, 0))
       assertEquals(-(5), item._2.band(1).get(0, 0))
@@ -1198,7 +1200,7 @@ class MergeCubesSpec {
     val sparseLayer2 = LayerFixtures.aSparseSpacetimeTileLayerRdd(idx2)
     val merged = new OpenEOProcesses().mergeCubes(sparseLayer1,sparseLayer2,operator=null)
     val localTiles = merged.collect()
-    assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     assertTrue(merged.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[SparseSpaceTimePartitioner])
     assertEquals((idx1++idx2).toSet,localTiles.map(_._1.spatialKey).toSet)
   }
@@ -1214,7 +1216,7 @@ class MergeCubesSpec {
     assertTrue(repart1.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[ByTileSpacetimePartitioner])
     val merged = new OpenEOProcesses().mergeCubes(repart1,repartitionByTile(sparseLayer2,idx2),operator=null)
     val localTiles = merged.collect()
-    assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     val index = merged.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
     assertTrue(index.isInstanceOf[ByTileSpacetimePartitioner])
     assertEquals((idx1++idx2).toSet,localTiles.map(_._1.spatialKey).toSet)
@@ -1236,7 +1238,7 @@ class MergeCubesSpec {
     assertNotEquals(sparseLayer1.metadata.crs,sparseLayer2.metadata.crs)
     val merged = new OpenEOProcesses().mergeCubes(sparseLayer1,sparseLayer2,operator=null)
     val localTiles = merged.collect()
-    assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     assertTrue(merged.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[SparseSpaceTimePartitioner])
     assertEquals(Set(SpatialKey(3,1), SpatialKey(7,2), SpatialKey(4,0)),localTiles.map(_._1.spatialKey).toSet)
   }
@@ -1252,7 +1254,7 @@ class MergeCubesSpec {
     val sparseLayer2 = collection._1.withContext{_.filter(t => idx2.contains(t._1.spatialKey))}
     assertTrue(sparseLayer2.partitioner.isEmpty)
     val merged = new OpenEOProcesses().mergeCubes(sparseLayer1,sparseLayer2,operator=null)
-    assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[_]])
   }
 
   @Test def testMergeComposites(): Unit = {

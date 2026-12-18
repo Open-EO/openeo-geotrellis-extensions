@@ -28,7 +28,7 @@ class OscarsClient(val endpoint: URL, val isUTM: Boolean = false, val deduplicat
         .param("collection", collectionId)
         .param("sortKeys", key)
         .param("count", "1")
-        .params(attributeValues.mapValues(_.toString).toSeq)
+        .params(attributeValues.view.mapValues(_.toString).toSeq)
 
       try {
         val json = execute(getProducts)
@@ -55,14 +55,14 @@ class OscarsClient(val endpoint: URL, val isUTM: Boolean = false, val deduplicat
         attributeValues, correlationId,
         processingLevel,
         page)
-      if (itemsPerPage <= 0) Seq() else features ++ from(page + itemsPerPage)
+      if (itemsPerPage <= 0) Seq() else features.toIndexedSeq ++ from(page + itemsPerPage)
     }
 
     val features = from(page = 1)
     // In case features on different pages would match.
     // This was not an issue, but better safe than sorry.
     // The pages get also dedupped individually, so this is just a final cleanup.
-    dedupFeatures(features.toArray)
+    dedupFeatures(features.toArray).toIndexedSeq
   }
 
   override protected def getProductsFromPage(collectionId: String,
@@ -72,8 +72,9 @@ class OscarsClient(val endpoint: URL, val isUTM: Boolean = false, val deduplicat
                                              processingLevel: String, page: Int): FeatureCollection = {
     val Extent(xMin, yMin, xMax, yMax) = bbox.reproject(LatLng)
 
+    val baseAttributeValues = attributeValues.toMap
     val propagatableAttributeValues =
-      (if (attributeValues.contains("accessedFrom")) attributeValues else attributeValues + ("accessedFrom" -> "MEP")) // get direct access links instead of download urls
+      (if (baseAttributeValues.contains("accessedFrom")) baseAttributeValues else baseAttributeValues + ("accessedFrom" -> "MEP")) // get direct access links instead of download urls
         .filter {
           case ("tileId", value) => value.isInstanceOf[String] // filter by single tileId (server side)
           case (attribute, _) => !(Seq("eo:cloud_cover", "provider:backend", "orbitDirection", "sat:orbit_state", "sat:relative_orbit")
@@ -144,7 +145,7 @@ class OscarsClient(val endpoint: URL, val isUTM: Boolean = false, val deduplicat
   private def filterByTileIds(featureCollection: FeatureCollection, tileIdValue: Option[Any]): FeatureCollection = {
     // filter by multiple tileIds (client side)
     tileIdValue match {
-      case Some(tileIds: java.util.List[String]) => featureCollection.copy(
+      case Some(tileIds: java.util.List[_]) => featureCollection.copy(
         features = featureCollection.features.filter { feature =>
           feature.tileID match {
             case Some(tileId) => tileIds contains tileId
@@ -174,7 +175,7 @@ class OscarsClient(val endpoint: URL, val isUTM: Boolean = false, val deduplicat
       .param("clientId", clientId(correlationId))
 
     val json = execute(getCollections)
-    FeatureCollection.parse(json, dedup = false).features
+    FeatureCollection.parse(json, dedup = false).features.toIndexedSeq
   }
 
   override final def equals(other: Any): Boolean = other match {

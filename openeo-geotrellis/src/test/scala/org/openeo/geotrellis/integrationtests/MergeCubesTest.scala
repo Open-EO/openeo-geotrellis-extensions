@@ -77,9 +77,9 @@ class MergeCubesTest {
 
     //saveRDD(merged.toSpatial(),1,"out.tiff",formatOptions = new GTiffOptions())
 
-    val sigma0Means = meanValues(sigma0Asc.toSpatial, projected_polygons.polygons.head)
-    val faparMeans = meanValues(fapar.toSpatial, projected_polygons.polygons.head)
-    val mergedMeans = meanValues(merged.toSpatial, projected_polygons.polygons.head)
+    val sigma0Means = meanValues(sigma0Asc.toSpatial(), projected_polygons.polygons.head)
+    val faparMeans = meanValues(fapar.toSpatial(), projected_polygons.polygons.head)
+    val mergedMeans = meanValues(merged.toSpatial(), projected_polygons.polygons.head)
 
     assertArrayEquals(sigma0Means ++ faparMeans, mergedMeans, 0.00001)
   }

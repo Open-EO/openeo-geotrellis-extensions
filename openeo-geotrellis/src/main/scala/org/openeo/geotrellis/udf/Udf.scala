@@ -187,7 +187,7 @@ object Udf {
             |      "t": {"type": "temporal"},
             |      "band": {
             |         "type": "bands",
-            |         "values": [${bandNames.asScala.map('"' + _ + '"').mkString(", ")}]
+            |         "values": [${bandNames.asScala.map(b => s"\"$b\"").mkString(", ")}]
             |      }
             |   }
             |}
@@ -365,7 +365,7 @@ object Udf {
           // Convert multi-band tiles to one DirectNDArray with shape (#dates, #bands, #y-cells, #x-cells).
           val buffer = ByteBuffer.allocateDirect(multiDateMultiBandTileSize * SIZE_OF_FLOAT).order(ByteOrder.nativeOrder()).asFloatBuffer()
           multibandTiles.foreach(_.bands.foreach(tile => {
-            val tileFloats: Array[Float] =  tile.toArrayDouble.map(_.toFloat)
+            val tileFloats: Array[Float] =  tile.toArrayDouble().map(_.toFloat)
             buffer.put(tileFloats, 0, tileFloats.length)
           }))
           val directTile = new DirectNDArray[FloatBuffer](buffer, tileShape: _*)
@@ -385,10 +385,10 @@ object Udf {
           val resultCube = interp.getValue("result_cube.get_array().values")
           var resultBuffer: FloatBuffer = null
           resultCube match {
-            case cube: DirectNDArray[FloatBuffer] =>
+            case cube: DirectNDArray[_] =>
               // The datacube was modified inplace.
-              resultBuffer = cube.getData
-            case cube: NDArray[Array[Float]] =>
+              resultBuffer = cube.getData.asInstanceOf[FloatBuffer]
+            case cube: NDArray[_] =>
               // UDF created a new datacube.
               if (resultDimensions.length != 4) {
                 throw new IllegalArgumentException((
@@ -399,14 +399,14 @@ object Udf {
               val dtype = interp.getValue("str(result_cube.get_array().values.dtype)").asInstanceOf[String]
               checkOutputDtype(dtype)
               checkOutputSpatialDimensions(resultDimensions, tileRows, tileCols)
-              resultBuffer = FloatBuffer.wrap(cube.getData)
+              resultBuffer = FloatBuffer.wrap(cube.getData.asInstanceOf[Array[Float]])
           }
 
           // Note: xarray instants are in nanoseconds, divide by 10**6 for milliseconds.
           interp.exec("result_dates = result_cube.get_array().coords['t'].values.tolist()")
           val resultDates = interp
             .getValue("result_dates if isinstance(result_dates, list) else [result_dates]")
-            .asInstanceOf[java.util.ArrayList[Long]].asScala.transform(l => (l / scala.math.pow(10,6)).longValue)
+            .asInstanceOf[java.util.ArrayList[Long]].asScala.map(l => (l / scala.math.pow(10,6)).longValue)
 
           // UDFs can add/remove bands or dates from the original datacube but not rows, cols.
           // ChunkPolygon UDFs cannot remove dimensions.
@@ -482,7 +482,7 @@ object Udf {
           // Allocating a direct buffer is expensive.
           val buffer = ByteBuffer.allocateDirect(multiBandTileSize * SIZE_OF_FLOAT).order(ByteOrder.nativeOrder()).asFloatBuffer()
           multiBandTile.bands.foreach(tile => {
-            val tileFloats: Array[Float] = tile.toArrayDouble.map(_.toFloat)
+            val tileFloats: Array[Float] = tile.toArrayDouble().map(_.toFloat)
             buffer.put(tileFloats, 0, tileFloats.length)
           })
           val directTile = new DirectNDArray[FloatBuffer](buffer, tileShape: _*)
@@ -503,10 +503,10 @@ object Udf {
           val resultCube = interp.getValue("result_cube.get_array().values")
           val resultBuffer: FloatBuffer =
             resultCube match {
-              case cube: DirectNDArray[FloatBuffer] =>
+              case cube: DirectNDArray[_] =>
                 // The datacube was modified inplace.
-                cube.getData
-              case cube: NDArray[Array[Float]] =>
+                cube.getData.asInstanceOf[FloatBuffer]
+              case cube: NDArray[_] =>
                 // UDF created a new datacube.
                 if (resultDimensions.length < 2) {
                   throw new IllegalArgumentException((
@@ -518,7 +518,7 @@ object Udf {
                   checkOutputSpatialDimensions(resultDimensions, tileRows, tileCols)
                 val dtype = interp.getValue("str(result_cube.get_array().values.dtype)").asInstanceOf[String]
                 checkOutputDtype(dtype)
-                FloatBuffer.wrap(cube.getData)
+                FloatBuffer.wrap(cube.getData.asInstanceOf[Array[Float]])
             }
 
           // TODO: This is how it is done in apply_tiles (python), check if this meets user requirements.
@@ -687,7 +687,7 @@ object Udf {
             // Convert multi-band tiles to one DirectNDArray with shape (#dates, #bands, #y-cells, #x-cells).
             val buffer = ByteBuffer.allocateDirect(multiDateMultiBandTileSize * SIZE_OF_FLOAT).order(ByteOrder.nativeOrder()).asFloatBuffer()
             multibandTiles.foreach(_.bands.foreach(tile => {
-              val tileFloats: Array[Float] =  tile.toArrayDouble.map(_.toFloat)
+              val tileFloats: Array[Float] =  tile.toArrayDouble().map(_.toFloat)
               buffer.put(tileFloats, 0, tileFloats.length)
             }))
             val directTile = new DirectNDArray[FloatBuffer](buffer, tileShape: _*)
@@ -723,10 +723,10 @@ object Udf {
             val resultCube = interp.getValue("result_array.values")
             var resultBuffer: FloatBuffer = null
             resultCube match {
-              case cube: DirectNDArray[FloatBuffer] =>
+              case cube: DirectNDArray[_] =>
                 // The datacube was modified inplace.
-                resultBuffer = cube.getData
-              case cube: NDArray[Array[Float]] =>
+                resultBuffer = cube.getData.asInstanceOf[FloatBuffer]
+              case cube: NDArray[_] =>
                 // UDF created a new datacube.
                 val expectedDimensions = if (resultHasTime) 3 to 4 else 2 to 3
                 if (!expectedDimensions.contains(resultDimensions.length)) {
@@ -739,7 +739,7 @@ object Udf {
                 checkOutputDtype(dtype)
                 if(newLayout.isEmpty)
                   checkOutputSpatialDimensions(resultDimensions, tileRows, tileCols)
-                resultBuffer = FloatBuffer.wrap(cube.getData)
+                resultBuffer = FloatBuffer.wrap(cube.getData.asInstanceOf[Array[Float]])
             }
 
             val resultDates: Seq[Long] =

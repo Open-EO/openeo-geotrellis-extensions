@@ -59,7 +59,7 @@ class UdfTest extends RasterMatchers {
   def testSimpleDatacubeOperationsFloat(): Unit = {
     val filename = "/org/openeo/geotrellis/udf/simple_datacube_operations.py"
     val source = Source.fromURL(getClass.getResource(filename))
-    val code = source.getLines.mkString("\n")
+    val code = source.getLines().mkString("\n")
     source.close()
 
     val dates = _getDates()
@@ -73,7 +73,7 @@ class UdfTest extends RasterMatchers {
   def testSuperResolution(): Unit = {
     val filename = "/org/openeo/geotrellis/udf/modify_spatial_dimensions.py"
     val source = Source.fromURL(getClass.getResource(filename))
-    val code = source.getLines.mkString("\n")
+    val code = source.getLines().mkString("\n")
     source.close()
 
     val dates = _getDates()
@@ -115,7 +115,7 @@ class UdfTest extends RasterMatchers {
     // Create cube with (x, y, bands) dimensions.
     val cubeXYB: ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] =
       TileLayerRDDBuilders.createMultibandTileLayerRDD(
-        SparkContext.getOrCreate, arrayMultibandTile, tileLayout
+        SparkContext.getOrCreate(), arrayMultibandTile, tileLayout
       ).asInstanceOf[ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]]]
     // Add time dimension.
     val cubeXYTB: RDD[(SpaceTimeKey, MultibandTile)] = cubeXYB.flatMap((pair: Tuple2[SpatialKey, MultibandTile]) => {
@@ -165,7 +165,7 @@ class UdfTest extends RasterMatchers {
   def testChunkPolygonInPlaceModify(): Unit = {
     val filename = "/org/openeo/geotrellis/udf/chunk_polygon_test.py"
     val source = Source.fromURL(getClass.getResource(filename))
-    val code = source.getLines.mkString("\n")
+    val code = source.getLines().mkString("\n")
     source.close()
 
     // Datacube extent: (-180.0, -89.99999, 179.99999, 89.99999).
@@ -235,7 +235,7 @@ class UdfTest extends RasterMatchers {
   def testChunkPolygonEditDatesAndBands(): Unit = {
     val filename = "/org/openeo/geotrellis/udf/chunk_polygon_edit_dates_and_bands_test.py"
     val source = Source.fromURL(getClass.getResource(filename))
-    val code = source.getLines.mkString("\n")
+    val code = source.getLines().mkString("\n")
     source.close()
 
     val dates = _getDates()

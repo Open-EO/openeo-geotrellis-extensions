@@ -54,7 +54,7 @@ object AbstractPyramidFactory {
       if(polygons.length<=160) {
         polygons.map(doBuffer)
       }else{
-        sc.parallelize(polygons,polygons.length/100).map(doBuffer).collect()
+        sc.parallelize(polygons.toIndexedSeq,polygons.length/100).map(doBuffer).collect()
       }
 
     intersectsPolygons
@@ -84,7 +84,7 @@ object AbstractPyramidFactory {
 abstract class AbstractPyramidFactory[B] extends Serializable {
   protected val cellType: CellType
 
-  private def sequentialDates(from: ZonedDateTime): Stream[ZonedDateTime] = from #:: sequentialDates(from plusDays 1)
+  private def sequentialDates(from: ZonedDateTime): LazyList[ZonedDateTime] = from #:: sequentialDates(from plusDays 1)
 
   def layer(boundingBox: ProjectedExtent, from: ZonedDateTime, to: ZonedDateTime, zoom: Int, bands: Seq[B])(implicit sc: SparkContext): MultibandTileLayerRDD[SpaceTimeKey] = {
     require(zoom >= 0)

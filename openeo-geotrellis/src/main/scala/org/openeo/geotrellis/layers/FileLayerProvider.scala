@@ -234,7 +234,8 @@ object FileLayerProvider {
       val maskObject = datacubeParams.get.maskingCube.get
       requiredSpacetimeKeys.sparkContext.setCallSite("load_collection: filter mask keys")
       maskObject match {
-        case theMask: MultibandTileLayerRDD[SpaceTimeKey] =>
+        case theMaskRaw: RDD[_] with Metadata[_] =>
+          val theMask = theMaskRaw.asInstanceOf[MultibandTileLayerRDD[SpaceTimeKey]]
           if (theMask.metadata.bounds.get._1.isInstanceOf[SpaceTimeKey]) {
 
             //TODO: this partioner is none most of the time
@@ -280,7 +281,8 @@ object FileLayerProvider {
     if (datacubeParams.exists(_.maskingCube.isDefined)) {
       val maskObject = datacubeParams.get.maskingCube.get
       maskObject match {
-        case theSpatialMask: MultibandTileLayerRDD[SpatialKey] =>
+        case theSpatialMaskRaw: RDD[_] with Metadata[_] =>
+          val theSpatialMask = theSpatialMaskRaw.asInstanceOf[MultibandTileLayerRDD[SpatialKey]]
           if (theSpatialMask.metadata.bounds.get._1.isInstanceOf[SpatialKey]) {
             val filtered = theSpatialMask.withContext {
               _.filter(_._2.band(0).toArray().exists(pixel => pixel == 0)).distinct()
@@ -605,7 +607,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
         val keys = metadata.keysForGeometry(toPolygon(metadata.extent))
         keysRDD(sc, keys)
       }else{
-        val polygonsRDD = sc.parallelize(bufferedPolygons, math.max(1, bufferedPolygons.length / 2)).map {
+        val polygonsRDD = sc.parallelize(bufferedPolygons.toIndexedSeq, math.max(1, bufferedPolygons.length / 2)).map {
           _.reproject(polygons_crs, targetCRS)
         }
 
@@ -661,7 +663,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
             val averageItemSizeInBytes = overlappingRasterSources.take(sampleCount).map(item => SizeEstimator.estimate(item)).sum / sampleCount
             val estimatedSizePerKey = averageItemSizeInBytes * dates.length
             val maxSpatialKeysPerPartition = maxPartitionSizeBytes / estimatedSizePerKey
-            val indexReduction = math.max(math.ceil(math.log(maxSpatialKeysPerPartition) / math.log(2)).toInt - 1, 1)
+            val indexReduction = math.max(math.ceil(math.log(maxSpatialKeysPerPartition.toDouble) / math.log(2)).toInt - 1, 1)
             SpacePartitioner(finalSpatialBounds)(implicitly,implicitly,new ConfigurableSpatialPartitioner(indexReduction))
           }
         }
@@ -958,15 +960,14 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
         }
 
         keyedFeatures
-          .map { case (spaceTimeKey, vector.Feature(_, (rasterSource, _))) =>
-            (spaceTimeKey, (source.rasterRegionForKey(spaceTimeKey.spatialKey), rasterSource.name))
+          .flatMap { case (spaceTimeKey, vector.Feature(_, (rasterSource, _))) =>
+            source.rasterRegionForKey(spaceTimeKey.spatialKey) match {
+              case Some(rasterRegion) => Some((spaceTimeKey, (rasterRegion, rasterSource.name)))
+              case None =>
+                logger.warn(s"no RasterRegion for $spaceTimeKey in ${rasterSource.name}")
+                None
+            }
           }
-          .filter { case (spaceTimeKey, (rasterRegion, sourceName)) =>
-            val canRead = rasterRegion.isDefined
-            if (!canRead) logger.warn(s"no RasterRegion for $spaceTimeKey in $sourceName")
-            canRead
-          }
-          .map { case (spaceTimeKey, (Some(rasterRegion), sourceName)) => (spaceTimeKey, (rasterRegion, sourceName)) }
       }
   }
 

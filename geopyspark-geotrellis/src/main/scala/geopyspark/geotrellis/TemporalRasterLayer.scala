@@ -186,7 +186,7 @@ class TemporalRasterLayer(val rdd: RDD[(TemporalProjectedExtent, MultibandTile)]
     ProjectedRasterLayer(rdd.map { x => (x._1.projectedExtent, x._2) })
 
   def collectKeys(): java.util.ArrayList[Array[Byte]] =
-    PythonTranslator.toPython[TemporalProjectedExtent, ProtoTemporalProjectedExtent](rdd.keys.collect)
+    PythonTranslator.toPython[TemporalProjectedExtent, ProtoTemporalProjectedExtent](rdd.keys.collect().toIndexedSeq)
 
   def filterByTimes(
                      times: java.util.ArrayList[String]

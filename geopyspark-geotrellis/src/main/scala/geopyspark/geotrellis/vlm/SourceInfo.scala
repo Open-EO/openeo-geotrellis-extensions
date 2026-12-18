@@ -1,6 +1,6 @@
 package geopyspark.geotrellis.vlm
 
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 
 case class SourceInfo(

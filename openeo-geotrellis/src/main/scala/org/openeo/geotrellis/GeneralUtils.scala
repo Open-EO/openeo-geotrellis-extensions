@@ -450,7 +450,8 @@ object GeneralUtils {
    */
   def mergedMetadata[K: SpatialComponent: Boundable: ClassTag, R: SpatialComponent: ClassTag](
       left: TileLayerMetadata[K], right: TileLayerMetadata[R], rightIsDominant: Boolean = false): TileLayerMetadata[K] = {
-    val (dominant, other) = if (rightIsDominant) (right, left) else (left, right)
+    val dominant: TileLayerMetadata[_] = if (rightIsDominant) right else left
+    val other: TileLayerMetadata[_] = if (rightIsDominant) left else right
     val crs = dominant.crs
     val layout = layoutMerged(dominant.layout, other.layout, dominant.crs, other.crs)
     val extent = extentMerged(dominant.extent, other.extent, dominant.crs, other.crs)

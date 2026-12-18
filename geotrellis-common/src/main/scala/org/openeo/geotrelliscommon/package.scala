@@ -56,7 +56,7 @@ package object geotrelliscommon {
 
     def indexRanges(keyRange: (SpaceTimeKey, SpaceTimeKey)): Seq[(BigInt, BigInt)] = {
       if(theKeys.isDefined) {
-        theKeys.get.map(k => Z2(k.col,k.row).z).map(k => (BigInt(k),BigInt(k)))
+        theKeys.get.map(k => Z2(k.col,k.row).z).map(k => (BigInt(k),BigInt(k))).toIndexedSeq
       }else{
         val z1:Z2 = toZ(keyRange._1)
         val z2:Z2 = toZ(keyRange._2)
@@ -96,7 +96,7 @@ package object geotrelliscommon {
     def toIndex(key: SpaceTimeKey): BigInt = SparseSpaceTimePartitioner.toIndex(key, indexReduction)
 
     def indexRanges(keyRange: (SpaceTimeKey, SpaceTimeKey)): Seq[(BigInt, BigInt)] = {
-      indices.map(i => (i,i))
+      indices.map(i => (i,i)).toIndexedSeq
     }
 
 
@@ -128,7 +128,7 @@ package object geotrelliscommon {
     def toIndex(key: SpaceTimeKey): BigInt = SparseSpaceOnlyPartitioner.toIndex(key, indexReduction)
 
     def indexRanges(keyRange: (SpaceTimeKey, SpaceTimeKey)): Seq[(BigInt, BigInt)] = {
-      indices.map(i => (i,i))
+      indices.map(i => (i,i)).toIndexedSeq
     }
 
 
@@ -156,7 +156,7 @@ package object geotrelliscommon {
     def toIndex(key: SpatialKey): BigInt = Z2(key.col,key.row).z >> indexReduction
 
     def indexRanges(keyRange: (SpatialKey, SpatialKey)): Seq[(BigInt, BigInt)] = {
-      indices.map(i => (i,i))
+      indices.map(i => (i,i)).toIndexedSeq
     }
 
 

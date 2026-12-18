@@ -48,7 +48,7 @@ abstract class TiledRasterLayer[K: SpatialComponent: Encoder: Decoder: ClassTag:
   def getZoom: Integer =
     zoomLevel match {
       case None => null
-      case Some(z) => new Integer(z)
+      case Some(z) => Integer.valueOf(z)
     }
 
   /** Encode RDD as Avro bytes and return it with avro schema used */
@@ -209,7 +209,7 @@ abstract class TiledRasterLayer[K: SpatialComponent: Encoder: Decoder: ClassTag:
       val bandCount = ts.head.bandCount
       val newBands = Array.ofDim[Tile](bandCount)
       cfor(0)(_ < bandCount, _ + 1) { b =>
-        newBands(b) = ts.map(_.band(b)).localAdd
+        newBands(b) = ts.map(_.band(b)).localAdd()
       }
       MultibandTile(newBands)
     })

@@ -33,6 +33,7 @@ import java.time.format.DateTimeFormatter
 import java.time.{Duration, ZoneOffset, ZonedDateTime}
 import java.util
 import java.util.{ArrayList, Collections, UUID}
+import scala.annotation.nowarn
 import scala.jdk.CollectionConverters._
 import scala.language.postfixOps
 import scala.reflect.ClassTag
@@ -101,6 +102,7 @@ object NetCDFRDDWriter {
     saveSingleNetCDFGeneric(rdd,path,options.bandNames.orNull,options.dimensionNames.orNull,options.attributes.orNull,options.bandsMetadata.orNull, options.zLevel, options.addBandStatistics, options.cropBounds, options.retainNoDataTiles, options.temporalExtent)
   }
 
+  @nowarn("cat=deprecation")
   def saveSingleNetCDFGeneric[K: SpatialComponent: Boundable : ClassTag](rdd: MultibandTileLayerRDD[K],
                        path: String,
                        bandNames: ArrayList[String],
@@ -319,6 +321,7 @@ object NetCDFRDDWriter {
     shuffledRDD
   }
 
+  @nowarn("cat=deprecation")
   private def writeTile(variable: String, origin: Array[Int], tile: Tile, netcdfType: DataType, netcdfFile: NetcdfFileWriter) = {
     // assumes tile is already converted to cellType/netcdfType
     val cols = tile.cols
@@ -548,6 +551,7 @@ object NetCDFRDDWriter {
     outputAsPath
   }
 
+  @nowarn("cat=deprecation")
   def writeToDisk(rasters: Seq[Raster[MultibandTile]], dates:Seq[ZonedDateTime], path:String,
                   bandNames: ArrayList[String],
                   crs:CRS, dimensionNames: java.util.Map[String,String],
@@ -623,6 +627,7 @@ object NetCDFRDDWriter {
     correctS3Path
   }
 
+  @nowarn("cat=deprecation")
   private[netcdf] def setupNetCDF(path: String, rasterExtent: RasterExtent, dates: Seq[ZonedDateTime],
                                   bandNames: util.List[String], crs: CRS, netcdfType: DataType, nodata: Option[Number],
                                   dimensionNames: java.util.Map[String, String],
@@ -715,7 +720,7 @@ object NetCDFRDDWriter {
           chunking.set(0,256)
           chunking.set(1,256)
         }
-        netcdfFile.addVariableAttribute(variable, new Attribute("_ChunkSizes", chunking))
+        netcdfFile.addVariableAttribute(variable, Attribute.builder("_ChunkSizes").setValues(chunking).build())
       }
 
     }
@@ -740,6 +745,7 @@ object NetCDFRDDWriter {
     netcdfFile
   }
 
+  @nowarn("cat=deprecation")
   private def addTimeVariable(netcdfFile: NetcdfFileWriter, dates: Seq[ZonedDateTime], timeDimName: String, timeDimensions: util.ArrayList[Dimension], temporalResolution: TemporalResolution.Value): Unit = {
     val units = temporalResolution match {
       case TemporalResolution.days => "days since " + DateTimeFormatter.ofPattern("YYYY-MM-dd").format(fixedTimeOffset)
@@ -784,6 +790,7 @@ object NetCDFRDDWriter {
     }
   }
 
+  @nowarn("cat=deprecation")
   private def addNetcdfVariable(netcdfFile: NetcdfFileWriter, dimensions: util.ArrayList[Dimension], variableName: String, dataType: DataType, standardName: String, longName: String, units: String, axis: String, fillValue: Option[Number] = None, coordinates: String = null): Variable = {
     val variable = netcdfFile.addVariable(variableName, dataType, dimensions)
     if (variable == null) {
@@ -798,6 +805,7 @@ object NetCDFRDDWriter {
     variable
   }
 
+  @nowarn("cat=deprecation")
   private def addNetcdfBandsMetadata(netcdfFile: NetcdfFileWriter, variable: Variable, bandsMetadata:java.util.Map[String,String]): Unit = {
     if (bandsMetadata.containsKey("SCALE")) netcdfFile.addVariableAttribute(variable, new Attribute("scale_factor", bandsMetadata.get("SCALE").toFloat))
     if (bandsMetadata.containsKey("OFFSET")) netcdfFile.addVariableAttribute(variable, new Attribute("add_offset", bandsMetadata.get("OFFSET").toFloat))
@@ -845,6 +853,7 @@ object NetCDFRDDWriter {
       case ct: DoubleUserDefinedNoDataCellType => (DataType.DOUBLE, Some(ct.noDataValue))
     }
 
+  @nowarn("cat=deprecation")
   @throws[IOException]
   @throws[InvalidRangeException]
   private def writeTime(dimName:String, netcdfFile: NetcdfFileWriter, convertedTimeArray: Seq[Int]): Unit = {
@@ -856,6 +865,7 @@ object NetCDFRDDWriter {
   }
 
 
+  @nowarn("cat=deprecation")
   @throws[IOException]
   @throws[InvalidRangeException]
   private def write1DValues(netcdfFile: NetcdfFileWriter, yValues: IndexedSeq[Double], variableName: String): Unit = {

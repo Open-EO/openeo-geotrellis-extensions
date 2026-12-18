@@ -59,7 +59,7 @@ class OpenEOProcessScriptBuilderTest {
 
     val context = Map[String, Any]("context" -> model)
     val result = builder.generateFunction(context).apply(tiles.toSeq)
-    SparkContext.getOrCreate.stop()
+    SparkContext.getOrCreate().stop()
     result
   }
 
@@ -78,7 +78,7 @@ class OpenEOProcessScriptBuilderTest {
     }
     val tiles = mutable.Buffer[Tile](tile0, tile1, tile2)
     val result = predictWithDefaultCatBoostClassifier(tiles, random)
-    assertEquals(FloatCellType.withDefaultNoData, result.apply(0).cellType)
+    assertEquals(FloatCellType.withDefaultNoData(), result.apply(0).cellType)
     assertEquals(3, result.head.get(0, 0))
     assertEquals(0, result.head.get(0, 1))
     assertEquals(2, result.head.get(0, 2))
@@ -103,7 +103,7 @@ class OpenEOProcessScriptBuilderTest {
     val result = predictWithDefaultCatBoostClassifier(tiles, random, "predict_probabilities")
     // Result = Vector[3] =? Should be Vector[4]
     // result[0] = ArrayTile(4,4,float32) with 16 probabilities => Correct.
-    assertEquals(FloatCellType.withDefaultNoData, result.apply(0).cellType)
+    assertEquals(FloatCellType.withDefaultNoData(), result.apply(0).cellType)
     assertEquals(3, result.map(t => t.getDouble(0, 0)).zipWithIndex.maxBy(_._1)._2)
     assertEquals(0, result.map(t => t.getDouble(0, 1)).zipWithIndex.maxBy(_._1)._2)
     assertEquals(2, result.map(t => t.getDouble(0, 2)).zipWithIndex.maxBy(_._1)._2)

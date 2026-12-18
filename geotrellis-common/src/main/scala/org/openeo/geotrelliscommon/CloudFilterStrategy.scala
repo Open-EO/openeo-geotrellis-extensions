@@ -55,7 +55,7 @@ class SCLConvolutionFilterStrategy(val sclBandIndex: Int = 0,val maskingParams:u
   private val kernel2 = SCLConvolutionFilter.kernel(maskingParams.getOrDefault("kernel2_size",DEFAULT_KERNEL2.asInstanceOf[Object]).asInstanceOf[Int])
 
   override def loadMasked(maskTileLoader: MaskTileLoader): Option[MultibandTile] = {
-    val bufferSize = (kernel2.get.cols/2).floor.intValue()
+    val bufferSize = kernel2.get.cols / 2
     val cloudRaster: Option[Raster[MultibandTile]] = maskTileLoader.loadMask(bufferInPixels = bufferSize, sclBandIndex)
 
     if (cloudRaster.isDefined) {
@@ -273,7 +273,7 @@ class SCLConvolutionFilter(erosion_kernal_size: Int, mask1Values: util.List[Int]
   private val mask2Table = lookupTable(mask2Values)
   private def inTable(table: Array[Boolean], value: Int): Boolean = value >= 0 && value < TABLE_SIZE && table(value)
 
-  def bufferInPixels = (kernel2.get.cols/2).floor.intValue()
+  def bufferInPixels = kernel2.get.cols / 2
 
   def createMask(sclTile: MultibandTile): Tile =
     createMask(sclTile, GridBounds(0, 0, sclTile.cols - 1, sclTile.rows - 1))
@@ -434,7 +434,7 @@ class LegacySCLConvolutionFilter(erosion_kernal_size: Int, mask1Values: util.Lis
   private val kernel1 = kernel(kernel1Size)
   private val kernel2 = kernel(kernel2Size)
 
-  def bufferInPixels: Int = (kernel2.get.cols / 2).floor.intValue()
+  def bufferInPixels: Int = kernel2.get.cols / 2
 
   def createMask(sclTile: MultibandTile, targetArea: GridBounds[Int]): Tile =
     createMask(sclTile).crop(targetArea.colMin, targetArea.rowMin, targetArea.colMax, targetArea.rowMax)

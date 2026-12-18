@@ -58,7 +58,7 @@ class Agera5SearchClient(val dataGlob: String, val bands: util.List[String], val
 
     bands
       .asScala
-      .toArray
+      .toIndexedSeq
       .map(replacement => (dewPointTemperatureFile.replace(bandMarker, replacement), replacement))
   }
 

@@ -21,12 +21,12 @@ object GeoTrellisUtils {
     val scalaMap = javaMap.asScala
 
     val intMap =
-      scalaMap.filterKeys(x => INTKEYS.contains(x))
+      scalaMap.view.filterKeys(x => INTKEYS.contains(x))
         .mapValues(x => x.asInstanceOf[Int])
         .toMap
 
     val stringMap =
-      scalaMap.filterKeys(x => STRINGKEYS.contains(x))
+      scalaMap.view.filterKeys(x => STRINGKEYS.contains(x))
         .mapValues(x => x.asInstanceOf[String])
         .toMap
 

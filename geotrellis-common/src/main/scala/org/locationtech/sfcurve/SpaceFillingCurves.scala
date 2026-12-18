@@ -14,7 +14,7 @@ import java.util.ServiceLoader
 
 object SpaceFillingCurves {
 
-  import scala.collection.JavaConverters._
+  import scala.jdk.CollectionConverters._
 
   lazy val loader = ServiceLoader.load(classOf[SpaceFillingCurveProvider])
 

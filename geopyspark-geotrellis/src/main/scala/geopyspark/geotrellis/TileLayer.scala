@@ -180,8 +180,8 @@ abstract class TileLayer[K: ClassTag] {
 
   def getMinMax: (Double, Double) = {
     val minMaxs: Array[(Double, Double)] =
-      rdd.histogram.map { x =>
-        x.minMaxValues match {
+      rdd.histogram().map { x =>
+        x.minMaxValues() match {
           case None => (Double.NaN, Double.NaN)
           case Some(minMaxs) => minMaxs
         }
@@ -202,7 +202,7 @@ abstract class TileLayer[K: ClassTag] {
    */
   def quantileBreaks(n: Int): Array[Double] =
     rdd
-      .histogram
+      .histogram()
       .head
       .quantileBreaks(n)
 
@@ -219,7 +219,7 @@ abstract class TileLayer[K: ClassTag] {
 
   def getIntHistograms(): Array[Histogram[Int]] = rdd.histogramExactInt
 
-  def getDoubleHistograms(): Array[Histogram[Double]] = rdd.histogram
+  def getDoubleHistograms(): Array[Histogram[Double]] = rdd.histogram()
 
   protected def reclassify(reclassifiedRDD: RDD[(K, MultibandTile)]): TileLayer[_]
   protected def reclassifyDouble(reclassifiedRDD: RDD[(K, MultibandTile)]): TileLayer[_]
@@ -236,8 +236,8 @@ abstract class TileLayer[K: ClassTag] {
       case Some(p) =>
         p match {
           case _: HashPartitioner => "HashPartitioner"
-          case _: SpatialPartitioner[K] => "SpatialPartitioner"
-          case _: SpaceTimePartitioner[K] => "SpaceTimePartitioner"
+          case _: SpatialPartitioner[_] => "SpatialPartitioner"
+          case _: SpaceTimePartitioner[_] => "SpaceTimePartitioner"
           case _ => throw new Exception(s"$p has no partition strategy")
         }
     }

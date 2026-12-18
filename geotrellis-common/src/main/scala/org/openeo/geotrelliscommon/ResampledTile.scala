@@ -19,8 +19,8 @@ case class ResampledTile(tile: Tile, sourceCols: Long, sourceRows: Long, targetC
   private val rowsMultiplier: Double = targetRows.toDouble / sourceRows.toDouble
 
   def cropAndConvert(bounds: GridBounds[Int], targetCellType: CellType): ResampledTile = {
-    val newSourceCols: Int = Math.floor(bounds.width / targetCols * sourceCols).toInt
-    val newSourceRows: Int = Math.floor(bounds.height / targetRows * sourceRows).toInt
+    val newSourceCols: Int = Math.floor((bounds.width / targetCols * sourceCols).toDouble).toInt
+    val newSourceRows: Int = Math.floor((bounds.height / targetRows * sourceRows).toDouble).toInt
     val newSourceTile: Tile = tile.crop(newSourceCols, newSourceRows).convert(targetCellType)
     ResampledTile(newSourceTile, newSourceCols, newSourceRows, bounds.width, bounds.height)
   }

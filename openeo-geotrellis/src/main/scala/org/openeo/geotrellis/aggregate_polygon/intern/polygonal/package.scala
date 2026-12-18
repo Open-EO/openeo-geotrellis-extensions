@@ -59,7 +59,7 @@ package object polygonal {
                                                          fKey: K => L): RDD[(L, T)] = {
       val featureRdd =
         layer.asRasters()
-          .map { case (key, raster) => (fKey(key), raster.asFeature) }
+          .map { case (key, raster) => (fKey(key), raster.asFeature()) }
 
       polygonal.polygonalSummaryByKey(featureRdd, polygon, zeroValue)(handler)
     }

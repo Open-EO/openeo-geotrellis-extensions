@@ -157,7 +157,7 @@ object OpenEOProcessesSpec {
     val reduction = 2
     val indices = keys.map(k=> SparseSpaceTimePartitioner.toIndex(k,reduction))
     val sparseWithKeys = new SparseSpaceTimePartitioner(indices, reduction, Some(keys))
-    pixelTypes.flatMap(pt => Seq( arguments(pt, null,1374: java.lang.Integer),arguments(pt, byTile,36: java.lang.Integer),arguments(pt, byTileWithKeys,8: java.lang.Integer),arguments(pt, sparseWithKeys,16: java.lang.Integer))).toStream.asJava.stream()
+    pixelTypes.flatMap(pt => Seq( arguments(pt, null,1374: java.lang.Integer),arguments(pt, byTile,36: java.lang.Integer),arguments(pt, byTileWithKeys,8: java.lang.Integer),arguments(pt, sparseWithKeys,16: java.lang.Integer))).to(LazyList).asJava.stream()
 
   }
 }
@@ -307,8 +307,8 @@ class OpenEOProcessesSpec extends RasterMatchers {
       maskRDD = new ContextRDD(maskRDD.partitionBy(partitioner), maskRDD.metadata)
     }
 
-    val dataCubeContextRDD_thread = dataCubeContextRDD.map(_ => Thread.currentThread().getId).collect()
-    val maskRDD_thread = maskRDD.map(_ => Thread.currentThread().getId).collect()
+    val dataCubeContextRDD_thread = dataCubeContextRDD.map(_ => Thread.currentThread().getName).collect()
+    val maskRDD_thread = maskRDD.map(_ => Thread.currentThread().getName).collect()
     println("dataCubeContextRDD_thread: " + dataCubeContextRDD_thread.mkString)
     println("maskRDD_thread: " + maskRDD_thread.mkString)
 
@@ -654,7 +654,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
     // Create cube with (x, y, bands) dimensions.
     val cubeXYB: ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] =
       TileLayerRDDBuilders.createMultibandTileLayerRDD(
-        SparkContext.getOrCreate, arrayMultibandTile, tileLayout
+        SparkContext.getOrCreate(), arrayMultibandTile, tileLayout
       ).asInstanceOf[ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]]]
     // Add time dimension.
     val times: Seq[ZonedDateTime] = dates.map(ZonedDateTime.parse(_))
@@ -689,7 +689,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
 
     val groupedAndMaskedByGeometry: RDD[(MultiPolygon, Iterable[(Extent, Long, MultibandTile)])] =
       processes.groupAndMaskByGeometry(datacube, projectedPolygons, -1.0f)
-    assertFalse(groupedAndMaskedByGeometry.isEmpty)
+    assertFalse(groupedAndMaskedByGeometry.isEmpty())
 
     // Check polygons.
     val polygons = groupedAndMaskedByGeometry.map(_._1).collect()
@@ -819,7 +819,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
   def aggregateTemporalTest(pixelType: PixelType, index: PartitionerIndex[SpaceTimeKey], expectedTasks:Int): Unit = {
     val outDir = "/tmp/aggregateTemporalTest/"
     Files.createDirectories(Paths.get(outDir))
-    val dates: List[ZonedDateTime] = getDatesForCube
+    val dates: List[ZonedDateTime] = getDatesForCube()
 
     // Use a distinct, fully predictable pattern per observation date (instead of random
     // noise) so that both the median aggregation and the spatial statistics have an
@@ -850,7 +850,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
       java.util.Collections.emptyMap()
     )
 
-    assertTrue(aggregatedCube.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(aggregatedCube.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     val aggregatedIndex = aggregatedCube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
     aggregatedIndex match {
       case value: ByTileSpacetimePartitioner =>
@@ -960,7 +960,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
     builder.expressionEnd("mean", emptyMap)
 
     val geometries = ProjectedPolygons.fromExtent(originalCube.metadata.extent, originalCube.metadata.crs.toString())
-    val splitPolygons = splitOverlappingPolygons(geometries.polygons)
+    val splitPolygons = splitOverlappingPolygons(geometries.polygons.toIndexedSeq)
     // Use the original (unpartitioned) cube for this spatial-statistics check: it is
     // independent of which temporal partitioner is under test, and some partitioners
     // (e.g. a sparse partitioner scoped to a small, explicit set of spatial keys) are
@@ -1094,11 +1094,11 @@ class OpenEOProcessesSpec extends RasterMatchers {
   @DisplayName("Test combining all bands.")
   @Test def testMapBands(): Unit = {
     val processBuilder = TestOpenEOProcessScriptBuilder.createNormalizedDifferenceProcess10AddXY
-    assertEquals(FloatConstantNoDataCellType, processBuilder.getOutputCellType)
+    assertEquals(FloatConstantNoDataCellType, processBuilder.getOutputCellType())
     val inputCellType = UByteConstantNoDataCellType
     val tile0 = new UByteConstantTile(3.toByte, 256, 256, inputCellType)
     val tile1 = new UByteConstantTile(1.toByte, 256, 256, inputCellType)
-    val datacube = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, new ArrayMultibandTile(Array[Tile](tile0, tile1)), new TileLayout(4, 4, 64, 64))
+    val datacube = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate(), new ArrayMultibandTile(Array[Tile](tile0, tile1)), new TileLayout(4, 4, 64, 64))
     val withEmptyTiles = datacube.withContext{_.map((v1: Tuple2[SpatialKey, MultibandTile]) => {
       if (v1._1 == new SpatialKey(1, 0)) {
         val tile = v1._2
@@ -1114,7 +1114,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
     assertEquals(FloatConstantNoDataCellType, result(key0).cellType)
     System.out.println("result = " + result)
     assertEquals(1, result(key0).bandCount)
-    val doubles = result(key0).band(0).toArrayDouble
+    val doubles = result(key0).band(0).toArrayDouble()
     assertEquals(0.5, doubles(0), 0.0)
     assertTrue(result(SpatialKey(1,0)).isInstanceOf[EmptyMultibandTile])
     assertEquals(FloatConstantNoDataCellType,result(SpatialKey(1,0)).cellType)
@@ -1624,11 +1624,11 @@ class OpenEOProcessesSpec extends RasterMatchers {
 
   @Test
   def testApplyKernel():Unit = {
-    val tile: Tile = DoubleArrayTile.apply(Array.fill(1280*1280){math.random},1280, 1280)
+    val tile: Tile = DoubleArrayTile.apply(Array.fill(1280*1280){math.random()},1280, 1280)
     val tileSize = 256
     val datacube = TileLayerRDDBuilders.createMultibandTileLayerRDD(OpenEOProcessesSpec.sc, new ArrayMultibandTile(Array[Tile](tile)), new TileLayout(1 + tile.cols / tileSize, 1 + tile.rows / tileSize, tileSize, tileSize))
     val s: Int = 19
-    var array = Array.fill(s*s){math.random}
+    var array = Array.fill(s*s){math.random()}
     val kernel = DoubleArrayTile.apply(array,s,s)
 
 
@@ -1657,7 +1657,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
 
     // Verify a SpacePartitioner with ConfigurableSpaceTimePartitioner is used
     assertTrue(retiled.partitioner.isDefined, "Partitioner should be defined")
-    assertTrue(retiled.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]],
+    assertTrue(retiled.partitioner.get.isInstanceOf[SpacePartitioner[_]],
       s"Expected SpacePartitioner[SpaceTimeKey], got ${retiled.partitioner.get.getClass.getSimpleName}")
     val idx = retiled.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
     assertTrue(idx.isInstanceOf[ConfigurableSpaceTimePartitioner],
@@ -1682,7 +1682,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
 
     // Verify a SpacePartitioner with ConfigurableSpatialPartitioner is used
     assertTrue(retiled.partitioner.isDefined, "Partitioner should be defined")
-    assertTrue(retiled.partitioner.get.isInstanceOf[SpacePartitioner[SpatialKey]],
+    assertTrue(retiled.partitioner.get.isInstanceOf[SpacePartitioner[_]],
       s"Expected SpacePartitioner[SpatialKey], got ${retiled.partitioner.get.getClass.getSimpleName}")
     val idx = retiled.partitioner.get.asInstanceOf[SpacePartitioner[SpatialKey]].index
     assertTrue(idx.isInstanceOf[ConfigurableSpatialPartitionerReduceZ],

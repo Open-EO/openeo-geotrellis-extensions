@@ -392,7 +392,7 @@ class PyramidFactoryTest {
         correlationId = testScopeMetadataTracker.scope,
       )
 
-      assertTrue(layer.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+      assertTrue(layer.partitioner.get.isInstanceOf[SpacePartitioner[_]])
 
       val spatialLayer = layer
         .toSpatial().withContext {
@@ -460,10 +460,10 @@ class PyramidFactoryTest {
       correlationId = testClassScopeMetadataTracker.scope,
     )
 
-    assertTrue(layer.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(layer.partitioner.get.isInstanceOf[SpacePartitioner[_]])
 
     val sentinel1Layer: MultibandTileLayerRDD[SpaceTimeKey] = sparseSentinel1Layer(utmPolygons, utmCrs, date)
-    assertTrue(sentinel1Layer.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(sentinel1Layer.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     val s2Part = layer.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]]
     val s1Part = sentinel1Layer.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]]
 

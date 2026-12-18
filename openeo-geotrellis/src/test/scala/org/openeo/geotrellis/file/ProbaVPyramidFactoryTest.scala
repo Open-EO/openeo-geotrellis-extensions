@@ -37,6 +37,7 @@ object ProbaVPyramidFactoryTest {
 }
 
 @Disabled("deprecated opensearch")
+@scala.annotation.nowarn("cat=deprecation")
 class ProbaVPyramidFactoryTest extends RasterMatchers {
   private val openSearchEndpoint = "https://services.terrascope.be/catalogue"
   private val allTocBands: util.List[String] = util.Arrays.asList("NDVI", "RED", "NIR", "BLUE", "SWIR", "SZA", "SAA", "SWIRVAA", "SWIRVZA", "VNIRVAA", "VNIRVZA", "SM")
@@ -62,7 +63,7 @@ class ProbaVPyramidFactoryTest extends RasterMatchers {
       .map { case (_, layer) => layer }
       .get.cache()
 
-    assertTrue(baseLayer.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(baseLayer.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     println(s"got ${baseLayer.count()} tiles")
 
     val timestamps = baseLayer.keys
@@ -99,7 +100,7 @@ class ProbaVPyramidFactoryTest extends RasterMatchers {
       .map { case (_, layer) => layer }
       .get.cache()
 
-    assertTrue(baseLayer.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(baseLayer.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     println(s"got ${baseLayer.count()} tiles")
     val cropBounds = boundingBox.reproject(baseLayer.metadata.crs)
     val timestampedFiles = org.openeo.geotrellis.geotiff.saveRDDTemporal(baseLayer,"./",cropBounds = Some(cropBounds))
@@ -133,7 +134,7 @@ class ProbaVPyramidFactoryTest extends RasterMatchers {
       .map { case (_, layer) => layer }
       .get.cache()
 
-    assertTrue(baseLayer.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+    assertTrue(baseLayer.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     println(s"got ${baseLayer.count()} tiles")
     val cropBounds = boundingBox.reproject(baseLayer.metadata.crs)
     val timestampedFiles = org.openeo.geotrellis.geotiff.saveRDDTemporal(baseLayer,outDir.toString,cropBounds = Some(cropBounds))

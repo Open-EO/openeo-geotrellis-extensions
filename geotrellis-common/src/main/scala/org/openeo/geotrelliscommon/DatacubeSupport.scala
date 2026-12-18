@@ -14,6 +14,7 @@ import org.openeo.geotrelliscommon.zcurve.SfCurveZSpaceTimeKeyIndex
 import org.slf4j.LoggerFactory
 
 import java.time.ZonedDateTime
+import scala.collection.immutable.ArraySeq
 import scala.reflect.ClassTag
 import scala.util.control.Breaks.{break, breakable}
 
@@ -162,7 +163,7 @@ object DatacubeSupport {
     logger.debug(f"Memory needed per key: ${bytesPerKey}B ($bandCount*$tileCols*$tileRows*$bytesPerCell)")
     val maxPartitionBytes: Long = 1024L * 1024L * maxPartitionSizeMb
     logger.debug(f"Memory available for data: ${maxPartitionBytes}B")
-    val reduction = math.max((math.log(maxPartitionBytes) - math.log(bytesPerKey)) / math.log(2), 0).floor.toInt
+    val reduction = math.max((math.log(maxPartitionBytes.toDouble) - math.log(bytesPerKey.toDouble)) / math.log(2), 0.0).floor.toInt
     logger.debug(f"Proposed reduction: $reduction")
     reduction
   }
@@ -197,12 +198,12 @@ object DatacubeSupport {
               val indices = keys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = reduction)).distinct.sorted
               new SparseSpaceOnlyPartitioner(indices, reduction, theKeys = Some(keys))
             } else {
-              val (indexReduction, indices) = optimalReductionForSparseKeys(keys, datacubeParams.map(_.maxPartitionSize.getOrElse(64)).getOrElse(64), metadata.tileCols * metadata.tileRows, metadata.cellType.bits, bandCount)
+              val (indexReduction, indices) = optimalReductionForSparseKeys(ArraySeq.unsafeWrapArray(keys), datacubeParams.map(_.maxPartitionSize.getOrElse(64)).getOrElse(64), metadata.tileCols * metadata.tileRows, metadata.cellType.bits, bandCount)
               new SparseSpaceTimePartitioner(indices, indexReduction, theKeys = Some(keys))
             }
           } else {
             if (datacubeParams.isDefined && datacubeParams.get.partitionerTemporalResolution != "ByDay") {
-              val indices = cached.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = reduction)).distinct.collect().sorted
+              val indices = cached.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = reduction)).distinct().collect().sorted
               new SparseSpaceOnlyPartitioner(indices, reduction)
             } else {
               new ConfigurableSpaceTimePartitioner(reduction)
@@ -297,24 +298,25 @@ object DatacubeSupport {
     if (datacubeParams.exists(_.maskingCube.isDefined)) {
       val maskObject = datacubeParams.get.maskingCube.get
       maskObject match {
-        case spacetimeMask: MultibandTileLayerRDD[SpaceTimeKey] =>
-          if (spacetimeMask.metadata.bounds.get._1.isInstanceOf[SpaceTimeKey]) {
-            if (logger.isDebugEnabled) {
-              logger.debug(s"Spacetime mask is used to reduce input.")
-            }
+        case rawMask: RDD[_] with Metadata[_] =>
+          rawMask.metadata match {
+            case maskMeta: TileLayerMetadata[_] if maskMeta.bounds.get.minKey.isInstanceOf[SpaceTimeKey] =>
+              val spacetimeMask = rawMask.asInstanceOf[MultibandTileLayerRDD[SpaceTimeKey]]
+              if (logger.isDebugEnabled) {
+                logger.debug(s"Spacetime mask is used to reduce input.")
+              }
 
-            val partitioner = rdd.partitioner
-            val filtered = prepareMask(spacetimeMask, metadata, partitioner)
+              val partitioner = rdd.partitioner
+              val filtered = prepareMask(spacetimeMask, metadata, partitioner)
 
-            if (pixelwiseMasking) {
-              val spacetimeDataContextRDD = ContextRDD(rdd, metadata)
-              // maskingCube is only set from Python when replacement is not defined
-              rasterMaskGeneric(spacetimeDataContextRDD, filtered, null, ignoreKeysWithoutMask = true)
-            } else {
-              rdd.join(filtered).mapValues(_._1)
-            }
-          } else {
-            rdd
+              if (pixelwiseMasking) {
+                val spacetimeDataContextRDD = ContextRDD(rdd, metadata)
+                // maskingCube is only set from Python when replacement is not defined
+                rasterMaskGeneric(spacetimeDataContextRDD, filtered, null, ignoreKeysWithoutMask = true)
+              } else {
+                rdd.join(filtered).mapValues(_._1)
+              }
+            case _ => rdd
           }
         case _ => rdd
       }
@@ -343,10 +345,9 @@ object DatacubeSupport {
   }
 
   def maybePartitionerIndex[K: SpatialComponent : ClassTag](datacube: MultibandTileLayerRDD[K]): Option[PartitionerIndex[K]] = {
-    if (datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[K]]) {
-      Some(datacube.partitioner.get.asInstanceOf[SpacePartitioner[K]].index)
-    } else {
-      Option.empty[PartitionerIndex[K]]
+    datacube.partitioner match {
+      case Some(sp: SpacePartitioner[_]) => Some(sp.asInstanceOf[SpacePartitioner[K]].index)
+      case _ => Option.empty[PartitionerIndex[K]]
     }
   }
 
@@ -359,7 +360,7 @@ object DatacubeSupport {
     def computeIndices(cartesian: Seq[SpaceTimeKey], indexReduction: Int): (Array[BigInt], Int) = {
 
       val allIndices = cartesian.map(k => SparseSpaceTimePartitioner.toIndex(k, indexReduction = indexReduction))
-      val counts = allIndices.groupBy(identity).mapValues(_.size)
+      val counts = allIndices.groupBy(identity).view.mapValues(_.size).toMap
       val indices = counts.keys.toArray
       (indices, counts.values.max)
     }
@@ -377,7 +378,7 @@ object DatacubeSupport {
           maxCount = newMaxCount
         } else {
           indexReduction -= 1
-          break
+          break()
         }
       }
     }

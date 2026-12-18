@@ -75,7 +75,7 @@ class Sentinel2PyramidFactoryTest {
         val to_date = DateTimeFormatter.ISO_OFFSET_DATE_TIME format zonedToDate
         val correlation_id = ""
         val openSearchEndpoint = "https://resto.c-scale.zcu.cz"
-        val openSearchClient = OpenSearchClient(new URL(openSearchEndpoint), isUTM = true)
+        val openSearchClient = OpenSearchClient(java.net.URI.create(openSearchEndpoint).toURL, isUTM = true)
         val factory = new PyramidFactory(
             openSearchClient,
             openSearchCollectionId = "S2",
@@ -136,7 +136,7 @@ class Sentinel2PyramidFactoryTest {
 
         val url = getClass.getResource("/org/openeo/geotrellis/geotiff/pretrain_train_adjecent_rectangles.geojson")
         import scala.util.Using
-        val geoJson = Using(Source.fromURL(url)) { source => source.getLines.mkString("\n") }.get
+        val geoJson = Using(Source.fromURL(url)) { source => source.getLines().mkString("\n") }.get
         val h = geoJson.parseGeoJson[MultiPolygon]()
         val polygons = ProjectedPolygons(Array(h), LatLng)
         val dcp = new DataCubeParameters()
@@ -212,7 +212,7 @@ class Sentinel2PyramidFactoryTest {
           |  }""".stripMargin
         ).features.foreach(feature => client.addFeature(feature))
 
-        val openSearchClient = OpenSearchClient(new URL(openSearchEndpoint), isUTM = false)
+        val openSearchClient = OpenSearchClient(java.net.URI.create(openSearchEndpoint).toURL, isUTM = false)
         val factory = new PyramidFactory(
             client,
             openSearchCollectionId = "urn:eop:VITO:COP_DEM_GLO_30M_COG",
@@ -274,6 +274,7 @@ class Sentinel2PyramidFactoryTest {
 
         val singleBandMean = spatialLayer.polygonalSummaryValue(polygon, MeanVisitor) match {
             case Summary(values) => values.head.mean
+            case other => throw new AssertionError(s"Expected polygonal summary result, got $other")
         }
 
         val qgisZonalStaticsPluginResult = 4.699450065992081

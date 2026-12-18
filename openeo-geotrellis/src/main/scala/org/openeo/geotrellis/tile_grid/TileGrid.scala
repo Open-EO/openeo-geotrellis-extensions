@@ -8,7 +8,7 @@ import mil.nga.geopackage.{GeoPackage, GeoPackageManager}
 import org.locationtech.jts.geom.Envelope
 
 import java.io.File
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 import scala.collection.mutable.ListBuffer
 import scala.util.control.Breaks.{break, breakable}
 
@@ -88,7 +88,7 @@ object TileGrid {
 
     def featureForColRow(col: Int, row: Int) = {
       val e = gridExtent.extentFor(GridBounds(col, row, col ,row))
-      val mgrsId = MGRS.getUTM2MGRSSqId(e.center.getX, e.center.getY, utmZone.left.getOrElse(utmZone.right.get), isNorth = utmZone.isLeft)
+      val mgrsId = MGRS.getUTM2MGRSSqId(e.center.getX, e.center.getY, utmZone.fold(identity, identity), isNorth = utmZone.isLeft)
 
       (s"${mgrsId}_${col}_$row", e.reproject(utmCrs, extent.crs))
     }
@@ -158,7 +158,7 @@ object TileGrid {
         for ((latBandBorder, idx) <- BASE_NORTHING.drop(1).zipWithIndex) {
           if (newNorth < latBandBorder) {
             utmLatZone = N2C(idx + 2).toString
-            break
+            break()
           }
         }
       }

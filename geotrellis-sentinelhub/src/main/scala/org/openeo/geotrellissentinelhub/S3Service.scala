@@ -6,7 +6,7 @@ import software.amazon.awssdk.services.s3.model._
 
 import java.nio.file.{Files, Path, Paths}
 import java.util.concurrent.{ConcurrentHashMap, TimeUnit}
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 import scala.compat.java8.FunctionConverters._
 
 object S3Service {

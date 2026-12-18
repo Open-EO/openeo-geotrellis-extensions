@@ -1,7 +1,7 @@
 package org.openeo.geotrellissentinelhub
 
 import java.util
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 object Criteria {
   private def isPropagated(metadataProperty: String): Boolean =

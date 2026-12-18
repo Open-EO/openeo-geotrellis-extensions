@@ -28,7 +28,7 @@ import java.net.URI
 import java.nio.file.{Files, Path}
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 import scala.compat.java8.FunctionConverters._
 import scala.collection.immutable.Iterable
 import scala.util.control.Breaks.{break, breakable}
@@ -537,7 +537,7 @@ object CreoS3Utils {
             assetDelete(newPath)
           }
           moveAsset(oldPath, newPath)
-          break
+          break()
         } catch {
           case e: Exception =>
             // Here if another executor wrote the file between the delete and the move statement.

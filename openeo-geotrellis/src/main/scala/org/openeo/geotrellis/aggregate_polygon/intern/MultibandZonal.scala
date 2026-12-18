@@ -56,7 +56,7 @@ object MultibandZonal {
           .map(_.toSeq)
           .reduce(_ ++ _)
           .groupBy { case (zone, _) => zone }
-          .mapValues(zonalHistograms => zonalHistograms.map { case (_, histogram) => histogram }).toMap
+          .view.mapValues(zonalHistograms => zonalHistograms.map { case (_, histogram) => histogram }).toMap
 
         zonalMultibandHistograms
       }
