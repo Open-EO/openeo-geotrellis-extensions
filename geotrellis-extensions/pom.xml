@@ -130,7 +130,7 @@
         <dependency>
             <groupId>org.openeo</groupId>
             <artifactId>geopyspark-geotrellis</artifactId>
-            <version>${parent.version}</version>
+            <version>${project.version}</version>
         </dependency>
     </dependencies>
     <profiles>
@@ -158,21 +158,14 @@
     <build>
         <plugins>
             <plugin>
-                <groupId>net.alchim31.maven</groupId>
-                <artifactId>scala-maven-plugin</artifactId>
-                <version>3.2.2</version>
-                <executions>
-                    <execution>
-                        <id>scala-compile-first</id>
-                        <phase>process-resources</phase>
-                        <goals>
-                            <goal>compile</goal>
-                            <goal>testCompile</goal>
-                        </goals>
-                    </execution>
-                </executions>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
                 <configuration>
-                    <scalaCompatVersion>${scala.binary.version}</scalaCompatVersion>
+                    <!-- Uber-jar module with no own sources; avoid empty-JAR warning before shade runs -->
+                    <classesDirectory>${project.basedir}</classesDirectory>
+                    <includes>
+                        <include>NONEXISTENT_EMPTY_JAR_PLACEHOLDER</include>
+                    </includes>
                 </configuration>
             </plugin>
             <plugin>
@@ -228,10 +221,17 @@
                                 <filter>
                                     <artifact>*:*</artifact>
                                     <excludes>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
                                         <exclude>META-INF/license/*</exclude>
                                         <exclude>META-INF/*.SF</exclude>
                                         <exclude>META-INF/*.DSA</exclude>
                                         <exclude>META-INF/*.RSA</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter>
+                                    <artifact>org.esa.snap:ceres-glayer</artifact>
+                                    <excludes>
+                                        <exclude>module.xml</exclude>
                                     </excludes>
                                 </filter>
                                 <filter>

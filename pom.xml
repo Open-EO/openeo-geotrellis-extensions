@@ -22,8 +22,11 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <revision>2.6.4_2.13-SNAPSHOT</revision>
         <junit.version>5.14.1</junit.version>
+        <proj4j.version>1.5.0</proj4j.version>
         <maven-surefire-plugin.version>3.5.4</maven-surefire-plugin.version>
         <surefire.forkCount>2</surefire.forkCount>
+        <!-- Suppress Maven 3.9+ warning from scala-maven-plugin 4.9.2 (latest version compatible with Maven 3.6.3 in CI) -->
+        <maven.project.sourceRoots.warningsDisabled>true</maven.project.sourceRoots.warningsDisabled>
     </properties>
 
     <dependencyManagement>
@@ -61,6 +64,16 @@
                 <version>2.0.7</version>
                 <scope>provided</scope>
             </dependency>
+            <dependency>
+                <groupId>org.locationtech.proj4j</groupId>
+                <artifactId>proj4j</artifactId>
+                <version>${proj4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.locationtech.proj4j</groupId>
+                <artifactId>proj4j-epsg</artifactId>
+                <version>${proj4j.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -96,6 +109,7 @@
                     <source>11</source>
                     <target>11</target>
                     <encoding>UTF-8</encoding>
+                    <proc>none</proc>
                 </configuration>
             </plugin>
             <plugin>
@@ -129,7 +143,7 @@
             <plugin>
                 <groupId>net.alchim31.maven</groupId>
                 <artifactId>scala-maven-plugin</artifactId>
-                <version>4.8.1</version>
+                <version>4.9.2</version>
                 <executions>
                     <execution>
                         <id>scala-compile-first</id>
@@ -143,6 +157,9 @@
                 </executions>
                 <configuration>
                     <scalaCompatVersion>${scala.binary.version}</scalaCompatVersion>
+                    <javacArgs>
+                        <javacArg>-proc:none</javacArg>
+                    </javacArgs>
                     <compilerPlugins>
                         <compilerPlugin>
                             <groupId>org.typelevel</groupId>
@@ -196,27 +213,18 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-compiler-plugin</artifactId>
-                    <version>3.1</version>
+                    <version>3.9.0</version>
                     <configuration>
-                        <source>21</source>
-                        <target>21</target>
+                        <source>11</source>
+                        <target>11</target>
                         <encoding>UTF-8</encoding>
+                        <proc>none</proc>
                     </configuration>
                 </plugin>
                 <plugin>
                     <groupId>net.alchim31.maven</groupId>
                     <artifactId>scala-maven-plugin</artifactId>
-                    <version>3.2.2</version>
-                    <executions>
-                        <execution>
-                            <id>scala-compile-first</id>
-                            <phase>process-resources</phase>
-                            <goals>
-                                <goal>compile</goal>
-                                <goal>testCompile</goal>
-                            </goals>
-                        </execution>
-                    </executions>
+                    <version>4.9.2</version>
                     <configuration>
                         <scalaCompatVersion>${scala.binary.version}</scalaCompatVersion>
                     </configuration>
@@ -224,7 +232,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>2.22.2</version>
+                    <version>${maven-surefire-plugin.version}</version>
                     <configuration>
                         <forkCount>${surefire.forkCount}</forkCount>
                         <environmentVariables>

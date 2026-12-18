@@ -74,8 +74,8 @@
                     <artifactId>*</artifactId>
                 </exclusion>
                   <exclusion>
-                    <groupId>javax.media.jai</groupId>
-                    <artifactId>jai-core</artifactId>
+                    <groupId>javax.media</groupId>
+                    <artifactId>jai_core</artifactId>
                 </exclusion>
                 <exclusion>
                     <groupId>org.json4s</groupId>
@@ -105,8 +105,8 @@
                     <artifactId>*</artifactId>
                 </exclusion>
                   <exclusion>
-                    <groupId>javax.media.jai</groupId>
-                    <artifactId>jai-core</artifactId>
+                    <groupId>javax.media</groupId>
+                    <artifactId>jai_core</artifactId>
                 </exclusion>
                 <exclusion>
                     <groupId>org.apache.commons</groupId>
@@ -124,8 +124,8 @@
                     <artifactId>*</artifactId>
                 </exclusion>
                 <exclusion>
-                    <groupId>javax.media.jai</groupId>
-                    <artifactId>jai-core</artifactId>
+                    <groupId>javax.media</groupId>
+                    <artifactId>jai_core</artifactId>
                 </exclusion>
                 <exclusion>
                     <groupId>org.apache.commons</groupId>
@@ -145,8 +145,12 @@
         <dependency>
             <groupId>org.openeo</groupId>
             <artifactId>geopyspark-geotrellis</artifactId>
-            <version>${parent.version}</version>
+            <version>${project.version}</version>
             <exclusions>
+                <exclusion>
+                    <groupId>javax.media</groupId>
+                    <artifactId>jai_core</artifactId>
+                </exclusion>
                 <exclusion>
                     <groupId>org.apache.commons</groupId>
                     <artifactId>commons-lang3</artifactId>
@@ -158,21 +162,14 @@
     <build>
         <plugins>
             <plugin>
-                <groupId>net.alchim31.maven</groupId>
-                <artifactId>scala-maven-plugin</artifactId>
-                <version>3.2.2</version>
-                <executions>
-                    <execution>
-                        <id>scala-compile-first</id>
-                        <phase>process-resources</phase>
-                        <goals>
-                            <goal>compile</goal>
-                            <goal>testCompile</goal>
-                        </goals>
-                    </execution>
-                </executions>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
                 <configuration>
-                    <scalaCompatVersion>${scala.binary.version}</scalaCompatVersion>
+                    <!-- Uber-jar module with no own sources; avoid empty-JAR warning before shade runs -->
+                    <classesDirectory>${project.basedir}</classesDirectory>
+                    <includes>
+                        <include>NONEXISTENT_EMPTY_JAR_PLACEHOLDER</include>
+                    </includes>
                 </configuration>
             </plugin>
             <plugin>
@@ -226,10 +223,31 @@
                                     <artifact>*:*</artifact>
                                     <excludes>
                                         <exclude>module-info.class</exclude>
+                                        <exclude>META-INF/versions/*/module-info.class</exclude>
+                                        <exclude>META-INF/versions/*/OSGI-INF/MANIFEST.MF</exclude>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
+                                        <exclude>META-INF/DEPENDENCIES</exclude>
+                                        <exclude>META-INF/LICENSE</exclude>
+                                        <exclude>META-INF/LICENSE.txt</exclude>
+                                        <exclude>META-INF/NOTICE</exclude>
+                                        <exclude>META-INF/NOTICE.txt</exclude>
+                                        <exclude>META-INF/NOTICE.md</exclude>
                                         <exclude>META-INF/license/*</exclude>
+                                        <exclude>META-INF/third-party-licenses/**</exclude>
+                                        <exclude>LICENSE</exclude>
+                                        <exclude>NOTICE</exclude>
                                         <exclude>META-INF/*.SF</exclude>
                                         <exclude>META-INF/*.DSA</exclude>
                                         <exclude>META-INF/*.RSA</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter>
+                                    <artifact>org.eclipse.emf:*</artifact>
+                                    <excludes>
+                                        <exclude>about.*</exclude>
+                                        <exclude>modeling32.png</exclude>
+                                        <exclude>plugin.properties</exclude>
+                                        <exclude>plugin.xml</exclude>
                                     </excludes>
                                 </filter>
                                 <filter>
