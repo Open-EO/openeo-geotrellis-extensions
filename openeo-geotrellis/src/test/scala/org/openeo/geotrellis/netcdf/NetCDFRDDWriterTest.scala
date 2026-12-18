@@ -857,4 +857,171 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     checkCellTypes(Array(IntCellType, FloatCellType), FloatCellType, "testCellType10.nc")
     checkCellTypes(Array(FloatCellType, IntCellType), FloatCellType, "testCellType11.nc")
   }
+
+  @Test
+  def testResolveBandVariableNames(): Unit = {
+    val reserved = Set("x", "y", "t", "crs")
+    assertEquals(
+      Seq(
+        "TOC-B04_10M",
+        "250m_16_days_EVI",
+        "250m_16_days_VI_Quality",
+        "250m_16_days_pixel_reliability",
+        "VH_VV",
+        "band_1",
+        "band_-neg",
+        "a_b",
+        "a_b_1",
+        "crs_1",
+        "x_1",
+        "band"
+      ),
+      NetCDFRDDWriter.resolveBandVariableNames(
+        Seq(
+          "TOC-B04_10M",
+          "250m 16 days EVI",
+          "250m 16 days VI Quality",
+          "250m 16 days pixel reliability",
+          "VH/VV",
+          "band.1",
+          "-neg",
+          "a b",
+          "a:b",
+          "crs",
+          "x",
+          "   "
+        ),
+        reserved
+      )
+    )
+  }
+
+  @Test
+  def testWriteSingleNetCDFWithModisBandNames(@TempDir temporaryFolder: Path): Unit = {
+    val arrayTile = IntArrayTile(Array.fill(64 * 64)(42), 64, 64)
+    val layer = LayerFixtures.aSpacetimeTileLayerRddArrayTile(arrayTile, 2, 2, nbDates = 2)
+    val path = temporaryFolder.resolve("modis_mod13q1.nc").toString
+    val bandNames = util.Arrays.asList(
+      "250m 16 days VI Quality",
+      "250m 16 days EVI",
+      "250m 16 days pixel reliability"
+    )
+    val bandsMetadata = new util.HashMap[String, util.Map[String, String]]()
+    val eviMeta = new util.HashMap[String, String]()
+    eviMeta.put("SCALE", "0.0001")
+    eviMeta.put("OFFSET", "0.0")
+    bandsMetadata.put("250m 16 days EVI", eviMeta)
+
+    val options = new NetCDFOptions
+    options.setBandNames(new util.ArrayList(bandNames))
+    options.setBandsMetadata(bandsMetadata)
+    options.setAddBandStatistics(true)
+
+    val items = NetCDFRDDWriter.saveSingleNetCDFGeneric(layer, path, options)
+    assertEquals(1, items.size())
+    val asset = items.get(0).assets.get("openEO")
+    assertEquals(
+      Seq("250m_16_days_VI_Quality", "250m_16_days_EVI", "250m_16_days_pixel_reliability"),
+      asset.bandNames
+    )
+    assertTrue(asset.bandStatistics.contains("250m_16_days_EVI"))
+
+    val ds = NetcdfDataset.openDataset(path, false, null)
+    try {
+      val evi = ds.findVariable("250m_16_days_EVI")
+      assertNotNull(evi)
+      assertEquals("250m 16 days EVI", evi.findAttribute("long_name").getStringValue)
+      assertEquals("crs", evi.findAttribute("grid_mapping").getStringValue)
+      assertEquals(0.0001f, evi.findAttribute("scale_factor").getNumericValue.floatValue(), 1e-7f)
+      assertEquals(42, evi.read("0,0,0").getInt(0))
+
+      val viQuality = ds.findVariable("250m_16_days_VI_Quality")
+      assertNotNull(viQuality)
+      assertEquals("250m 16 days VI Quality", viQuality.findAttribute("long_name").getStringValue)
+
+      val reliability = ds.findVariable("250m_16_days_pixel_reliability")
+      assertNotNull(reliability)
+      assertEquals("250m 16 days pixel reliability", reliability.findAttribute("long_name").getStringValue)
+    } finally {
+      ds.close()
+    }
+  }
+
+  @Test
+  def testWriteSingleNetCDFWithSlashAndCollidingBandNames(@TempDir temporaryFolder: Path): Unit = {
+    val arrayTile = IntArrayTile(Array.fill(64 * 64)(7), 64, 64)
+    val layer = LayerFixtures.aSpacetimeTileLayerRddArrayTile(arrayTile, 2, 2, nbDates = 1)
+    val path = temporaryFolder.resolve("special_bands.nc").toString
+    val options = new NetCDFOptions
+    options.setBandNames(new util.ArrayList(util.Arrays.asList("VH/VV", "VH VV", "crs")))
+
+    val items = NetCDFRDDWriter.saveSingleNetCDFGeneric(layer, path, options)
+    assertEquals(Seq("VH_VV", "VH_VV_1", "crs_1"), items.get(0).assets.get("openEO").bandNames)
+
+    val ds = NetcdfDataset.openDataset(path, false, null)
+    try {
+      val vhvv = ds.findVariable("VH_VV")
+      assertNotNull(vhvv)
+      assertEquals("VH/VV", vhvv.findAttribute("long_name").getStringValue)
+      assertEquals(7, vhvv.read("0,0,0").getInt(0))
+
+      val vhvv1 = ds.findVariable("VH_VV_1")
+      assertNotNull(vhvv1)
+      assertEquals("VH VV", vhvv1.findAttribute("long_name").getStringValue)
+      assertEquals(7, vhvv1.read("0,0,0").getInt(0))
+
+      val crsBand = ds.findVariable("crs_1")
+      assertNotNull(crsBand)
+      assertEquals("crs", crsBand.findAttribute("long_name").getStringValue)
+      assertEquals(7, crsBand.read("0,0,0").getInt(0))
+
+      val crsVar = ds.findVariable("crs")
+      assertNotNull(crsVar)
+      assertNotNull(crsVar.findAttribute("crs_wkt"))
+    } finally {
+      ds.close()
+    }
+  }
+
+  @Test
+  def testSaveSamplesWithModisBandNames(@TempDir temporaryFolder: Path): Unit = {
+    val polygon = MultiPolygon(Polygon((-180.0, -90.0), (-180.0, 90.0), (180.0, 90.0), (180.0, -90.0), (-180.0, -90.0)))
+    val arrayTile = IntArrayTile(Array.fill(64 * 64)(11), 64, 64)
+    val layer = LayerFixtures.aSpacetimeTileLayerRddArrayTile(arrayTile, 2, 2, nbDates = 2)
+    val polygons = ProjectedPolygons(polygon, CRS.fromEpsgCode(4326))
+
+    val options = new NetCDFOptions
+    options.setBandNames(new util.ArrayList(util.Arrays.asList(
+      "250m 16 days VI Quality",
+      "250m 16 days EVI",
+      "250m 16 days pixel reliability"
+    )))
+    options.setAddBandStatistics(true)
+
+    val items = NetCDFRDDWriter.saveSamples(
+      layer,
+      temporaryFolder.toString,
+      polygons = polygons,
+      sampleNames = new util.ArrayList(util.Arrays.asList("0")),
+      options = options,
+      filenamePrefix = Some("modis")
+    )
+    assertEquals(1, items.size())
+    val asset = items.get(0).assets.get("openEO")
+    assertEquals(
+      Seq("250m_16_days_VI_Quality", "250m_16_days_EVI", "250m_16_days_pixel_reliability"),
+      asset.bandNames
+    )
+    assertTrue(asset.bandStatistics.contains("250m_16_days_EVI"))
+
+    val ds = NetcdfDataset.openDataset(asset.href, false, null)
+    try {
+      val evi = ds.findVariable("250m_16_days_EVI")
+      assertNotNull(evi)
+      assertEquals("250m 16 days EVI", evi.findAttribute("long_name").getStringValue)
+      assertEquals(11, evi.read("0,0,0").getInt(0))
+    } finally {
+      ds.close()
+    }
+  }
 }

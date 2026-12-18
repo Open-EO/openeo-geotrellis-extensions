@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - chunks that only contain the fill value are not written.
   - data arrays carry a `_FillValue` attribute when the cell type defines no-data.
 
+### Fixed
+
+- NetCDF export: normalize band names containing spaces, slashes, or other characters unsupported in NetCDF variable names (such as MODIS band labels like `250m 16 days EVI` or `VH/VV`) and deduplicate collisions instead of failing with a `NullPointerException` ([#1062](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1062), [#323](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/323)).
+
 
 ## 2026-12-07
 
