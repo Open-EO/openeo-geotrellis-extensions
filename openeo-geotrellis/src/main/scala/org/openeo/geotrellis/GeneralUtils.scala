@@ -122,101 +122,87 @@ object GeneralUtils {
     val (maybeNodataLeft, maxLeft, minLeft) = getNodataMaxMin(leftCellType)
     val (maybeNodataRight, maxRight, minRight) = getNodataMaxMin(rightCellType)
 
-    if (maybeNodataLeft.isEmpty || maybeNodataRight.isEmpty){
-      if (maybeNodataLeft.isDefined) {
-        val nodataLeft = maybeNodataLeft.get
+    (maybeNodataLeft, maybeNodataRight) match {
+      case (Some(nodataLeft), None) =>
         if (maxRight < nodataLeft) {
           dataType.withNoData(Some(nodataLeft))
-        }
-        else if (minRight > nodataLeft){
+        } else if (minRight > nodataLeft) {
           dataType.withNoData(Some(nodataLeft))
-        }
-        else if (nodataLeft.isNaN){
+        } else if (nodataLeft.isNaN) {
           dataType.withDefaultNoData()
-        }
-        else if (isUnSigned(leftCellType) || isUnSigned(rightCellType)) {
-          if (leftCellType.bits >= rightCellType.bits){
+        } else if (isUnSigned(leftCellType) || isUnSigned(rightCellType)) {
+          if (leftCellType.bits >= rightCellType.bits) {
             upgradeCellTypes(leftCellType)
-          }else {
+          } else {
             upgradeCellTypes(rightCellType)
           }
         } else {
           upgradeCellTypes(dataType)
         }
-      } else if (maybeNodataRight.isDefined) {
-        val nodataRight = maybeNodataRight.get
+      case (None, Some(nodataRight)) =>
         if (maxLeft < nodataRight) {
           dataType.withNoData(Some(nodataRight))
-        }
-        else if (minLeft > nodataRight){
+        } else if (minLeft > nodataRight) {
           dataType.withNoData(Some(nodataRight))
-        }
-        else if (nodataRight.isNaN){
+        } else if (nodataRight.isNaN) {
           dataType.withDefaultNoData()
-        }
-        else {
+        } else {
           if (isUnSigned(leftCellType) || isUnSigned(rightCellType)) {
-            if (leftCellType.bits >= rightCellType.bits){
+            if (leftCellType.bits >= rightCellType.bits) {
               upgradeCellTypes(leftCellType)
-            }else {
+            } else {
               upgradeCellTypes(rightCellType)
             }
           } else {
             upgradeCellTypes(dataType)
           }
         }
-      } else dataType
-    }
-    else {
-      val nodataLeft = maybeNodataLeft.get
-      val nodataRight = maybeNodataRight.get
-
-      if (nodataLeft.isNaN || nodataRight.isNaN) {
-        if (dataType.isInstanceOf[FloatCells]) {
-          FloatConstantNoDataCellType
+      case (None, None) =>
+        dataType
+      case (Some(nodataLeft), Some(nodataRight)) =>
+        if (nodataLeft.isNaN || nodataRight.isNaN) {
+          if (dataType.isInstanceOf[FloatCells]) {
+            FloatConstantNoDataCellType
+          } else {
+            DoubleConstantNoDataCellType
+          }
         } else {
-          DoubleConstantNoDataCellType
-        }
-      }
-      else {
-        if (nodataLeft == nodataRight) {
-          dataType.withNoData(maybeNodataLeft)
-        } else if (nodataLeft > nodataRight) {
-          if (maxRight < nodataLeft) {
-            dataType.withNoData(Some(nodataLeft))
-          }
-          else if (minLeft > nodataRight ){
-            dataType.withNoData(Some(nodataRight))
-          } else {
-            if (isUnSigned(leftCellType) || isUnSigned(rightCellType)) {
-              if (leftCellType.bits >= rightCellType.bits){
-                upgradeCellTypes(leftCellType)
-              }else {
-                upgradeCellTypes(rightCellType)
-              }
+          if (nodataLeft == nodataRight) {
+            dataType.withNoData(maybeNodataLeft)
+          } else if (nodataLeft > nodataRight) {
+            if (maxRight < nodataLeft) {
+              dataType.withNoData(Some(nodataLeft))
+            } else if (minLeft > nodataRight) {
+              dataType.withNoData(Some(nodataRight))
             } else {
-              upgradeCellTypes(dataType)
+              if (isUnSigned(leftCellType) || isUnSigned(rightCellType)) {
+                if (leftCellType.bits >= rightCellType.bits) {
+                  upgradeCellTypes(leftCellType)
+                } else {
+                  upgradeCellTypes(rightCellType)
+                }
+              } else {
+                upgradeCellTypes(dataType)
+              }
             }
-          }
-        } else { // nodataRight > nodataLeft
-          if (maxLeft < nodataRight) {
-            dataType.withNoData(Some(nodataRight))
-          }
-          else if (minRight > nodataLeft ){
-            dataType.withNoData(Some(nodataLeft))
-          } else {
-            if (isUnSigned(leftCellType) || isUnSigned(rightCellType)) {
-              if (leftCellType.bits >= rightCellType.bits){
-                upgradeCellTypes(leftCellType)
-              }else {
-                upgradeCellTypes(rightCellType)
-              }
+          } else { // nodataRight > nodataLeft
+            if (maxLeft < nodataRight) {
+              dataType.withNoData(Some(nodataRight))
+            } else if (minRight > nodataLeft) {
+              dataType.withNoData(Some(nodataLeft))
             } else {
-              upgradeCellTypes(dataType)
+              if (isUnSigned(leftCellType) || isUnSigned(rightCellType)) {
+                if (leftCellType.bits >= rightCellType.bits) {
+                  upgradeCellTypes(leftCellType)
+                } else {
+                  upgradeCellTypes(rightCellType)
+                }
+              } else {
+                upgradeCellTypes(dataType)
+              }
             }
           }
         }
-      }
     }
   }
 

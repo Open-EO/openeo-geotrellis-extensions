@@ -93,25 +93,22 @@ class OscarsClient(val endpoint: URL, val isUTM: Boolean = false, val deduplicat
       }.toMap)
       .param("clientId", clientId(correlationId))
 
-    val cloudCover = attributeValues.get("eo:cloud_cover")
-    if (cloudCover.isDefined) {
-      getProducts = getProducts.param("cloudCover", s"[0,${cloudCover.get.toString.toDouble.toInt}]")
+    attributeValues.get("eo:cloud_cover").foreach { cloudCover =>
+      getProducts = getProducts.param("cloudCover", s"[0,${cloudCover.toString.toDouble.toInt}]")
     }
 
-    val relativeOrbit = attributeValues.get("sat:relative_orbit")
-    if (relativeOrbit.isDefined) {
-      getProducts = getProducts.param("relativeOrbitNumber", s"${relativeOrbit.get.toString}")
+    attributeValues.get("sat:relative_orbit").foreach { relativeOrbit =>
+      getProducts = getProducts.param("relativeOrbitNumber", s"${relativeOrbit.toString}")
     }
 
-    val orbitdirection = attributeValues.get("orbitDirection").orElse(attributeValues.get("sat:orbit_state"))
-    if (orbitdirection.isDefined) {
-      getProducts = getProducts.param("orbitDirection", orbitdirection.get.toString.toUpperCase)
+    attributeValues.get("orbitDirection").orElse(attributeValues.get("sat:orbit_state")).foreach { orbitDirection =>
+      getProducts = getProducts.param("orbitDirection", orbitDirection.toString.toUpperCase)
     }
 
-    if (dateRange.isDefined) {
+    dateRange.foreach { case (start, end) =>
       getProducts = getProducts
-        .param("start", dateRange.get._1 format ISO_INSTANT)
-        .param("end", dateRange.get._2 format ISO_INSTANT)
+        .param("start", start format ISO_INSTANT)
+        .param("end", end format ISO_INSTANT)
     }
 
     val json = execute(getProducts)

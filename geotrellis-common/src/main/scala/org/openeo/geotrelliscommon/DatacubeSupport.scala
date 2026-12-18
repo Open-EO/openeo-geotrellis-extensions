@@ -51,52 +51,51 @@ object DatacubeSupport {
         //Giving the layout a deterministic extent simplifies merging of data with spatial partitioner
         val layoutExtent: Extent = {
           val p = boundingBox.crs.proj4jCrs.getProjection
-          if (globalBounds.isDefined) {
-            val inputBounds = globalBounds.get
+          globalBounds match {
+            case Some(inputBounds) =>
+              var reprojected: Extent =
+                if (!inputBounds.extent.isEmpty) {
+                  inputBounds.reprojectAsPolygon(boundingBox.crs).getEnvelopeInternal
+                } else {
+                  inputBounds.reproject(boundingBox.crs)
+                }
 
-            var reprojected: Extent =
-              if (!inputBounds.extent.isEmpty) {
-                inputBounds.reprojectAsPolygon(boundingBox.crs).getEnvelopeInternal
+              if (!reprojected.covers(boundingBox.extent)) {
+                logger.warn(f"Trying to construct a datacube with a bounds ${boundingBox.extent} that is not entirely inside the global bounds: ${reprojected}. ")
+                reprojected = reprojected.expandToInclude(boundingBox.extent)
+              }
+              val x = maxSpatialResolution.width
+              val y = maxSpatialResolution.height
+              if (p.getName == "utm" && x < 100 && y < 100) {
+                // TODO: This statement is mostly for Sentinel-2. Can we remove this if-branch?
+                //this forces utm projection to always round to 10m, which is fine for sentinel-2, but perhaps not generally desired?
+                Extent(x * Math.floor(reprojected.xmin / x), y * Math.floor(reprojected.ymin / y), x * Math.ceil(reprojected.xmax / x), y * Math.ceil(reprojected.ymax / y))
               } else {
-                inputBounds.reproject(boundingBox.crs)
+                if (reprojected.width < maxSpatialResolution.width || reprojected.height < maxSpatialResolution.height) {
+                  Extent(reprojected.xmin, reprojected.ymin, Math.max(reprojected.xmax, reprojected.xmin + maxSpatialResolution.width), Math.max(reprojected.ymax, reprojected.ymin + maxSpatialResolution.height))
+                } else {
+                  reprojected
+                }
               }
 
-            if (!reprojected.covers(boundingBox.extent)) {
-              logger.warn(f"Trying to construct a datacube with a bounds ${boundingBox.extent} that is not entirely inside the global bounds: ${reprojected}. ")
-              reprojected = reprojected.expandToInclude(boundingBox.extent)
-            }
-            val x = maxSpatialResolution.width
-            val y = maxSpatialResolution.height
-            if (p.getName == "utm" && x < 100 && y < 100) {
-              // TODO: This statement is mostly for Sentinel-2. Can we remove this if-branch?
-              //this forces utm projection to always round to 10m, which is fine for sentinel-2, but perhaps not generally desired?
-              Extent(x * Math.floor(reprojected.xmin / x), y * Math.floor(reprojected.ymin / y), x * Math.ceil(reprojected.xmax / x), y * Math.ceil(reprojected.ymax / y))
-            } else {
-              if (reprojected.width < maxSpatialResolution.width || reprojected.height < maxSpatialResolution.height) {
-                Extent(reprojected.xmin, reprojected.ymin, Math.max(reprojected.xmax, reprojected.xmin + maxSpatialResolution.width), Math.max(reprojected.ymax, reprojected.ymin + maxSpatialResolution.height))
+            case None =>
+              if (p.getName == "utm") {
+                //for utm, we return an extent that goes beyond the utm zone bounds, to avoid negative spatial keys
+                if (p.getSouthernHemisphere)
+                  //official extent: Extent(166021.4431, 1116915.0440, 833978.5569, 10000000.0000) -> round to 10m + extend
+                  Extent(0.0, 1000000.0, 833970.0 + 100000.0, 10000000.0000 + 100000.0)
+                else {
+                  //official extent: Extent(166021.4431, 0.0000, 833978.5569, 9329005.1825) -> round to 10m + extend
+                  Extent(0.0, -1000000.0000, 833970.0 + 100000.0, 9329000.0 + 100000.0)
+                }
               } else {
-                reprojected
+                val extent = boundingBox.extent
+                if (extent.width < maxSpatialResolution.width || extent.height < maxSpatialResolution.height) {
+                  Extent(extent.xmin, extent.ymin, Math.max(extent.xmax, extent.xmin + maxSpatialResolution.width), Math.max(extent.ymax, extent.ymin + maxSpatialResolution.height))
+                } else {
+                  extent
+                }
               }
-            }
-
-          } else {
-            if (p.getName == "utm") {
-              //for utm, we return an extent that goes beyond the utm zone bounds, to avoid negative spatial keys
-              if (p.getSouthernHemisphere)
-                //official extent: Extent(166021.4431, 1116915.0440, 833978.5569, 10000000.0000) -> round to 10m + extend
-                Extent(0.0, 1000000.0, 833970.0 + 100000.0, 10000000.0000 + 100000.0)
-              else {
-                //official extent: Extent(166021.4431, 0.0000, 833978.5569, 9329005.1825) -> round to 10m + extend
-                Extent(0.0, -1000000.0000, 833970.0 + 100000.0, 9329000.0 + 100000.0)
-              }
-            } else {
-              val extent = boundingBox.extent
-              if (extent.width < maxSpatialResolution.width || extent.height < maxSpatialResolution.height) {
-                Extent(extent.xmin, extent.ymin, Math.max(extent.xmax, extent.xmin + maxSpatialResolution.width), Math.max(extent.ymax, extent.ymin + maxSpatialResolution.height))
-              } else {
-                extent
-              }
-            }
           }
 
         }
@@ -142,7 +141,7 @@ object DatacubeSupport {
     // focal operations (e.g. apply_kernel) only buffer a tile with its direct neighbours, so tiles should not get smaller than the pixel buffer
     val pixelBuffer = datacubeParams.map(p => math.max(p.pixelBufferX, p.pixelBufferY)).getOrElse(0.0)
     // smaller tiles change which pixels outside the requested geometry and which fully masked dates end up in the result
-    if (datacubeParams.isDefined && datacubeParams.get.layoutScheme != "ZoomedLayoutScheme" && criterium && newTileSize >= DatacubeSupport.MIN_OPTIMIZED_TILE_SIZE && newTileSize >= pixelBuffer) {
+    if (datacubeParams.exists(_.layoutScheme != "ZoomedLayoutScheme") && criterium && newTileSize >= DatacubeSupport.MIN_OPTIMIZED_TILE_SIZE && newTileSize >= pixelBuffer) {
       //it seems that polygons fit entirely within chunks, so chunks are too large
       logger.info(s"${metadata} resulted in ${spatialKeyCount} for ${polygons.length} polygons, trying to reduce tile size to $newTileSize.")
       val newLayout = LayoutDefinition(metadata, newTileSize)
@@ -185,7 +184,7 @@ object DatacubeSupport {
 
       if (maxKeys > 4) {
 
-        if (datacubeParams.isDefined && datacubeParams.get.partitionerTemporalResolution == "ByMonth") {
+        if (datacubeParams.exists(_.partitionerTemporalResolution == "ByMonth")) {
           new ConfigurableSpaceTimePartitioner(reduction, SfCurveZSpaceTimeKeyIndex.byMonth(null))
         } else {
           val spatialCount = cached.map(_.spatialKey).countApproxDistinct()
@@ -194,15 +193,15 @@ object DatacubeSupport {
           if (isSparse) {
             val keys = cached.distinct().collect()
 
-            if (keys.length < 40 || (datacubeParams.isDefined && datacubeParams.get.partitionerTemporalResolution != "ByDay")) {
+            if (keys.length < 40 || datacubeParams.exists(_.partitionerTemporalResolution != "ByDay")) {
               val indices = keys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = reduction)).distinct.sorted
               new SparseSpaceOnlyPartitioner(indices, reduction, theKeys = Some(keys))
             } else {
-              val (indexReduction, indices) = optimalReductionForSparseKeys(ArraySeq.unsafeWrapArray(keys), datacubeParams.map(_.maxPartitionSize.getOrElse(64)).getOrElse(64), metadata.tileCols * metadata.tileRows, metadata.cellType.bits, bandCount)
+              val (indexReduction, indices) = optimalReductionForSparseKeys(ArraySeq.unsafeWrapArray(keys), datacubeParams.flatMap(_.maxPartitionSize).getOrElse(64), metadata.tileCols * metadata.tileRows, metadata.cellType.bits, bandCount)
               new SparseSpaceTimePartitioner(indices, indexReduction, theKeys = Some(keys))
             }
           } else {
-            if (datacubeParams.isDefined && datacubeParams.get.partitionerTemporalResolution != "ByDay") {
+            if (datacubeParams.exists(_.partitionerTemporalResolution != "ByDay")) {
               val indices = cached.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = reduction)).distinct().collect().sorted
               new SparseSpaceOnlyPartitioner(indices, reduction)
             } else {
@@ -295,33 +294,28 @@ object DatacubeSupport {
                     metadata: TileLayerMetadata[SpaceTimeKey],
                     pixelwiseMasking: Boolean = false,
                    )(implicit vt: ClassTag[MultibandTile]): RDD[(SpaceTimeKey, MultibandTile)] = {
-    if (datacubeParams.exists(_.maskingCube.isDefined)) {
-      val maskObject = datacubeParams.get.maskingCube.get
-      maskObject match {
-        case rawMask: RDD[_] with Metadata[_] =>
-          rawMask.metadata match {
-            case maskMeta: TileLayerMetadata[_] if maskMeta.bounds.get.minKey.isInstanceOf[SpaceTimeKey] =>
-              val spacetimeMask = rawMask.asInstanceOf[MultibandTileLayerRDD[SpaceTimeKey]]
-              if (logger.isDebugEnabled) {
-                logger.debug(s"Spacetime mask is used to reduce input.")
-              }
+    datacubeParams.flatMap(_.maskingCube) match {
+      case Some(rawMask: RDD[_] with Metadata[_]) =>
+        rawMask.metadata match {
+          case maskMeta: TileLayerMetadata[_] if maskMeta.bounds.get.minKey.isInstanceOf[SpaceTimeKey] =>
+            val spacetimeMask = rawMask.asInstanceOf[MultibandTileLayerRDD[SpaceTimeKey]]
+            if (logger.isDebugEnabled) {
+              logger.debug(s"Spacetime mask is used to reduce input.")
+            }
 
-              val partitioner = rdd.partitioner
-              val filtered = prepareMask(spacetimeMask, metadata, partitioner)
+            val partitioner = rdd.partitioner
+            val filtered = prepareMask(spacetimeMask, metadata, partitioner)
 
-              if (pixelwiseMasking) {
-                val spacetimeDataContextRDD = ContextRDD(rdd, metadata)
-                // maskingCube is only set from Python when replacement is not defined
-                rasterMaskGeneric(spacetimeDataContextRDD, filtered, null, ignoreKeysWithoutMask = true)
-              } else {
-                rdd.join(filtered).mapValues(_._1)
-              }
-            case _ => rdd
-          }
-        case _ => rdd
-      }
-    } else {
-      rdd
+            if (pixelwiseMasking) {
+              val spacetimeDataContextRDD = ContextRDD(rdd, metadata)
+              // maskingCube is only set from Python when replacement is not defined
+              rasterMaskGeneric(spacetimeDataContextRDD, filtered, null, ignoreKeysWithoutMask = true)
+            } else {
+              rdd.join(filtered).mapValues(_._1)
+            }
+          case _ => rdd
+        }
+      case _ => rdd
     }
   }
 
