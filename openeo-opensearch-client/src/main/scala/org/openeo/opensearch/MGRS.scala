@@ -7,10 +7,8 @@ import scala.math.pow
 object MGRS {
 
   def mgrsToSentinel2Extent(mgrsString:String): Extent = {
-    val decoded = decode(mgrsString)
-    val easting = decoded._1._1
-    val north = decoded._1._4 >= 'N'
-    val southing = decoded._1._2
+    val ((easting, southing, _, latitudeBand), _) = decode(mgrsString)
+    val north = latitudeBand >= 'N'
 
     val diff = easting % 300000
     val eastingS2:Double =

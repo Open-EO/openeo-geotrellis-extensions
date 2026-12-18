@@ -140,9 +140,9 @@ object OpenEOProcessScriptBuilder{
 
 
       if (value_input.size == accept_input.size) {
-        value_input.zip(accept_input).zip(reject_input).map { t => ifElse(t._1._1, t._1._2, t._2) }
+        value_input.zip(accept_input).zip(reject_input).map { case ((value, accept), reject) => ifElse(value, accept, reject) }
       } else if (value_input.size == 1) {
-        accept_input.zip(reject_input).map { t => ifElse(value_input.head, t._1, t._2) }
+        accept_input.zip(reject_input).map { case (accept, reject) => ifElse(value_input.head, accept, reject) }
       }
       else {
         throw new IllegalArgumentException("Incompatible numbers of tiles in this if process.")

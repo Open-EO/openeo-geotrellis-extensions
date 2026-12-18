@@ -250,7 +250,7 @@ object FileLayerProvider {
             }
 
             datacubeParams.get.maskingCube = Some(filtered)
-            val result = requiredSpacetimeKeys.join(filtered).map(tuple => (tuple._1, tuple._2._1))
+            val result = requiredSpacetimeKeys.join(filtered).map { case (key, (feature, _)) => (key, feature) }
             val maskedOutKeys =
               if (datacubeParams.get.retainNoDataTiles) {
                 val validMaskKeys = filtered.mapValues(_ => ())
@@ -297,7 +297,7 @@ object FileLayerProvider {
             if (logger.isDebugEnabled) {
               logger.debug(s"Spatial mask reduces the input to: ${maskSpatialKeys.countApproxDistinct()} keys.")
             }
-            return requiredSpatialKeys.join(maskSpatialKeys).map(tuple => (tuple._1, tuple._2._1))
+            return requiredSpatialKeys.join(maskSpatialKeys).map { case (key, (value, _)) => (key, value) }
           }
         case _ =>
       }
@@ -326,8 +326,8 @@ object FileLayerProvider {
 
   def createPartitioner(datacubeParams: Option[DataCubeParameters], requiredSpatialKeys: RDD[(SpatialKey, Iterable[Geometry])], filteredSources: RDD[LayoutTileSource[SpaceTimeKey]], metadata: TileLayerMetadata[SpaceTimeKey]): Some[SpacePartitioner[SpaceTimeKey]] = {
     val requiredSpacetimeKeys: RDD[SpaceTimeKey] = filteredSources.flatMap(_.keys).map {
-      tuple => (tuple.spatialKey, tuple)
-    }.rightOuterJoin(requiredSpatialKeys).flatMap(_._2._1.toList)
+      key => (key.spatialKey, key)
+    }.rightOuterJoin(requiredSpatialKeys).flatMap { case (_, (maybeSpaceTimeKey, _)) => maybeSpaceTimeKey }
     DatacubeSupport.createPartitioner(datacubeParams, requiredSpacetimeKeys, metadata)
   }
 
@@ -701,7 +701,10 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     val filteredSources: RDD[(SpatialKey, vector.Feature[Geometry, (RasterSource, Feature)])] = applySpatialMask(datacubeParams, griddedRasterSources,metadata)
 
 
-    var requiredSpacetimeKeys: RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])] = filteredSources.map(t => (SpaceTimeKey(t._1, TemporalKey(t._2.data._2.nominalDate.toLocalDate.atStartOfDay(ZoneId.of("UTC")))), t._2))
+    var requiredSpacetimeKeys: RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])] =
+      filteredSources.map { case (spatialKey, geomFeature @ vector.Feature(_, (_, feature))) =>
+        (SpaceTimeKey(spatialKey, TemporalKey(feature.nominalDate.toLocalDate.atStartOfDay(ZoneId.of("UTC")))), geomFeature)
+      }
 
     val (maskedSpacetimeKeys, maskedOutKeys) = applySpaceTimeMaskWithMaskedOutKeys(datacubeParams, requiredSpacetimeKeys, metadata)
     requiredSpacetimeKeys = maskedSpacetimeKeys
@@ -949,7 +952,7 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       .mapPartitions(_.toSeq
         .groupBy { case (_, vector.Feature(_, (rasterSource, _))) => rasterSource.name }
         .valuesIterator
-        .flatMap(_.groupBy(_._2.data._1)))
+        .flatMap(_.groupBy { case (_, vector.Feature(_, (rasterSource, _))) => rasterSource }))
       .flatMap { case (rasterSource, keyedFeatures) =>
         val source = if (resample) {
           //slow path

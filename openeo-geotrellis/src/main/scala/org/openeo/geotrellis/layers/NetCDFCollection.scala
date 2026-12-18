@@ -131,9 +131,9 @@ object NetCDFCollection {
               LocalDate.of(1990, 1, 1).atStartOfDay(ZoneId.of("UTC")).plusDays(t)
             })
             val raster: Raster[MultibandTile] = rs.read().get
-            val temporalRasters: immutable.Seq[(ZonedDateTime, (String, ProjectedExtent, Tile))] = raster.tile.bands.zip(timestamps).map(rasterBand_time => {
-              (rasterBand_time._2, (b, ProjectedExtent(raster.extent, rs.crs), rasterBand_time._1))
-            })
+            val temporalRasters: immutable.Seq[(ZonedDateTime, (String, ProjectedExtent, Tile))] = raster.tile.bands.zip(timestamps).map { case (bandTile, timestamp) =>
+              (timestamp, (b, ProjectedExtent(raster.extent, rs.crs), bandTile))
+            }
             temporalRasters
           } catch {
             case e: Exception => {
@@ -143,11 +143,14 @@ object NetCDFCollection {
 
         })
       })
-      val byTime: Map[ZonedDateTime, Array[(String, ProjectedExtent, Tile)]] = allTiles.groupBy(_._1).view.mapValues(_.map(_._2)).toMap
-      byTime.map(t => {
-        val sortedBands = t._2.sortBy(_._1)
-        (TemporalProjectedExtent(t._2.head._2, t._1), MultibandTile(sortedBands.map(_._3)))
-      })
+      val byTime: Map[ZonedDateTime, Array[(String, ProjectedExtent, Tile)]] = allTiles
+        .groupBy { case (timestamp, _) => timestamp }
+        .view.mapValues(_.map { case (_, bandEntry) => bandEntry }).toMap
+      byTime.map { case (timestamp, bandEntries) =>
+        val sortedBands = bandEntries.sortBy { case (bandName, _, _) => bandName }
+        val (_, projectedExtent, _) = bandEntries.head
+        (TemporalProjectedExtent(projectedExtent, timestamp), MultibandTile(sortedBands.map { case (_, _, tile) => tile }))
+      }
     })
 
     val cellTypes = features.map(_._2.cellType)

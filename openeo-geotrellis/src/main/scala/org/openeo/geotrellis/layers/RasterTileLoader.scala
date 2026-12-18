@@ -143,7 +143,7 @@ case class RasterTileLoader() {
           .flatMap { tiledLayoutSource => {
             val spaceTimeKeys: Array[SpaceTimeKey] = keys.value.map(tiledLayoutSource.tileKeyTransform(_))
             spaceTimeKeys
-              .map(key => (key, tiledLayoutSource.rasterRegionForKey(key))).filter(_._2.isDefined).map(t => (t._1, t._2.get))
+              .flatMap(key => tiledLayoutSource.rasterRegionForKey(key).map((key, _)))
               .filter({ case (key, rasterRegion) => metadata.extent.interiorIntersects(key.spatialKey.extent(metadata.layout)) })
               .map { case (key, rasterRegion) => (key, (rasterRegion, tiledLayoutSource.source.name)) }
           }
@@ -162,10 +162,11 @@ case class RasterTileLoader() {
         // Only use the regions that correspond with a requested spatial key.
 
         rasterRegions
-          .map { tuple => (tuple._1.spatialKey, tuple) }
+          .map { case entry @ (spaceTimeKey, _) => (spaceTimeKey.spatialKey, entry) }
           //for sparse keys, this takes a silly amount of time and memory. Just broadcasting spatialkeys and filtering on that may be a lot easier...
           //stage boundary, first stage of data loading ends here!
-          .join[Null](requiredSpatialKeys.map(t => (t._1, null))).map { t => t._2._1 }
+          .join[Null](requiredSpatialKeys.map { case (spatialKey, _) => (spatialKey, null) })
+          .map { case (_, (entry, _)) => entry }
 
       }
 
@@ -441,14 +442,15 @@ case class RasterTileLoader() {
 
   private def loadPartitionBySource(partition: Iterator[(SourceName, Iterable[(Seq[Int], SpaceTimeKey, RasterRegion)])], cloudFilterStrategy: CloudFilterStrategy, totalChunksAcc: LongAccumulator, tracker: BatchJobMetadataTracker, crs: CRS, layout: LayoutDefinition, cellType: CellType) = {
     var totalPixelsPartition = 0L
-    val tiles: Iterator[(SpaceTimeKey, (Seq[Int], MultibandTile, SourceName))] = partition.flatMap((tuple: (SourceName, Iterable[(Seq[Int], SpaceTimeKey, RasterRegion)])) => {
-      val keys = tuple._2.map(_._2).asJavaCollection
-      val source = RasterTileLoader.withTracker(tuple._2.head._3.asInstanceOf[GridBoundsRasterRegion].source, tracker)
-      val bounds = tuple._2.map(_._3.asInstanceOf[GridBoundsRasterRegion].bounds).toSeq
+    val tiles: Iterator[(SpaceTimeKey, (Seq[Int], MultibandTile, SourceName))] = partition.flatMap { case (sourceName, entries) =>
+      val keys = entries.map { case (_, key, _) => key }.asJavaCollection
+      val (firstIndices, _, firstRegion) = entries.head
+      val source = RasterTileLoader.withTracker(firstRegion.asInstanceOf[GridBoundsRasterRegion].source, tracker)
+      val bounds = entries.map { case (_, _, region) => region.asInstanceOf[GridBoundsRasterRegion].bounds }.toSeq
       val intersections: Seq[Option[GridBounds[Long]]] = bounds.map(_.intersection(source.dimensions)).toSeq
       // The true, absolute output-band indices for this source group, as computed by BandCompositeRasterSource.groupedBySource.
       // Assumed consistent across all features sharing this SourceName within the collection.
-      val theIndices: Seq[Int] = tuple._2.head._1
+      val theIndices: Seq[Int] = firstIndices
 
       val allRasters =
         try {
@@ -494,9 +496,9 @@ case class RasterTileLoader() {
       totalChunksAcc.add(totalPixels / (256 * 256))
       tracker.add(PIXEL_COUNTER, totalPixels)
       // Keep keys aligned with their rasters (rasters with empty intersection are dropped above)
-      paddedRasters.map { case (key, b) => (key, (theIndices, b.tile, tuple._1)) }.iterator
+      paddedRasters.map { case (key, b) => (key, (theIndices, b.tile, sourceName)) }.iterator
 
-    })
+    }
     (tiles.toVector.iterator, totalPixelsPartition) // materialize to actually read partition elements and take time
   }
 

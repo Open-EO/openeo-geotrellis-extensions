@@ -32,7 +32,7 @@ object MultibandZonal {
     for ((k, v) <- b)
       res = res + (k ->
         (
-          if (res.contains(k)) res(k).zip(v).map(t => t._1.merge(t._2))
+          if (res.contains(k)) res(k).zip(v).map { case (h1, h2) => h1.merge(h2) }
           else v
         )
       )
@@ -42,7 +42,13 @@ object MultibandZonal {
   def histogram[K: ClassTag](rdd: RDD[(K, MultibandTile)], zonesTileRdd: RDD[(K, Tile)], partitioner: Option[Partitioner] = None): Map[Int, MultibandHistogram[Int]] =
     partitioner
       .fold(rdd.join(zonesTileRdd))(rdd.join(zonesTileRdd, _))
-      .map((t: (K, (MultibandTile, Tile))) => t._2._1.bands.map(b =>IntZonalHistogram(b, t._2._2).toSeq ).reduce( _ ++ _).groupBy(_._1).view.mapValues(_.map(_._2).toSeq).toMap )
+      .map { case (_, (multibandDataTile, zoneTile)) =>
+        multibandDataTile.bands
+          .map(bandTile => IntZonalHistogram(bandTile, zoneTile).toSeq)
+          .reduce(_ ++ _)
+          .groupBy { case (zone, _) => zone }
+          .view.mapValues(zonalHistograms => zonalHistograms.map { case (_, histogram) => histogram }.toSeq).toMap
+      }
       .fold(Map[Int, MultibandHistogram[Int]]())(mergeMaps)
 
   def histogramDouble[K: ClassTag](rdd: RDD[(K, MultibandTile)], zonestileRdd: RDD[(K, Tile)], partitioner: Option[Partitioner] = None): Map[Int, MultibandHistogram[Double]] =

@@ -86,11 +86,13 @@ class SpatialToSpacetimeJoinRdd[T : ClassTag](spacetimeRDD: MultibandTileLayerRD
     val theMatchingSpatialPartition = spatialRDDAsSpacetime.partitions(spatialPartition)
     val spatialIterator = spatialRDDAsSpacetime.iterator(theMatchingSpatialPartition, context)
     val spatialMap = spatialIterator.toMap
-    val joined = originalIterator.map(tuple => (tuple._1, (tuple._2, spatialMap.get(SpaceTimeKey(tuple._1.spatialKey,someDate)))))
+    val joined = originalIterator.map { case (key, tile) =>
+      (key, (tile, spatialMap.get(SpaceTimeKey(key.spatialKey, someDate))))
+    }
     if(leftOuterJoin) {
       joined.iterator
     } else {
-      joined.filter(_._2._2.isDefined).iterator
+      joined.filter { case (_, (_, spatialOpt)) => spatialOpt.isDefined }.iterator
     }
 
   }

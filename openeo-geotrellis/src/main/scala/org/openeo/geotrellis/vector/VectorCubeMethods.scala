@@ -75,13 +75,12 @@ object VectorCubeMethods {
       // Convert propertiesMap to date -> [(bandName, value)] mapping.
       // E.g. (2017-10-25T11:37:00Z~B1,1) => 2017-10-25T11:37:00Z -> (B1, 1)
       for ((key, jsonValue) <- propertiesMap) {
-        val entry: (String, (String, Feature[Geometry, Double])) = key match {
+        val (date, (bandName, feature)) = key match {
           case dateAndBandPattern(date, band) =>
             date -> (band, Feature(clipped, jsonValue.as[Double].getOrElse(Double.NaN)))
           case _ =>
             "" -> (key, Feature(clipped, jsonValue.as[Double].getOrElse(Double.NaN)))
         }
-        val (date, bandName, feature) = (entry._1, entry._2._1, entry._2._2)
         val emptyMap = mutable.Map.empty[String, mutable.Buffer[Feature[Geometry, Double]]]
         val bandsForDate = featuresByDate.getOrElse(date, emptyMap)
         bandsForDate.getOrElseUpdate(bandName, mutable.Buffer.empty[Feature[Geometry, Double]]).append(feature)
@@ -90,7 +89,7 @@ object VectorCubeMethods {
           expectedBandOrder.append(bandName)
         }
 
-        featuresByDate(entry._1) = bandsForDate
+        featuresByDate(date) = bandsForDate
       }
     })
     // TODO: We can remove this copy if we assert that every geometry lists all bands, and in the same order.

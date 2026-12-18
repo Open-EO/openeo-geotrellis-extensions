@@ -117,9 +117,12 @@ object OpenEOProcesses{
         range.flatMap(callback)
       }
 
-      resultMap.groupBy(_._1).map(t=>{
-        (t._1,MultibandTile(t._2.map(_._2).toList.sortBy(_._1).map(_._2)))
-      })
+      resultMap.groupBy { case (label, _) => label }.map { case (label, entries) =>
+        val sortedBands = entries.map { case (_, bandWithTile) => bandWithTile }.toList
+          .sortBy { case (bandIndex, _) => bandIndex }
+          .map { case (_, tile) => tile }
+        (label, MultibandTile(sortedBands))
+      }
 
     }
     applyToTimeseries

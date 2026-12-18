@@ -453,14 +453,13 @@ object NetCDFRDDWriter {
         ((sampleName, key.instant), ((key.spatialKey, sample),geometry.extent))
       }
     }.groupByKey()
-    val stitchedByInstant = groupedByInstant.map(sample => {
-        val tiles: Iterable[(SpatialKey, MultibandTile)] = sample._2.map(_._1)
-        val extent = sample._2.map(_._2).head
-        val raster = stitchAndCropTiles(tiles,ProjectedExtent(extent,crs),layout)
+    val stitchedByInstant = groupedByInstant.map { case (sampleKey, tilesWithExtent) =>
+      val tiles: Iterable[(SpatialKey, MultibandTile)] = tilesWithExtent.map { case (tileEntry, _) => tileEntry }
+      val (_, extent) = tilesWithExtent.head
+      val raster = stitchAndCropTiles(tiles, ProjectedExtent(extent, crs), layout)
 
-        (sample._1, raster, extent)
-      }
-    )
+      (sampleKey, raster, extent)
+    }
     val keyedBySample = stitchedByInstant.map { case ((sampleName, instant), raster, extent) => (sampleName, (instant, raster, extent)) }
     val groupedBySample = keyedBySample.groupByKey(new ByKeyPartitioner(sampleNames.toArray))
     groupedBySample

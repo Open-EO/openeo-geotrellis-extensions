@@ -118,11 +118,11 @@ class UdfTest extends RasterMatchers {
         SparkContext.getOrCreate(), arrayMultibandTile, tileLayout
       ).asInstanceOf[ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]]]
     // Add time dimension.
-    val cubeXYTB: RDD[(SpaceTimeKey, MultibandTile)] = cubeXYB.flatMap((pair: Tuple2[SpatialKey, MultibandTile]) => {
-      times.zipWithIndex.map(timePair => {
-        (SpaceTimeKey(pair._1, TemporalKey(timePair._1)), pair._2.map((_b, c) => c + timePair._2))
-      })
-    })
+    val cubeXYTB: RDD[(SpaceTimeKey, MultibandTile)] = cubeXYB.flatMap { case (spatialKey, tile) =>
+      times.zipWithIndex.map { case (time, timeIndex) =>
+        (SpaceTimeKey(spatialKey, TemporalKey(time)), tile.map((_b, c) => c + timeIndex))
+      }
+    }
     // Combine cube with metadata to create the final datacube.
     val md: TileLayerMetadata[SpatialKey] = cubeXYB.metadata
     val bounds: Bounds[SpatialKey] = md.bounds
@@ -186,13 +186,13 @@ class UdfTest extends RasterMatchers {
 
     // Compare bands.
     val resultArray: Array[(SpaceTimeKey, MultibandTile)] = resultCube.collect()
-    val tilesBand0: Iterable[(SpatialKey, Tile)] = resultArray.map(tile => (tile._1.spatialKey, tile._2.band(0)))
-    val tilesBand1: Iterable[(SpatialKey, Tile)] = resultArray.map(tile => (tile._1.spatialKey, tile._2.band(1)))
-    tilesBand0.zip(tilesBand1).foreach( x =>
-      assert(x._1._2.asInstanceOf[FloatArrayTile]
-        .toArray().filter(_ > 0).map(_+1) sameElements x._2._2.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0)
+    val tilesBand0: Iterable[(SpatialKey, Tile)] = resultArray.map { case (key, tile) => (key.spatialKey, tile.band(0)) }
+    val tilesBand1: Iterable[(SpatialKey, Tile)] = resultArray.map { case (key, tile) => (key.spatialKey, tile.band(1)) }
+    tilesBand0.zip(tilesBand1).foreach { case ((_, band0Tile), (_, band1Tile)) =>
+      assert(band0Tile.asInstanceOf[FloatArrayTile]
+        .toArray().filter(_ > 0).map(_ + 1) sameElements band1Tile.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0)
       )
-    )
+    }
 
     // Compare dates.
     //resultArray.foreach (key_and_tile => {
@@ -211,14 +211,14 @@ class UdfTest extends RasterMatchers {
       processes.groupAndMaskByGeometry(datacube, projectedPolygons, -1.0f)
     val resultCubeNoUdf: MultibandTileLayerRDD[SpaceTimeKey] = processes.mergeGroupedByGeometry(groupedAndMaskedByGeometry, datacube.metadata)
     val resultArrayNoUdf: Array[(SpaceTimeKey, MultibandTile)] = resultCubeNoUdf.collect()
-    val tilesBand0NoUdf: Iterable[(SpatialKey, Tile)] = resultArrayNoUdf.map(tile => (tile._1.spatialKey, tile._2.band(0)))
-    val tilesBand1NoUdf: Iterable[(SpatialKey, Tile)] = resultArrayNoUdf.map(tile => (tile._1.spatialKey, tile._2.band(1)))
-    tilesBand0.zip(tilesBand0NoUdf).map(x =>
-      x._1._2.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0).map(_ + 1001) sameElements  x._2._2.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0)
-    )
-    tilesBand0.zip(tilesBand1NoUdf).map(x =>
-      x._1._2.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0).map(_ + 1002) sameElements  x._2._2.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0)
-    )
+    val tilesBand0NoUdf: Iterable[(SpatialKey, Tile)] = resultArrayNoUdf.map { case (key, tile) => (key.spatialKey, tile.band(0)) }
+    val tilesBand1NoUdf: Iterable[(SpatialKey, Tile)] = resultArrayNoUdf.map { case (key, tile) => (key.spatialKey, tile.band(1)) }
+    tilesBand0.zip(tilesBand0NoUdf).map { case ((_, udfTile), (_, noUdfTile)) =>
+      udfTile.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0).map(_ + 1001) sameElements noUdfTile.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0)
+    }
+    tilesBand0.zip(tilesBand1NoUdf).map { case ((_, udfTile), (_, noUdfTile)) =>
+      udfTile.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0).map(_ + 1002) sameElements noUdfTile.asInstanceOf[FloatArrayTile].toArray().filter(_ > 0)
+    }
 
     // Compare to reference tile.
     saveRDD(resultCube.toSpatial(resultArray(0)._1.time),2, "chunkPolygon_actual.tif", 6, Some(datacube.metadata.extent))

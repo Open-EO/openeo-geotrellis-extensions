@@ -217,9 +217,12 @@ class BandCompositeRasterSource(override val sources: NonEmptyList[RasterSource]
         sourceList(sourceIndex).readBounds(bounds, bandsInSource).zipWithIndex.flatMap { case (raster, boundsIndex) =>
           resultPositions.zip(raster.tile.bands).map { case (resultPosition, tile) => (boundsIndex, (resultPosition, Raster(tile, raster.extent))) }
         }
-      }.groupBy(_._1)
-      rastersByBounds.toSeq.sortBy(_._1).map(_._2).map { rasters =>
-        val sortedRasters = rasters.map(_._2).sortBy(_._1).map(_._2)
+      }.groupBy { case (boundsIndex, _) => boundsIndex }
+      rastersByBounds.toSeq.sortBy { case (boundsIndex, _) => boundsIndex }.map { case (_, rasters) =>
+        val sortedRasters = rasters
+          .map { case (_, positionedRaster) => positionedRaster }
+          .sortBy { case (resultPosition, _) => resultPosition }
+          .map { case (_, raster) => raster }
         Raster(MultibandTile(sortedRasters.map(raster => safeConvert(raster.tile, cellType))), sortedRasters.head.extent)
       }.iterator
     }
@@ -307,7 +310,9 @@ class BandCompositeRasterSource(override val sources: NonEmptyList[RasterSource]
    * of the bands its sources contribute, in order, alongside those sources.
    */
   def groupedBySource: Seq[(SourceName, Seq[Int], NonEmptyList[RasterSource])] = {
-    val outputBandsBySource = bandLayout.zipWithIndex.groupBy(_._1._1).map { case (sourceIndex, bands) => sourceIndex -> bands.map(_._2) }
+    val outputBandsBySource = bandLayout.zipWithIndex
+      .groupBy { case ((sourceIndex, _), _) => sourceIndex }
+      .map { case (sourceIndex, bands) => sourceIndex -> bands.map { case (_, outputBandIndex) => outputBandIndex } }
     val order = mutable.LinkedHashMap[SourceName, (mutable.ArrayBuffer[Int], mutable.ArrayBuffer[RasterSource])]()
     sources.toList.zipWithIndex.foreach { case (source, sourceIndex) =>
       val (outputBands, groupSources) = order.getOrElseUpdate(source.name, (mutable.ArrayBuffer(), mutable.ArrayBuffer()))
