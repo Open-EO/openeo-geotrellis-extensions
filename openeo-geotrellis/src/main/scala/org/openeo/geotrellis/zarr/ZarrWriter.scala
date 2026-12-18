@@ -2,7 +2,7 @@ package org.openeo.geotrellis.zarr
 
 import com.fasterxml.jackson.databind.{ObjectMapper, SerializationFeature}
 import dev.zarr.zarrjava.core.Attributes
-import dev.zarr.zarrjava.store.{FilesystemStore, S3Store, Store}
+import dev.zarr.zarrjava.store.{S3Store, Store}
 import dev.zarr.zarrjava.v3.{Array => ZArray, DataType => ZDataType}
 import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
 import geotrellis.raster.crop.Crop.Options
@@ -94,7 +94,7 @@ object ZarrWriter {
       val prefix = Option(uri.getKey).map(_.stripPrefix("/").stripSuffix("/")).filter(_.nonEmpty).orNull
       new S3Store(s3ClientProvider(uri), uri.getBucket, prefix)
     } else {
-      new FilesystemStore(path)
+      new AtomicFilesystemStore(path)
     }
   }
 
