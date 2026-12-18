@@ -864,6 +864,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     assertEquals(
       Seq(
         "TOC-B04_10M",
+        "Flat:1",
         "250m_16_days_EVI",
         "250m_16_days_VI_Quality",
         "250m_16_days_pixel_reliability",
@@ -879,6 +880,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       NetCDFRDDWriter.resolveBandVariableNames(
         Seq(
           "TOC-B04_10M",
+          "Flat:1",
           "250m 16 days EVI",
           "250m 16 days VI Quality",
           "250m 16 days pixel reliability",
@@ -886,7 +888,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
           "band.1",
           "-neg",
           "a b",
-          "a:b",
+          "a.b",
           "crs",
           "x",
           "   "
@@ -978,6 +980,33 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val crsVar = ds.findVariable("crs")
       assertNotNull(crsVar)
       assertNotNull(crsVar.findAttribute("crs_wkt"))
+    } finally {
+      ds.close()
+    }
+  }
+
+  @Test
+  def testWriteSingleNetCDFWithColonBandNames(@TempDir temporaryFolder: Path): Unit = {
+    val arrayTile = IntArrayTile(Array.fill(64 * 64)(7), 64, 64)
+    val layer = LayerFixtures.aSpacetimeTileLayerRddArrayTile(arrayTile, 2, 2, nbDates = 1)
+    val path = temporaryFolder.resolve("colon_bands.nc").toString
+    val options = new NetCDFOptions
+    options.setBandNames(new util.ArrayList(util.Arrays.asList("Flat:1", "Flat:2", "Flat:3")))
+    options.setAddBandStatistics(true)
+
+    val items = NetCDFRDDWriter.saveSingleNetCDFGeneric(layer, path, options)
+    val asset = items.get(0).assets.get("openEO")
+    assertEquals(Seq("Flat:1", "Flat:2", "Flat:3"), asset.bandNames)
+    assertTrue(asset.bandStatistics.contains("Flat:1"))
+
+    val ds = NetcdfDataset.openDataset(path, false, null)
+    try {
+      for (name <- Seq("Flat:1", "Flat:2", "Flat:3")) {
+        val v = ds.findVariable(name)
+        assertNotNull(v)
+        assertEquals(name, v.findAttribute("long_name").getStringValue)
+        assertEquals(7, v.read("0,0,0").getInt(0))
+      }
     } finally {
       ds.close()
     }

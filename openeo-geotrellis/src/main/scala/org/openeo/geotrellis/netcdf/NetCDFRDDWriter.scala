@@ -755,7 +755,7 @@ object NetCDFRDDWriter {
     val trimmed = Option(bandName).getOrElse("").trim
     val replaced = trimmed.flatMap { c =>
       if (c < 0x20 || c == 0x7F) ""
-      else if (c.isWhitespace || c == '/' || c == '.' || c == '\\' || c == ':') "_"
+      else if (c.isWhitespace || c == '/' || c == '.' || c == '\\') "_"
       else c.toString
     }
     if (replaced.isEmpty) "band"
