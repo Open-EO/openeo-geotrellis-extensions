@@ -85,22 +85,22 @@ class AtmosphericCorrection extends Serializable {
               case _ => MultibandTile(tile.bands ++ Vector.fill(6)(EmptyMultibandTile.empty(tile.cellType, tile.cols, tile.rows)))
             }
             (key, result)
-          case multibandtile =>
+          case multibandtile @ (key, tile) =>
             (
-              multibandtile._1,
-              //          multibandtile._2.mapBands((b, tile) => tile.map(i => 23 ))
+              key,
+              //          tile.mapBands((b, tile) => tile.map(i => 23 ))
               {
 
                 val (szaTile, vzaTile, saaTile, vaaTile) = sentinel2Angles match {
-                  case Some(angles) => angles.select(multibandtile._1, multibandtile._2)
+                  case Some(angles) => angles.select(key, tile)
                   case None =>
                     def angleTile(overrideValue: Double, names: List[String]): Tile = {
                       if (!overrideValue.isNaN)
-                        FloatConstantTile(overrideValue.toFloat, multibandtile._2.cols, multibandtile._2.rows)
+                        FloatConstantTile(overrideValue.toFloat, tile.cols, tile.rows)
                       else {
                         val index = findCaseInsensitive(bandIds, names)
                         if (index < 0) throw new IllegalArgumentException("Missing angle data.")
-                        safeConvert(multibandtile._2.band(index), FloatConstantNoDataCellType)
+                        safeConvert(tile.band(index), FloatConstantNoDataCellType)
                       }
                     }
                     val raa = overrideParams.get(2)
@@ -119,10 +119,10 @@ class AtmosphericCorrection extends Serializable {
 
                 val startMillis = System.currentTimeMillis();
 
-                val demTile = if (overrideParams.get(3).isNaN) elevationProvider.compute(multibandtile._1, crs, layoutDefinition)
-                              else FloatConstantTile(overrideParams.get(3).toFloat, multibandtile._2.cols, multibandtile._2.rows)
-                val aotTile = if (overrideParams.get(4).isNaN) aotProvider.computeAOT(multibandtile._1, crs, layoutDefinition) 
-                              else FloatConstantTile(overrideParams.get(4).toFloat, multibandtile._2.cols, multibandtile._2.rows)
+                val demTile = if (overrideParams.get(3).isNaN) elevationProvider.compute(key, crs, layoutDefinition)
+                              else FloatConstantTile(overrideParams.get(3).toFloat, tile.cols, tile.rows)
+                val aotTile = if (overrideParams.get(4).isNaN) aotProvider.computeAOT(key, crs, layoutDefinition) 
+                              else FloatConstantTile(overrideParams.get(4).toFloat, tile.cols, tile.rows)
 
 
                 val afterAuxData = System.currentTimeMillis()
@@ -133,12 +133,12 @@ class AtmosphericCorrection extends Serializable {
 
                 if (appendDebugBands)
                   MultibandTile(result.bands ++ Vector(
-                    safeConvert(szaTile*100,multibandtile._2.cellType).toArrayTile(),
-                    safeConvert(vzaTile*100,multibandtile._2.cellType).toArrayTile(),
-                    safeConvert(raaTile*100,multibandtile._2.cellType).toArrayTile(),
-                    safeConvert(demTile*100, multibandtile._2.cellType).toArrayTile(),
-                    safeConvert(aotTile*100,multibandtile._2.cellType).toArrayTile(),
-                    safeConvert(cwvTile*100,multibandtile._2.cellType).toArrayTile()
+                    safeConvert(szaTile*100, tile.cellType).toArrayTile(),
+                    safeConvert(vzaTile*100, tile.cellType).toArrayTile(),
+                    safeConvert(raaTile*100, tile.cellType).toArrayTile(),
+                    safeConvert(demTile*100, tile.cellType).toArrayTile(),
+                    safeConvert(aotTile*100, tile.cellType).toArrayTile(),
+                    safeConvert(cwvTile*100, tile.cellType).toArrayTile()
                   ))
                 else 
                   result
@@ -154,9 +154,10 @@ class AtmosphericCorrection extends Serializable {
   }
 
   private def correctTile(multibandtile: (SpaceTimeKey, MultibandTile), bandIds: util.List[String], szaTile: Tile, vzaTile: Tile, raaTile: Tile, aotTile: Tile, demTile: Tile, overrideParams: util.List[Double], sensorDescriptor: CorrectionDescriptor, cwvProvider: CWVProvider, sentinel2: Boolean) = {
+    val (key, inputTile) = multibandtile
 
     // pre-scale
-    val prescaled = multibandtile._2.mapBands((b, tile) => {
+    val prescaled = inputTile.mapBands((b, tile) => {
       // the idea is that bands containing B01-B19 and B8A are sent for correction, the rest (angles,... etc) returned as-is
       // note that the descriptor's correct() method can still return the same value for bands that is B**, if those don't need correction 
       val bandName = bandIds.get(b)
@@ -164,7 +165,7 @@ class AtmosphericCorrection extends Serializable {
         case SpectralBand(pattern) => {
           val bandIdx=sensorDescriptor.getBandFromName(pattern)
           safeConvert(tile,FloatConstantNoDataCellType).combineDouble(szaTile){
-            (src,sza) => sensorDescriptor.preScale(src, sza, multibandtile._1.time, bandIdx)
+            (src,sza) => sensorDescriptor.preScale(src, sza, key.time, bandIdx)
           }
         }
         case _ => safeConvert(tile,FloatConstantNoDataCellType)
@@ -172,8 +173,8 @@ class AtmosphericCorrection extends Serializable {
     })
     
     // keep cwv last because depends on the others a lot
-    val cwvTile = if (overrideParams.get(5).isNaN) cwvProvider.compute((multibandtile._1,prescaled), szaTile, vzaTile, raaTile, demTile, 0.1, 0.33, bandIds, sensorDescriptor)
-    else FloatConstantTile(overrideParams.get(5).toFloat, multibandtile._2.cols, multibandtile._2.rows)
+    val cwvTile = if (overrideParams.get(5).isNaN) cwvProvider.compute((key, prescaled), szaTile, vzaTile, raaTile, demTile, 0.1, 0.33, bandIds, sensorDescriptor)
+    else FloatConstantTile(overrideParams.get(5).toFloat, inputTile.cols, inputTile.rows)
 
 //    val result = multibandtile._2.mapBands((b, tile) => {
     val result = prescaled.mapBands((b, tile) => {

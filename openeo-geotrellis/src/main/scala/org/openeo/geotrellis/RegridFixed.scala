@@ -45,10 +45,10 @@ object RegridFixed {
       bounds: Bounds[K], oldW: Int, oldH: Int, tileCols: Int, tileRows: Int): Bounds[K] = {
     bounds match {
       case KeyBounds(minKey, maxKey) =>
-        val ulSK = minKey.getComponent[SpatialKey]
-        val lrSK = maxKey.getComponent[SpatialKey]
-        val pxXrange = Interval(ulSK._1 * oldW.toLong, (lrSK._1 + 1) * oldW.toLong - 1)
-        val pxYrange = Interval(ulSK._2 * oldH.toLong, (lrSK._2 + 1) * oldH.toLong - 1)
+        val SpatialKey(ulCol, ulRow) = minKey.getComponent[SpatialKey]
+        val SpatialKey(lrCol, lrRow) = maxKey.getComponent[SpatialKey]
+        val pxXrange = Interval(ulCol * oldW.toLong, (lrCol + 1) * oldW.toLong - 1)
+        val pxYrange = Interval(ulRow * oldH.toLong, (lrRow + 1) * oldH.toLong - 1)
 
         val newMinKey = SpatialKey((pxXrange.start / tileCols).toInt, (pxYrange.start / tileRows).toInt)
         val newMaxKey = SpatialKey((pxXrange.end / tileCols).toInt, (pxYrange.end / tileRows).toInt)

@@ -281,10 +281,7 @@ package object geotiff {
                                                                 overviewReductionsFunction: (GTiffOptions, Int, Int, Int, Int) => List[Int] = defaultOverviewReductions,
                                                                ): JList[Item] = {
     formatOptions.assertNoConflicts()
-    val preProcessResult: (GridBounds[Int], Extent, RDD[(SpaceTimeKey, MultibandTile)] with Metadata[TileLayerMetadata[SpaceTimeKey]]) = preProcess(rdd, cropBounds, formatOptions.retainNoDataTiles)
-    val gridBounds: GridBounds[Int] = preProcessResult._1
-    val croppedExtent: Extent = preProcessResult._2
-    val preprocessedRdd: RDD[(SpaceTimeKey, MultibandTile)] with Metadata[TileLayerMetadata[SpaceTimeKey]] = preProcessResult._3
+    val (gridBounds, croppedExtent, preprocessedRdd) = preProcess(rdd, cropBounds, formatOptions.retainNoDataTiles)
 
     val tileLayout = preprocessedRdd.metadata.tileLayout
 
@@ -616,10 +613,8 @@ package object geotiff {
   }
 
   private def saveRDDGeneric[K: SpatialComponent : Boundable : ClassTag](rdd: MultibandTileLayerRDD[K], bandCount: Int, path: String, zLevel: Int = 6, cropBounds: Option[Extent] = None, formatOptions: GTiffOptions = new GTiffOptions): (String, Extent, Asset, CellType) = {
-    val preProcessResult: (GridBounds[Int], Extent, RDD[(K, MultibandTile)] with Metadata[TileLayerMetadata[K]]) = preProcess(rdd, cropBounds, formatOptions.retainNoDataTiles)
-    val gridBounds: GridBounds[Int] = preProcessResult._1
-    val croppedExtent: Extent = preProcessResult._2
-    val preprocessedRdd: RDD[(K, MultibandTile)] with Metadata[TileLayerMetadata[K]] = preProcessResult._3.persist(StorageLevel.MEMORY_AND_DISK)
+    val (gridBounds, croppedExtent, rawPreprocessedRdd) = preProcess(rdd, cropBounds, formatOptions.retainNoDataTiles)
+    val preprocessedRdd: RDD[(K, MultibandTile)] with Metadata[TileLayerMetadata[K]] = rawPreprocessedRdd.persist(StorageLevel.MEMORY_AND_DISK)
     logger.info(f"saveRDDGeneric with cropBounds:$cropBounds, layout: ${preprocessedRdd.metadata.tileLayout}, filenamePrefix: ${formatOptions.filenamePrefix} ")
     val bandLabels = formatOptions.getBandNames
     try {

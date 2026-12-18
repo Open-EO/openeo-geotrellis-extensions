@@ -576,12 +576,11 @@ object GeneralUtils {
 
   def combineStats(existingStats: Stats, curStats: Stats): Stats = {
     val (existingMin, existingMax, existingSum, existingPowerSum, existingValidCount, existingTotalCount) = existingStats
-    if (existingTotalCount == 0) return curStats
-    if (existingValidCount == 0) return curStats.copy(_6 = existingStats._6 + curStats._6)
-
     val (tempMin, tempMax, tempSum, tempPowerSum, tempValidCount, totalCount) = curStats
+    if (existingTotalCount == 0) return curStats
+    if (existingValidCount == 0) return curStats.copy(_6 = existingTotalCount + totalCount)
     if (totalCount == 0) return existingStats
-    if (tempValidCount == 0) return existingStats.copy(_6 = existingStats._6 + curStats._6)
+    if (tempValidCount == 0) return existingStats.copy(_6 = existingTotalCount + totalCount)
 
     val newMin = math.min(existingMin, tempMin)
     val newMax = math.max(existingMax, tempMax)

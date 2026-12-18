@@ -116,9 +116,7 @@ object NetCDFRDDWriter {
                        temporalExtent: Option[(String, String)] = None,
                       ): java.util.List[Item] = {
 
-    val preProcessResult: (GridBounds[Int], Extent, RDD[(K, MultibandTile)] with Metadata[TileLayerMetadata[K]]) = preProcess(rdd, cropBounds, retainNoDataTiles)
-    val extent = preProcessResult._2
-    val preProcessedRdd = preProcessResult._3
+    val (gridBounds, extent, preProcessedRdd) = preProcess(rdd, cropBounds, retainNoDataTiles)
 
     val rasterExtent = RasterExtent(extent = extent, cellSize = preProcessedRdd.metadata.cellSize)
 
@@ -244,7 +242,6 @@ object NetCDFRDDWriter {
         netcdfFile.flush()
       }
     }
-    val gridBounds = preProcessResult._1
     val zonedDates: Array[ZonedDateTime] = {
       if(dates.isEmpty) null
       else {
@@ -426,7 +423,8 @@ object NetCDFRDDWriter {
 
         val asset = Asset(assetPath, cellType, MediaType.NetCDF, resolvedBandNames, bandStatistics,
           Array(rasters.head.rows, rasters.head.cols))
-        val croppedBbox = fixBboxLargerThanWorld(tiles.head._3, crs)
+        val (_, _, firstExtent) = tiles.head
+        val croppedBbox = fixBboxLargerThanWorld(firstExtent, crs)
         Item(id = UUID.randomUUID().toString, datetime = null , projectedExtent = ProjectedExtent(croppedBbox, crs),
           assets = Collections.singletonMap("openEO", asset),
           startDatetime = formatDate(dates.head), endDatetime = formatDate(dates.last))

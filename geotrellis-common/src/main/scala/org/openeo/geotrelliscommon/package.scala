@@ -206,21 +206,20 @@ package object geotrelliscommon {
 
       // Filter out regions that only span 1 value, and are already included in another region, so basically duplicates
       var lookAheadIndex = 0
-      val filtered = distinct.filter(range => {
+      val filtered = distinct.filter { case (start, end) =>
         lookAheadIndex += 1
         try {
-          if (range._1 == previousEnd && range._1 == range._2) {
+          if (start == previousEnd && start == end) {
             false
-          } else if (lookAheadIndex < distinct.size && range._1 == range._2 && distinct(lookAheadIndex)._1 == range._2) {
+          } else if (lookAheadIndex < distinct.size && start == end && distinct(lookAheadIndex)._1 == end) {
             false
           } else {
             true
           }
         } finally {
-          previousEnd = range._2
+          previousEnd = end
         }
-
-      })
+      }
       return filtered
     }
   }
@@ -267,28 +266,27 @@ package object geotrelliscommon {
     def indexRanges(keyRange: (SpaceTimeKey, SpaceTimeKey)): Seq[(BigInt, BigInt)] = {
       val originalRanges = keyIndex.indexRanges(keyRange)
 
-      val mappedRanges = originalRanges.map(range => (range._1 >> DEFAULT_INDEX_REDUCTION,(range._2 >> DEFAULT_INDEX_REDUCTION) ))
+      val mappedRanges = originalRanges.map { case (start, end) => (start >> DEFAULT_INDEX_REDUCTION, end >> DEFAULT_INDEX_REDUCTION) }
 
       val distinct = mappedRanges.distinct
       var previousEnd: BigInt = null
 
       //filter out regions that only span 1 value, and are already included in another region, so basically duplicates
       var lookAheadIndex = 0
-      val filtered = distinct.filter(range => {
-        lookAheadIndex +=1
-        try{
-          if(range._1 == previousEnd && range._1 == range._2) {
+      val filtered = distinct.filter { case (start, end) =>
+        lookAheadIndex += 1
+        try {
+          if (start == previousEnd && start == end) {
             false
-          }else if(lookAheadIndex < distinct.size && range._1 == range._2 && distinct(lookAheadIndex)._1 == range._2) {
+          } else if (lookAheadIndex < distinct.size && start == end && distinct(lookAheadIndex)._1 == end) {
             false
-          }else{
+          } else {
             true
           }
-        }finally {
-          previousEnd = range._2
+        } finally {
+          previousEnd = end
         }
-
-      })
+      }
       return filtered
     }
 

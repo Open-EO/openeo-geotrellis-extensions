@@ -107,12 +107,13 @@ abstract class OpenSearchClient {
                   attributeValues: Map[String, Any], correlationId: String,
                   processingLevel: String): Seq[Feature] = {
 
-    val start = dateRange._1.atStartOfDay(UTC)
-    val end = if(dateRange._1 isEqual dateRange._2) {
+    val (startDate, endDate) = dateRange
+    val start = startDate.atStartOfDay(UTC)
+    val end = if (startDate isEqual endDate) {
       val endOfDay = OffsetTime.of(23, 59, 59, 999999999, UTC)
-      dateRange._2.atTime(endOfDay).toZonedDateTime
+      endDate.atTime(endOfDay).toZonedDateTime
     } else {
-      dateRange._2.atStartOfDay(UTC)
+      endDate.atStartOfDay(UTC)
     }
 
     getProducts(collectionId, Some((start, end)), bbox, attributeValues, correlationId = correlationId, processingLevel)
