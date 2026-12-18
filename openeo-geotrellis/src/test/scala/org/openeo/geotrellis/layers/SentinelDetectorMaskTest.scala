@@ -157,8 +157,14 @@ class SentinelDetectorMaskTest {
       (west + 10, tileExtent.ymin) -> 0,
       (west - 10, north - 10) -> 0,
       (west + 10, north + 10) -> 0)
-    val labels = labelsAt(mask, grid, crs, points.map(_._1._1).toArray, points.map(_._1._2).toArray)
-    assertEquals(points.map(_._2), labels.toSeq)
+    val labels = labelsAt(
+      mask,
+      grid,
+      crs,
+      points.map { case ((x, _), _) => x }.toArray,
+      points.map { case ((_, y), _) => y }.toArray
+    )
+    assertEquals(points.map { case (_, expectedLabel) => expectedLabel }, labels.toSeq)
   }
 
   @Test

@@ -1015,13 +1015,19 @@ class OpenEOProcessesSpec extends RasterMatchers {
       reduce= false
     )
 
-    def extract(cube: MultibandTileLayerRDD[SpaceTimeKey] ) = {
-      cube.map(t=>(t._1.time,t._2.band(0).get(0,0))).filter(_._1.isBefore(middleDate)).collect().sortBy(_._1.toEpochSecond)
+    def extract(cube: MultibandTileLayerRDD[SpaceTimeKey]) = {
+      cube
+        .map { case (key, tile) => (key.time, tile.band(0).get(0, 0)) }
+        .filter { case (time, _) => time.isBefore(middleDate) }
+        .collect()
+        .sortBy { case (time, _) => time.toEpochSecond }
     }
     val firstSeries = extract(resultTiles)
     val originalSeries = extract(layer)
-    val max = originalSeries.map(_._2).max
-    firstSeries.zip(originalSeries).foreach(t=> if(t._2._2==max) assertTrue(t._1._2==1 ) else assertTrue(t._1._2==0 ))
+    val max = originalSeries.map { case (_, value) => value }.max
+    firstSeries.zip(originalSeries).foreach { case ((_, rankedValue), (_, originalValue)) =>
+      if (originalValue == max) assertTrue(rankedValue == 1) else assertTrue(rankedValue == 0)
+    }
 
   }
 

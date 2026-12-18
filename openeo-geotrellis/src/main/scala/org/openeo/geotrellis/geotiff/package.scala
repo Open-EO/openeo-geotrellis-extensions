@@ -351,10 +351,10 @@ package object geotiff {
 
     val keys = toBeGrouped.map(_._1).distinct().collect() // TODO: Extent metadata to be able to get keys
     val geotiffResults = toBeGrouped.groupByKey(new ByKeyPartitioner(keys)).map { case ((filename: String, timestamp: String, tiffBands: Int), sequence) =>
-      val cellType = sequence.map(_._2._1).toSet.head
-      val tiffs: Predef.Map[Int, Array[Byte]] = sequence.map(tuple => (tuple._1, tuple._2._2)).toMap
-      val bandIndices = sequence.map(_._3).toSet.toList
-      val bandStatisticsPerTile = sequence.map(s => (s._3,s._4)).toList
+      val cellType = sequence.map { case (_, (ct, _, _), _, _) => ct }.toSet.head
+      val tiffs: Predef.Map[Int, Array[Byte]] = sequence.map { case (index, (_, bytes, _), _, _) => (index, bytes) }.toMap
+      val bandIndices = sequence.map { case (_, _, bandIndex, _) => bandIndex }.toSet.toList
+      val bandStatisticsPerTile = sequence.map { case (_, _, bandIndex, stats) => (bandIndex, stats) }.toList
 
       val segmentCount = bandSegmentCount * tiffBands
 
@@ -365,7 +365,7 @@ package object geotiff {
         decimationFactors.indices.toList
           .map(i => {
             val decimationFactor = decimationFactors(i)
-            val overviewSequence: Predef.Map[Int, Array[Byte]] = sequence.map(tuple => (tuple._1, tuple._2._3(i))).toMap
+            val overviewSequence: Predef.Map[Int, Array[Byte]] = sequence.map { case (index, (_, _, overviews), _, _) => (index, overviews(i)) }.toMap
             val overviewLayout = TileLayout(tileLayout.layoutCols, tileLayout.layoutRows, tileLayout.tileCols / decimationFactor, tileLayout.tileRows / decimationFactor)
             toTiff(overviewSequence, GridBounds(0, 0, gridBounds.colMax / decimationFactor, gridBounds.rowMax / decimationFactor), overviewLayout, compression, cellType, tiffBands, segmentCount)
           })

@@ -288,8 +288,8 @@ class FileLayerProviderTest extends RasterMatchers {
 
 
     val requiredSpacetimeKeys: RDD[SpaceTimeKey] = rs.keys.map {
-      tuple => (tuple.spatialKey, tuple)
-    }.rightOuterJoin(requiredKeys).flatMap(_._2._1.toList)
+      key => (key.spatialKey, key)
+    }.rightOuterJoin(requiredKeys).flatMap { case (_, (maybeSpaceTimeKey, _)) => maybeSpaceTimeKey }
 
     // Ensure that the sparsePartitioner only creates partitions for the required spacetime regions.
     val requiredRegions = requiredSpacetimeKeys.map(k => sparsePartitionerIndex.toIndex(k))
@@ -444,7 +444,7 @@ class FileLayerProviderTest extends RasterMatchers {
 
     val allTiles = result._1.collect()
     print(allTiles)
-    val ids: immutable.Seq[String] = allTiles.map(_._2.data._2.id).toList.distinct
+    val ids: immutable.Seq[String] = allTiles.map { case (_, Feature(_, (_, feature))) => feature.id }.toList.distinct
 
     //overlap filter has removed the other potential sources
     assertEquals(4, ids.size)
@@ -1265,7 +1265,9 @@ class FileLayerProviderTest extends RasterMatchers {
     //val count = cube.count()
     val all = cube.collect()
 
-    val tileSources = all.map(t => (t._1, LayoutTileSource.spatial(t._2.data._1, result._2.layout).rasterRegionForKey(t._1.spatialKey).get))
+    val tileSources = all.map { case (key, Feature(_, (rasterSource, _))) =>
+      (key, LayoutTileSource.spatial(rasterSource, result._2.layout).rasterRegionForKey(key.spatialKey).get)
+    }
     val minKeySource = tileSources.toMap.get(minKey).get
     assertEquals(3040003.0, minKeySource.extent.xmin, 0.1)
     //the test should reach this point without requiring access to the actual files. If it fails because of not having creo mounts, something is wrong.
@@ -1634,7 +1636,7 @@ class FileLayerProviderTest extends RasterMatchers {
     SparkTestHelper.waitUntilListenerBusEmpty(sc)
     sc.removeSparkListener(listener)
     print(allTiles)
-    val ids: immutable.Seq[String] = allTiles.map(_._2.data._2.id).toList.distinct
+    val ids: immutable.Seq[String] = allTiles.map { case (_, Feature(_, (_, feature))) => feature.id }.toList.distinct
 
     val partitioner = DatacubeSupport.createPartitioner(Some(datacubeParams), result._1.keys, result._2)
     println(partitioner)
@@ -1673,7 +1675,7 @@ class FileLayerProviderTest extends RasterMatchers {
     SparkTestHelper.waitUntilListenerBusEmpty(sc)
     sc.removeSparkListener(listener)
     print(allTiles)
-    val ids: immutable.Seq[String] = allTiles.map(_._2.data._2.id).toList.distinct
+    val ids: immutable.Seq[String] = allTiles.map { case (_, Feature(_, (_, feature))) => feature.id }.toList.distinct
 
     assertEquals(512, result._2.tileLayout.tileCols)
     //overlap filter has removed the other potential sources

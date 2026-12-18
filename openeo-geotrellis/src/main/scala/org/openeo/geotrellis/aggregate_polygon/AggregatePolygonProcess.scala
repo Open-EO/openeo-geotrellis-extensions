@@ -343,10 +343,14 @@ class AggregatePolygonProcess {
     val (polygons, indexMapping) = polygonsWithIndexMapping
 
     var index = -1
-    val invertedMapping = indexMapping.flatMap(set => {
+    val invertedMapping = indexMapping.flatMap { set =>
       index = index + 1
-      set.map((_,index))
-    }).groupBy(_._1).map{t => (t._1,t._2.map(_._2))}.toList.sortBy(_._1 ).map(_._2).toArray
+      set.map((_, index))
+    }.groupBy { case (polygonIndex, _) => polygonIndex }
+      .map { case (polygonIndex, entries) => (polygonIndex, entries.map { case (_, splitIndex) => splitIndex }) }
+      .toList.sortBy { case (polygonIndex, _) => polygonIndex }
+      .map { case (_, splitIndices) => splitIndices }
+      .toArray
 
     // each polygon becomes a feature with a value that's equal to its position in the array
     val indexedFeatures = polygons
@@ -504,10 +508,14 @@ class AggregatePolygonProcess {
       val spatiallyPartitionedIndexMaskLayer: RDD[(SpatialKey, Tile)] with Metadata[LayoutDefinition] = ContextRDD(byIndexMask.persist(MEMORY_ONLY_2), byIndexMask.metadata)
       val combinedRDD = new OpenEOProcesses().leftJoinSpacetimeSpatial(datacube, spatiallyPartitionedIndexMaskLayer, leftOuterJoin = false)
       val zonalStats: RDD[(ZonedDateTime, Iterable[((ZonedDateTime, Int), Seq[RunningTotal])])] = combinedRDD.flatMap {
-        case (date, (t1: MultibandTile, Some(t2: Tile))) => ZonalRunningTotal(t1, t2).map(index_total => ((date.time,index_total._1),index_total._2)).view.filterKeys(_._2>=0)
+        case (date, (t1: MultibandTile, Some(t2: Tile))) =>
+          ZonalRunningTotal(t1, t2)
+            .map { case (featureIndex, totals) => ((date.time, featureIndex), totals) }
+            .view.filterKeys { case (_, featureIndex) => featureIndex >= 0 }
         case (_, (_, None)) => Map.empty[(ZonedDateTime, Int), Seq[RunningTotal]]
       }
-        .reduceByKey((a,b) =>a.zip(b).map({ case (total_a,total_b) => total_a + total_b})).groupBy(_._1._1)
+        .reduceByKey((a, b) => a.zip(b).map { case (total_a, total_b) => total_a + total_b })
+        .groupBy { case ((date, _), _) => date }
 
       val statsByDate: collection.Map[ZonedDateTime, Map[Int, Seq[MeanResult]]] = zonalStats.mapValues(_.map{
         case ((date,id:Int),stats: Seq[RunningTotal]) => (id,stats.map{ meanResult: RunningTotal => new MeanResult(meanResult.validSum, meanResult.validCount, meanResult.totalCount,Option.empty,Option.empty)})
