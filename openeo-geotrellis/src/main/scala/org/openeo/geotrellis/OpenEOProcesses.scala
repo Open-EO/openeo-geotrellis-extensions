@@ -263,11 +263,8 @@ class OpenEOProcesses extends Serializable {
     datacube.context.setCallSite(s"apply_dimension target='t' ${maybePartitionerIndex(datacube)}")
     try{
       val rdd = transformTimeDimension[SpaceTimeKey](datacube, scriptBuilder, context)
-      if(datacube.partitioner.isDefined) {
-        ContextRDD(rdd.partitionBy(datacube.partitioner.get),datacube.metadata.copy(cellType = scriptBuilder.getOutputCellType()))
-      }else{
-        ContextRDD(rdd,datacube.metadata.copy(cellType = scriptBuilder.getOutputCellType()))
-      }
+      val partitionedRdd = datacube.partitioner.map(rdd.partitionBy).getOrElse(rdd)
+      ContextRDD(partitionedRdd, datacube.metadata.copy(cellType = scriptBuilder.getOutputCellType()))
     }finally{
       datacube.context.clearCallSite()
     }
@@ -302,37 +299,32 @@ class OpenEOProcesses extends Serializable {
         datacube
       case _ =>
         val keys: Option[Array[SpatialKey]] = findPartitionerSpatialKeys(datacube)
-        val spatiallyGroupingIndex =
-          if(keys.isDefined){
-            val bandCountOption = maybeBandCount(datacube)
-            val bandCount =
-              if (bandCountOption.isDefined) {
-                bandCountOption.get
-              } else {
-                logger.warn(f"Could not determine band count for partitioning purposes.  Using $DEFAULT_BAND_COUNT as a default.")
-                DEFAULT_BAND_COUNT
-              }
+        val spatiallyGroupingIndex = keys match {
+          case Some(spatialKeys) =>
+            val bandCount = maybeBandCount(datacube).getOrElse {
+              logger.warn(f"Could not determine band count for partitioning purposes.  Using $DEFAULT_BAND_COUNT as a default.")
+              DEFAULT_BAND_COUNT
+            }
             val reduction =
               if (singleTemporalSlice) {
-                DatacubeSupport.computeReductionForTileSize(datacube.metadata.tileCols, datacube.metadata.tileRows,bandCount, datacube.metadata.cellType.bits, DEFAULT_MAX_PARTITION_SIZE_IN_MB.intValue)
+                DatacubeSupport.computeReductionForTileSize(datacube.metadata.tileCols, datacube.metadata.tileRows, bandCount, datacube.metadata.cellType.bits, DEFAULT_MAX_PARTITION_SIZE_IN_MB.intValue)
               } else {
-                val maybeKeys = findPartitionerKeys(datacube)
-                val distinctTemporalKeyCount: Int =
-                  if (maybeKeys.isDefined) {
-                    maybeKeys.get.groupBy(_.spatialKey).map(_._2.length).max
-                  } else {
+                val distinctTemporalKeyCount: Int = findPartitionerKeys(datacube) match {
+                  case Some(partitionerKeys) =>
+                    partitionerKeys.groupBy(_.spatialKey).map { case (_, ks) => ks.length }.max
+                  case None =>
                     logger.warn(f"Could not determine max number of distinct instants per key for partitioning purposes.  Using $DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT as a default.")
                     DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT
-                  }
+                }
                 logger.debug(f"Max number of distinct instants per key: ${distinctTemporalKeyCount}.")
                 val tileSizeInMb: Double = (bandCount * datacube.metadata.tileLayout.tileSize * datacube.metadata.cellType.bytes).toDouble / (1024 * 1024)
                 val maxRecordsPerPartition: Double = math.min(DEFAULT_MAX_PARTITION_SIZE_IN_MB / (tileSizeInMb * distinctTemporalKeyCount), 1024)
                 math.max(math.ceil(math.log(maxRecordsPerPartition) / math.log(2)).toInt - 1, 1)
               }
-            new SparseSpaceOnlyPartitioner(keys.get.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = 0)).distinct.sorted, indexReduction = reduction, findPartitionerKeys(datacube))
-          }else{
+            new SparseSpaceOnlyPartitioner(spatialKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = 0)).distinct.sorted, indexReduction = reduction, findPartitionerKeys(datacube))
+          case None =>
             new ByTileSpacetimePartitioner()
-          }
+        }
         logger.info(f"Regrouping data cube along the time dimension, with index $spatiallyGroupingIndex. Cube metadata: ${datacube.metadata}")
         val partitioner: Partitioner = new SpacePartitioner[SpaceTimeKey](datacube.metadata.bounds)(implicitly, implicitly, spatiallyGroupingIndex)
         //regular partitionBy doesn't work because Partitioners appear to be equal while they're not
@@ -425,13 +417,12 @@ class OpenEOProcesses extends Serializable {
     val newBounds = retiled.metadata.bounds.asInstanceOf[KeyBounds[SpaceTimeKey]].toSpatial
 
     val keys = findPartitionerSpatialKeys(datacube)
-    val spatiallyGroupingIndex =
-      if(keys.isDefined){
-        val spatialKeys: Array[SpatialKey] = keys.get
+    val spatiallyGroupingIndex = keys match {
+      case Some(spatialKeys) =>
         new SparseSpatialPartitioner(spatialKeys.map(ByTileSpatialPartitioner.toIndex).distinct.sorted, 0, Some(spatialKeys))
-      }else{
+      case None =>
         ByTileSpatialPartitioner
-      }
+    }
     val partitioner: Partitioner = new SpacePartitioner[SpatialKey](newBounds)(implicitly, implicitly, spatiallyGroupingIndex)
 
     SparkContext.getOrCreate().clearCallSite()
@@ -443,12 +434,12 @@ class OpenEOProcesses extends Serializable {
 
     val keys: Option[Array[SpatialKey]] = findPartitionerSpatialKeys(datacube)
 
-    val index =
-      if (keys.isDefined) {
-        new SparseSpatialPartitioner(keys.get.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = 0)).distinct.sorted, 0, keys)
-      } else {
+    val index = keys match {
+      case Some(spatialKeys) =>
+        new SparseSpatialPartitioner(spatialKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = 0)).distinct.sorted, 0, Some(spatialKeys))
+      case None =>
         ByTileSpatialPartitioner
-      }
+    }
 
     logger.info(f"Regrouping data cube along the time dimension, with index $index. Cube metadata: ${datacube.metadata}")
     val partitioner: Partitioner = new SpacePartitioner[SpatialKey](targetBounds)(implicitly, implicitly, index)
@@ -581,50 +572,49 @@ class OpenEOProcesses extends Serializable {
 
     val filteredCube = filterNegativeSpatialKeys(datacube)
 
-    val keys = findPartitionerSpatialKeys(filteredCube).map(_.filter( k => k.row >= 0 && k.col >= 0 ))
-    val allPossibleKeys: immutable.Seq[SpatialKey] = if(keys.isDefined && keys.get.nonEmpty) {
-      keys.get.distinct.toList
-    } else{
-      filteredCube.metadata.tileBounds
-        .coordsIter
-        .map { case (x, y) => SpatialKey(x, y) }
-        .toList
+    val keys = findPartitionerSpatialKeys(filteredCube).map(_.filter(k => k.row >= 0 && k.col >= 0))
+    val allPossibleKeys: immutable.Seq[SpatialKey] = keys match {
+      case Some(spatialKeys) if spatialKeys.nonEmpty =>
+        spatialKeys.distinct.toList
+      case _ =>
+        filteredCube.metadata.tileBounds
+          .coordsIter
+          .map { case (x, y) => SpatialKey(x, y) }
+          .toList
     }
 
-    val allPossibleSpacetime =  allPossibleKeys.flatMap(x => labelsDates.map(y => (SpaceTimeKey(x, TemporalKey(y)),null)))
+    val allPossibleSpacetime = allPossibleKeys.flatMap(x => labelsDates.map(y => (SpaceTimeKey(x, TemporalKey(y)), null)))
     val theNewKeys = allPossibleSpacetime.map(_._1).toArray
 
-    val index: PartitionerIndex[SpaceTimeKey] =
-      if(keys.isDefined) {
-        if (incomingIndex.get.isInstanceOf[ByTileSpacetimePartitioner]) {
-          incomingIndex.get
-        }else{
-          val bandCountOption = maybeBandCount(datacube)
-          if(reduce && bandCountOption.isDefined) {
-            val estimatedSize = timePeriods.length * bandCountOption.get * datacube.metadata.tileLayout.tileSize * datacube.metadata.cellType.bytes
-            logger.info(s"aggregate_temporal: estimated target partition size of ${estimatedSize/(1024.0*1024.0)} MB")
-            if(estimatedSize/(1024*1024) < 3) {
-              new ByTileSpacetimePartitioner(Some(allPossibleKeys.toArray))
-            }else{
-              getPartitionerIndexForMaxPartitionSize(bandCountOption.get,datacube.metadata.tileLayout.tileSize,datacube.metadata.cellType.bits, 100.0)
+    val index: PartitionerIndex[SpaceTimeKey] = keys match {
+      case Some(_) =>
+        incomingIndex match {
+          case Some(byTile: ByTileSpacetimePartitioner) =>
+            byTile
+          case _ =>
+            maybeBandCount(datacube) match {
+              case Some(bandCount) if reduce =>
+                val estimatedSize = timePeriods.length * bandCount * datacube.metadata.tileLayout.tileSize * datacube.metadata.cellType.bytes
+                logger.info(s"aggregate_temporal: estimated target partition size of ${estimatedSize / (1024.0 * 1024.0)} MB")
+                if (estimatedSize / (1024 * 1024) < 3) {
+                  new ByTileSpacetimePartitioner(Some(allPossibleKeys.toArray))
+                } else {
+                  getPartitionerIndexForMaxPartitionSize(bandCount, datacube.metadata.tileLayout.tileSize, datacube.metadata.cellType.bits, 100.0)
+                }
+              case _ =>
+                new SparseSpaceTimePartitioner(theNewKeys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = 4)).distinct.sorted, 4, Some(theNewKeys))
             }
-          }else{
-            new SparseSpaceTimePartitioner(theNewKeys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = 4)).distinct.sorted, 4,Some(theNewKeys))
-          }
         }
-      }else{
+      case None =>
         incomingIndex match {
           case Some(idx @ (_: SparseSpaceOnlyPartitioner | _: ByTileSpacetimePartitioner)) =>
             idx //a space only partitioner does not care about time, so can be reused as-is
           case _ =>
-            val bandCountOption = maybeBandCount(datacube)
-            if (bandCountOption.isDefined) {
-              getPartitionerIndexForMaxPartitionSize(bandCountOption.get, datacube.metadata.tileLayout.tileSize, datacube.metadata.cellType.bits, 100.0)
-            } else {
-              SpaceTimeByMonthPartitioner
-            }
+            maybeBandCount(datacube)
+              .map(getPartitionerIndexForMaxPartitionSize[SpaceTimeKey](_, datacube.metadata.tileLayout.tileSize, datacube.metadata.cellType.bits, 100.0))
+              .getOrElse(SpaceTimeByMonthPartitioner)
         }
-      }
+    }
 
     val allKeys = allPossibleSpacetime.map(_._1)
     val minKey = allKeys.reduce((a,b)=>SpaceTimeKey.Boundable.minBound(a,b))
@@ -1978,22 +1968,23 @@ class OpenEOProcesses extends Serializable {
     } else {
       val maybeKeys = findPartitionerKeys(left)
       logger.info(s"leftJoinSpacetimeSpatial: Found ${maybeKeys.map(_.size).getOrElse(0)} keys in left cube for partitioner ${maybePartitioner.getOrElse("None")}")
-      if (maybeKeys.isDefined) {
-        val timestamps = maybeKeys.get.map(_.temporalKey).toSet
-        val rightAsSpacetime = right
-          .flatMap { case (spatialKey, tile) =>
-            timestamps.map { temporalKey =>
-              (SpaceTimeKey(spatialKey.col, spatialKey.row, temporalKey), tile)
+      maybeKeys match {
+        case Some(partitionerKeys) =>
+          val timestamps = partitionerKeys.map(_.temporalKey).toSet
+          val rightAsSpacetime = right
+            .flatMap { case (spatialKey, tile) =>
+              timestamps.map { temporalKey =>
+                (SpaceTimeKey(spatialKey.col, spatialKey.row, temporalKey), tile)
+              }
             }
+          val rightWithMetadata: RDD[(SpaceTimeKey, T)] with Metadata[TileLayerMetadata[SpaceTimeKey]] = ContextRDD(rightAsSpacetime, left.metadata)
+          if (leftOuterJoin) {
+            left.leftOuterJoin(maybePartitioner.get(rightWithMetadata), left.partitioner.get)
+          } else {
+            left.join(maybePartitioner.get(rightWithMetadata), maybePartitioner.get).mapValues { case (l, r) => (l, Some(r)) }
           }
-        val rightWithMetadata: RDD[(SpaceTimeKey, T)] with Metadata[TileLayerMetadata[SpaceTimeKey]] = ContextRDD(rightAsSpacetime, left.metadata)
-        if (leftOuterJoin) {
-          left.leftOuterJoin(maybePartitioner.get(rightWithMetadata), left.partitioner.get)
-        } else {
-          left.join(maybePartitioner.get(rightWithMetadata), maybePartitioner.get).mapValues { case (l, r) => (l, Some(r)) }
-        }
-      } else {
-        new SpatialToSpacetimeJoinRdd[T](left, right, leftOuterJoin)
+        case None =>
+          new SpatialToSpacetimeJoinRdd[T](left, right, leftOuterJoin)
       }
     }
   }
@@ -2116,13 +2107,9 @@ class OpenEOProcesses extends Serializable {
 
   def crop_metadata_generic[K: SpatialComponent: ClassTag](datacube:MultibandTileLayerRDD[K],bounds:Extent):MultibandTileLayerRDD[K] = {
     //taking intersection avoids that we enlarge the extent, and go out of reach for current partitioner, also makes sense that multiple spatial filters take intersection
-    val maybeIntersection = datacube.metadata.extent.intersection(bounds)
-    val intersection =
-    if(!maybeIntersection.isDefined) {
+    val intersection = datacube.metadata.extent.intersection(bounds).getOrElse {
       logger.warn("Intersection between the current extent and extent provided by spatial filtering operation is empty!")
       bounds
-    }else{
-      maybeIntersection.get
     }
 
     val newBounds = datacube.metadata.extentToBounds(intersection)

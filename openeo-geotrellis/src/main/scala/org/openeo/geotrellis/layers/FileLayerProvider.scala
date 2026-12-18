@@ -230,37 +230,40 @@ object FileLayerProvider {
    * they are fully masked (or have no mask), so that they can be added back as nodata tiles.
    */
   private[layers] def applySpaceTimeMaskWithMaskedOutKeys(datacubeParams: Option[DataCubeParameters], requiredSpacetimeKeys: RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])], metadata: TileLayerMetadata[SpaceTimeKey]): (RDD[(SpaceTimeKey, vector.Feature[Geometry, (RasterSource, Feature)])], Option[RDD[SpaceTimeKey]]) = {
-    if (datacubeParams.exists(_.maskingCube.isDefined)) {
-      val maskObject = datacubeParams.get.maskingCube.get
-      requiredSpacetimeKeys.sparkContext.setCallSite("load_collection: filter mask keys")
-      maskObject match {
-        case theMaskRaw: RDD[_] with Metadata[_] =>
-          val theMask = theMaskRaw.asInstanceOf[MultibandTileLayerRDD[SpaceTimeKey]]
-          if (theMask.metadata.bounds.get._1.isInstanceOf[SpaceTimeKey]) {
+    datacubeParams match {
+      case Some(params) =>
+        params.maskingCube match {
+          case Some(theMaskRaw: RDD[_] with Metadata[_]) =>
+            requiredSpacetimeKeys.sparkContext.setCallSite("load_collection: filter mask keys")
+            val theMask = theMaskRaw.asInstanceOf[MultibandTileLayerRDD[SpaceTimeKey]]
+            if (theMask.metadata.bounds.get._1.isInstanceOf[SpaceTimeKey]) {
 
-            //TODO: this partioner is none most of the time
-            // Perhaps try using the partitioner from the mask, but only valid after reprojection
-            val partitioner = requiredSpacetimeKeys.partitioner
-            // filtered mask to tiles with at least one valid pixel, remove others, so need to perform inner join
-            val filtered = prepareMask(theMask, metadata, partitioner)
+              //TODO: this partioner is none most of the time
+              // Perhaps try using the partitioner from the mask, but only valid after reprojection
+              val partitioner = requiredSpacetimeKeys.partitioner
+              // filtered mask to tiles with at least one valid pixel, remove others, so need to perform inner join
+              val filtered = prepareMask(theMask, metadata, partitioner)
 
-            if (logger.isDebugEnabled) {
-              // the number of jobs/stages effectively depends on whether logging is correctly configured
-              logger.debug(s"SpacetimeMask mask reduces the input to: ${filtered.countApproxDistinct()} keys.")
+              if (logger.isDebugEnabled) {
+                // the number of jobs/stages effectively depends on whether logging is correctly configured
+                logger.debug(s"SpacetimeMask mask reduces the input to: ${filtered.countApproxDistinct()} keys.")
+              }
+
+              params.maskingCube = Some(filtered)
+              val result = requiredSpacetimeKeys.join(filtered).map { case (key, (feature, _)) => (key, feature) }
+              val maskedOutKeys =
+                if (params.retainNoDataTiles) {
+                  val validMaskKeys = filtered.mapValues(_ => ())
+                  Some(requiredSpacetimeKeys.keys.distinct().map((_, ())).subtractByKey(validMaskKeys).keys)
+                } else None
+              requiredSpacetimeKeys.sparkContext.clearCallSite()
+              return (result, maskedOutKeys)
             }
-
-            datacubeParams.get.maskingCube = Some(filtered)
-            val result = requiredSpacetimeKeys.join(filtered).map { case (key, (feature, _)) => (key, feature) }
-            val maskedOutKeys =
-              if (datacubeParams.get.retainNoDataTiles) {
-                val validMaskKeys = filtered.mapValues(_ => ())
-                Some(requiredSpacetimeKeys.keys.distinct().map((_, ())).subtractByKey(validMaskKeys).keys)
-              } else None
-            requiredSpacetimeKeys.sparkContext.clearCallSite()
-            return (result, maskedOutKeys)
-          }
-        case _ =>
-      }
+          case Some(_) =>
+            requiredSpacetimeKeys.sparkContext.setCallSite("load_collection: filter mask keys")
+          case None =>
+        }
+      case None =>
     }
     (requiredSpacetimeKeys, None)
   }
@@ -278,29 +281,26 @@ object FileLayerProvider {
   }
 
   def applySpatialMask[M](datacubeParams: Option[DataCubeParameters], requiredSpatialKeys: RDD[(SpatialKey, M)], metadata: TileLayerMetadata[SpaceTimeKey])(implicit vt: ClassTag[M]): RDD[(SpatialKey, M)] = {
-    if (datacubeParams.exists(_.maskingCube.isDefined)) {
-      val maskObject = datacubeParams.get.maskingCube.get
-      maskObject match {
-        case theSpatialMaskRaw: RDD[_] with Metadata[_] =>
-          val theSpatialMask = theSpatialMaskRaw.asInstanceOf[MultibandTileLayerRDD[SpatialKey]]
-          if (theSpatialMask.metadata.bounds.get._1.isInstanceOf[SpatialKey]) {
-            val filtered = theSpatialMask.withContext {
-              _.filter(_._2.band(0).toArray().exists(pixel => pixel == 0)).distinct()
-            }
-            val maskSpatialKeys =
-              if (theSpatialMask.metadata.crs.equals(metadata.crs) && theSpatialMask.metadata.layout.equals(metadata.layout)) {
-                filtered
-              } else {
-                logger.debug(s"mask: automatically resampling mask to match datacube: ${theSpatialMask.metadata}")
-                filtered.reproject(metadata.crs, metadata.layout, 16, requiredSpatialKeys.partitioner)._2
-              }
-            if (logger.isDebugEnabled) {
-              logger.debug(s"Spatial mask reduces the input to: ${maskSpatialKeys.countApproxDistinct()} keys.")
-            }
-            return requiredSpatialKeys.join(maskSpatialKeys).map { case (key, (value, _)) => (key, value) }
+    datacubeParams.flatMap(_.maskingCube) match {
+      case Some(theSpatialMaskRaw: RDD[_] with Metadata[_]) =>
+        val theSpatialMask = theSpatialMaskRaw.asInstanceOf[MultibandTileLayerRDD[SpatialKey]]
+        if (theSpatialMask.metadata.bounds.get._1.isInstanceOf[SpatialKey]) {
+          val filtered = theSpatialMask.withContext {
+            _.filter(_._2.band(0).toArray().exists(pixel => pixel == 0)).distinct()
           }
-        case _ =>
-      }
+          val maskSpatialKeys =
+            if (theSpatialMask.metadata.crs.equals(metadata.crs) && theSpatialMask.metadata.layout.equals(metadata.layout)) {
+              filtered
+            } else {
+              logger.debug(s"mask: automatically resampling mask to match datacube: ${theSpatialMask.metadata}")
+              filtered.reproject(metadata.crs, metadata.layout, 16, requiredSpatialKeys.partitioner)._2
+            }
+          if (logger.isDebugEnabled) {
+            logger.debug(s"Spatial mask reduces the input to: ${maskSpatialKeys.countApproxDistinct()} keys.")
+          }
+          return requiredSpatialKeys.join(maskSpatialKeys).map { case (key, (value, _)) => (key, value) }
+        }
+      case _ =>
     }
     return requiredSpatialKeys
   }
@@ -390,17 +390,18 @@ object FileLayerProvider {
         intersection.map(vector.Feature(_, data))
       }
 
-    if (maybeKeys.isDefined) {
-      val transform = metadata.mapTransform
-      val geometryToKey: RDD[vector.Feature[Polygon, SpatialKey]] = maybeKeys.get.keys.map(k=>{
-        vector.Feature(transform.apply(k).toPolygon(),k)
-      })
+    maybeKeys match {
+      case Some(keysRdd) =>
+        val transform = metadata.mapTransform
+        val geometryToKey: RDD[vector.Feature[Polygon, SpatialKey]] = keysRdd.keys.map(k => {
+          vector.Feature(transform.apply(k).toPolygon(), k)
+        })
 
-      implicit val theContext: SparkContext = sc
-      val joined: RDD[(vector.Feature[Geometry, (RasterSource, Feature)], vector.Feature[Polygon, SpatialKey])] = VectorJoin(clippedFeatures,geometryToKey, (a, b)=>{a.intersects(b)})
-      joined.map(t=>(t._2.data,t._1))
+        implicit val theContext: SparkContext = sc
+        val joined: RDD[(vector.Feature[Geometry, (RasterSource, Feature)], vector.Feature[Polygon, SpatialKey])] = VectorJoin(clippedFeatures, geometryToKey, (a, b) => { a.intersects(b) })
+        joined.map { case (feature, keyFeature) => (keyFeature.data, feature) }
 
-    } else{
+      case None =>
       val metadataCubePartitioner = SpacePartitioner(metadata.bounds.get.toSpatial)(implicitly,implicitly,new ConfigurableSpatialPartitioner(3))
       val clippingFunction: (Extent, vector.Feature[Geometry, (RasterSource, Feature)], ClipToGrid.Predicates) => Option[vector.Feature[Geometry, (RasterSource, Feature)]] = (e, f, p) => {
         try {
@@ -586,17 +587,13 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     val isUTM = targetCRS.proj4jCrs.getProjection.getName == "utm"
 
     // Handle maskingStrategyParameters.
-    var maskStrategy: Option[CloudFilterStrategy] = None
-    if (datacubeParams.isDefined && datacubeParams.get.maskingStrategyParameters != null) {
-      val maskParams = datacubeParams.get.maskingStrategyParameters
+    val maskStrategy: Option[CloudFilterStrategy] = datacubeParams.map(_.maskingStrategyParameters).filter(_ != null).flatMap { maskParams =>
       val maskMethod = maskParams.getOrDefault("method", "").toString
       if (maskMethod == "mask_scl_dilation") {
-        maskStrategy = for {
-          (_, sclBandIndex) <- openSearchLinkTitles.zipWithIndex.find {
-            case (linkTitle, _) => linkTitle.contains("SCENECLASSIFICATION") || linkTitle.contains("SCL")
-          }
-        } yield new SCLConvolutionFilterStrategy(sclBandIndex, datacubeParams.get.maskingStrategyParameters)
-      }
+        openSearchLinkTitles.zipWithIndex.find {
+          case (linkTitle, _) => linkTitle.contains("SCENECLASSIFICATION") || linkTitle.contains("SCL")
+        }.map { case (_, sclBandIndex) => new SCLConvolutionFilterStrategy(sclBandIndex, maskParams) }
+      } else None
     }
 
     sc.setCallSite(s"load_collection: $openSearchCollectionId resolution $maxSpatialResolution construct input product metadata" )
@@ -811,15 +808,12 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       }else{
         val rasterExtent = RasterExtent(datacubeParams.map(_.globalExtent.getOrElse(extent).reproject(extent.crs)).getOrElse(extent.extent), maxSpatialResolution)
         val minTiles = math.min(math.floor(rasterExtent.rows / 256), math.floor(rasterExtent.cols / 256)).toInt
-        val tileSize:Int = {
-          if (datacubeParams.isDefined && datacubeParams.get.tileSize != 256) {
-            datacubeParams.get.tileSize
-          }else if(rasterExtent.cols<256 && rasterExtent.rows<256) {
+        val tileSize: Int = datacubeParams.map(_.tileSize).filter(_ != 256).getOrElse {
+          if (rasterExtent.cols < 256 && rasterExtent.rows < 256) {
             math.max(16, math.max(nextPowerOfTwo(rasterExtent.cols), nextPowerOfTwo(rasterExtent.rows))).toInt
-          }
-          else if ( experimental && !multiple_polygons_flag && minTiles >= 8) {
+          } else if (experimental && !multiple_polygons_flag && minTiles >= 8) {
             1024
-          } else if ( !multiple_polygons_flag && minTiles >= 2) {
+          } else if (!multiple_polygons_flag && minTiles >= 2) {
             512
           } else {
             256
@@ -1274,74 +1268,75 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
   }
 
   private def computeItemExtentInTargetLayout(item: Feature, re: RasterExtent, targetExtent: ProjectedExtent, datacubeParams: Option[DataCubeParameters]) = {
-    if (item.rasterExtent.isDefined && item.crs.isDefined) {
-      val useNewFeatureExtentIntersectionPossible = isCrsCoveredInHealthCheck(item.crs.get) && isCrsCoveredInHealthCheck(targetExtent.crs)
-      val alignedToTargetExtent = if (!datacubeParams.exists(_.useNewFeatureExtentIntersection) || !useNewFeatureExtentIntersectionPossible) {
-        // logger.info("Using old intersection method between Feature/Item and target extent.")
-        // TODO: Remove this after it has been deployed for a while
-        /**
-         * Several edge cases to cover:
-         *  - if feature extent is whole world, it may be invalid in target crs
-         *  - if feature is in utm, target extent may be invalid in feature crs
-         *    this is why we take intersection
-         */
-        val targetExtentInLatLon = targetExtent.reproject(item.crs.get)
-        val featureExtentInLatLon = item.rasterExtent.get.reproject(item.crs.get, LatLng)
+    (item.rasterExtent, item.crs) match {
+      case (Some(itemRasterExtent), Some(itemCrs)) =>
+        val useNewFeatureExtentIntersectionPossible = isCrsCoveredInHealthCheck(itemCrs) && isCrsCoveredInHealthCheck(targetExtent.crs)
+        val alignedToTargetExtent = if (!datacubeParams.exists(_.useNewFeatureExtentIntersection) || !useNewFeatureExtentIntersectionPossible) {
+          // logger.info("Using old intersection method between Feature/Item and target extent.")
+          // TODO: Remove this after it has been deployed for a while
+          /**
+           * Several edge cases to cover:
+           *  - if feature extent is whole world, it may be invalid in target crs
+           *  - if feature is in utm, target extent may be invalid in feature crs
+           *    this is why we take intersection
+           */
+          val targetExtentInLatLon = targetExtent.reproject(itemCrs)
+          val featureExtentInLatLon = itemRasterExtent.reproject(itemCrs, LatLng)
 
-        val intersection = featureExtentInLatLon.intersection(targetExtentInLatLon).map(_.buffer(1.0)).getOrElse(featureExtentInLatLon)
-        val tmp = expandToCellSize(intersection.reproject(LatLng, targetExtent.crs), re.cellSize)
-        re.createAlignedRasterExtent(tmp)
-      } else {
-        val featureProjectedExtent = ProjectedExtent(item.rasterExtent.get, item.crs.get)
-        healthCheckExtentWarn(featureProjectedExtent, s"Feature/Item extent should be valid: ")
-        healthCheckExtentWarn(targetExtent, s"Target extent should be valid: ")
+          val intersection = featureExtentInLatLon.intersection(targetExtentInLatLon).map(_.buffer(1.0)).getOrElse(featureExtentInLatLon)
+          val tmp = expandToCellSize(intersection.reproject(LatLng, targetExtent.crs), re.cellSize)
+          re.createAlignedRasterExtent(tmp)
+        } else {
+          val featureProjectedExtent = ProjectedExtent(itemRasterExtent, itemCrs)
+          healthCheckExtentWarn(featureProjectedExtent, s"Feature/Item extent should be valid: ")
+          healthCheckExtentWarn(targetExtent, s"Target extent should be valid: ")
 
-        /**
-         * Several edge cases to cover:
-         *  - if feature extent is whole world, it may be invalid in target crs (tested in readDataCubeWithOpensearchClientUTM)
-         *  - if feature is in utm, target extent may be invalid in feature crs
-         *    this is why we take intersection.
-         *    We convert both extents to a common CRS before taking the intersection.
-         *    We give priority to use the target CRS as common CRS, because the intersection will be converted to it anyway
-         *    In case the feature extent is invalid in the target CRS, we use the feature CRS as common CRS
-         */
-        val commonCrs = if (isExtentValidInCrs(featureProjectedExtent, targetExtent.crs)) targetExtent.crs
-        else if (isExtentValidInCrs(targetExtent, item.crs.get)) item.crs.get
-        else {
-          logger.warn(s"Feature/Item and target extent are not valid within each others range. Using LatLng as fallback.")
-          LatLng
+          /**
+           * Several edge cases to cover:
+           *  - if feature extent is whole world, it may be invalid in target crs (tested in readDataCubeWithOpensearchClientUTM)
+           *  - if feature is in utm, target extent may be invalid in feature crs
+           *    this is why we take intersection.
+           *    We convert both extents to a common CRS before taking the intersection.
+           *    We give priority to use the target CRS as common CRS, because the intersection will be converted to it anyway
+           *    In case the feature extent is invalid in the target CRS, we use the feature CRS as common CRS
+           */
+          val commonCrs = if (isExtentValidInCrs(featureProjectedExtent, targetExtent.crs)) targetExtent.crs
+          else if (isExtentValidInCrs(targetExtent, itemCrs)) itemCrs
+          else {
+            logger.warn(s"Feature/Item and target extent are not valid within each others range. Using LatLng as fallback.")
+            LatLng
+          }
+
+          val featureExtentInCommonCRS = safeReproject(featureProjectedExtent, commonCrs)
+          val targetExtentInCommonCRS = safeReproject(targetExtent, commonCrs)
+          healthCheckExtentWarn(featureExtentInCommonCRS, s"Item extent (${item.id}) should be valid in common CRS: ")
+
+          val intersection = featureExtentInCommonCRS.extent.intersection(targetExtentInCommonCRS.extent)
+          val intersectionTargetCrs = intersection match {
+            case None =>
+              // Item, Asset and Feature mean the same thing in this context.
+              logger.warn(s"Item extent $featureExtentInCommonCRS and target extent $targetExtentInCommonCRS do not intersect. (${item.id})")
+              // return None // Discard the feature
+              // TODO: feature.rasterExtent is not accurate when going over the antimeridian.
+              // TODO: Fall back to feature.geometry? Now the fallback is to load the whole tile (Just like old intersection code)
+              targetExtent.extent
+            case Some(value) => value.reproject(commonCrs, targetExtent.crs)
+          }
+          var tmp = expandToCellSize(intersectionTargetCrs, re.cellSize)
+          val dcp = datacubeParams.getOrElse(new DataCubeParameters())
+          val p = math.max(1, dcp.maskingStrategyParameters
+            .getOrDefault("erosion_kernel_size", 0.asInstanceOf[Object]).asInstanceOf[Integer]) * 1.0
+          val (pixelBufferX, pixelBufferY) = (math.max(p, dcp.pixelBufferX), math.max(p, dcp.pixelBufferY))
+          tmp = Extent(
+            tmp.xmin - re.cellwidth * pixelBufferX, tmp.ymin - re.cellheight * pixelBufferY,
+            tmp.xmax + re.cellwidth * pixelBufferX, tmp.ymax + re.cellheight * pixelBufferY,
+          )
+          healthCheckExtentWarn(ProjectedExtent(tmp, targetExtent.crs), s"Item extent (${item.id}) should be valid in target CRS: ")
+          re.createAlignedRasterExtent(tmp)
         }
-
-        val featureExtentInCommonCRS = safeReproject(featureProjectedExtent, commonCrs)
-        val targetExtentInCommonCRS = safeReproject(targetExtent, commonCrs)
-        healthCheckExtentWarn(featureExtentInCommonCRS, s"Item extent (${item.id}) should be valid in common CRS: ")
-
-        val intersection = featureExtentInCommonCRS.extent.intersection(targetExtentInCommonCRS.extent)
-        val intersectionTargetCrs = intersection match {
-          case None =>
-            // Item, Asset and Feature mean the same thing in this context.
-            logger.warn(s"Item extent $featureExtentInCommonCRS and target extent $targetExtentInCommonCRS do not intersect. (${item.id})")
-            // return None // Discard the feature
-            // TODO: feature.rasterExtent is not accurate when going over the antimeridian.
-            // TODO: Fall back to feature.geometry? Now the fallback is to load the whole tile (Just like old intersection code)
-            targetExtent.extent
-          case Some(value) => value.reproject(commonCrs, targetExtent.crs)
-        }
-        var tmp = expandToCellSize(intersectionTargetCrs, re.cellSize)
-        val dcp = datacubeParams.getOrElse(new DataCubeParameters())
-        val p = math.max(1, dcp.maskingStrategyParameters
-          .getOrDefault("erosion_kernel_size", 0.asInstanceOf[Object]).asInstanceOf[Integer]) * 1.0
-        val (pixelBufferX, pixelBufferY) = (math.max(p, dcp.pixelBufferX), math.max(p, dcp.pixelBufferY))
-        tmp = Extent(
-          tmp.xmin - re.cellwidth * pixelBufferX, tmp.ymin - re.cellheight * pixelBufferY,
-          tmp.xmax + re.cellwidth * pixelBufferX, tmp.ymax + re.cellheight * pixelBufferY,
-        )
-        healthCheckExtentWarn(ProjectedExtent(tmp, targetExtent.crs), s"Item extent (${item.id}) should be valid in target CRS: ")
-        re.createAlignedRasterExtent(tmp)
-      }
-      Some(alignedToTargetExtent.toGridType[Long])
-    } else {
-      Some(re.toGridType[Long])
+        Some(alignedToTargetExtent.toGridType[Long])
+      case _ =>
+        Some(re.toGridType[Long])
     }
   }
 
@@ -1354,11 +1349,9 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
       attributeValues, correlationId, ""
     )
 
-    val filter = datacubeParams.map(_.timeDimensionFilter)
-    if (filter.isDefined && filter.get.isDefined) {
-      val condition = filter.get.get.asInstanceOf[OpenEOProcessScriptBuilder]
+    datacubeParams.flatMap(_.timeDimensionFilter).foreach { case condition: OpenEOProcessScriptBuilder =>
       //TODO how do we pass in user context
-      overlappingFeatures=overlappingFeatures.filter(f=>condition.inputFunction.asInstanceOf[AnyProcess].apply(Map("value"->f.nominalDate)).apply(f.nominalDate).asInstanceOf[Boolean])
+      overlappingFeatures = overlappingFeatures.filter(f => condition.inputFunction.asInstanceOf[AnyProcess].apply(Map("value" -> f.nominalDate)).apply(f.nominalDate).asInstanceOf[Boolean])
     }
 
     if (datacubeParams.getOrElse(new DataCubeParameters()).useNewFeatureExtentIntersection2) {

@@ -225,8 +225,10 @@ case class RasterTileLoader() {
           } else {
             loadedRDD
           }
-          withEmptyTiles.filter { case (_, tile) => tile.isDefined && (retainNoDataTiles || !tile.get.bands.forall(_.isNoDataTile)) }
-            .map(t => (t._1, t._2.get)).iterator
+          withEmptyTiles.collect {
+            case (key, Some(tile)) if retainNoDataTiles || !tile.bands.forall(_.isNoDataTile) =>
+              (key, tile)
+          }.iterator
         }, preservesPartitioning = true)
     tiledRDD = DatacubeSupport.applyDataMask(datacubeParams, tiledRDD, metadata, pixelwiseMasking = true)
 
@@ -414,8 +416,7 @@ case class RasterTileLoader() {
                 }
               }).map((_, sourceName))
           }
-          if (result.isDefined) {
-            val mbTile = result.get._1
+          result.foreach { case (mbTile, _) =>
             val totalPixels = mbTile.rows.toLong * mbTile.cols * mbTile.bandCount
             totalPixelsPartition.addAndGet(totalPixels)
             totalChunksAcc.add(totalPixels / (256 * 256))

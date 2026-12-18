@@ -200,12 +200,12 @@ object OpenSearchResponses {
         utmEpsgStart = if (id.charAt(2) >= 'N') "326" else "327"
       } yield CRS.fromEpsgCode((utmEpsgStart + id.substring(0, 2)).toInt)
     }
-    if (tileID.isDefined && crs.isDefined && crs.get.proj4jCrs.getProjection.getName == "utm") {
-      val bboxUTM = MGRS.mgrsToSentinel2Extent(tileID.get)
-      rasterExtent = Some(bboxUTM)
-
-    } else if (crs.contains(LatLng)) {
-      rasterExtent = Some(bbox)
+    (tileID, crs) match {
+      case (Some(id), Some(c)) if c.proj4jCrs.getProjection.getName == "utm" =>
+        rasterExtent = Some(MGRS.mgrsToSentinel2Extent(id))
+      case (_, Some(LatLng)) =>
+        rasterExtent = Some(bbox)
+      case _ =>
     }
 
   }
@@ -256,16 +256,15 @@ object OpenSearchResponses {
     // If orbitNumber or organisationName is None it works out too
     if (f1.generalProperties.orbitNumber != f2.generalProperties.orbitNumber) return false
     if (f1.generalProperties.instrument != f2.generalProperties.instrument) return false
-    if (f1.resolution.isDefined && f2.resolution.isDefined
-      && f1.resolution.get != 0 && f2.resolution.get != 0) {
-      if (f1.resolution != f2.resolution) return false
+    (f1.resolution, f2.resolution) match {
+      case (Some(r1), Some(r2)) if r1 != 0 && r2 != 0 && r1 != r2 => return false
+      case _ =>
     }
 
-    if (f1.geometry.isDefined && f2.geometry.isDefined) {
-      return isDuplicate(f1.geometry.get, f2.geometry.get)
+    (f1.geometry, f2.geometry) match {
+      case (Some(g1), Some(g2)) => isDuplicate(g1, g2)
+      case _ => true
     }
-
-    true
   }
 
   /**
@@ -398,20 +397,21 @@ object OpenSearchResponses {
                 //this is ugly, but not having a crs is worse, should be fixed in the catalogs
                 Some(UTM.getZoneCrs(extent.center.x, extent.center.y))
               } else {
-                if (maybeCRS.isDefined && maybeCRS.get.startsWith(prefix)) {
-                  try {
-                    val epsg = maybeCRS.get.substring(prefix.length)
-                    Some(CRS.fromEpsgCode(epsg.toInt))
-
-                  } catch {
-                    case e: Exception => logger.debug(s"Invalid projection while parsing ${id}, error: ${e.getMessage}")
-                      None
-                  }
-                } else if (tileId.contains("GLOBE")) {
-                  //CGLS specific convention to set tileId to 'GLOBE'
-                  Some(LatLng)
-                } else {
-                  None
+                maybeCRS match {
+                  case Some(crsUri) if crsUri.startsWith(prefix) =>
+                    try {
+                      val epsg = crsUri.substring(prefix.length)
+                      Some(CRS.fromEpsgCode(epsg.toInt))
+                    } catch {
+                      case e: Exception =>
+                        logger.debug(s"Invalid projection while parsing ${id}, error: ${e.getMessage}")
+                        None
+                    }
+                  case _ if tileId.contains("GLOBE") =>
+                    //CGLS specific convention to set tileId to 'GLOBE'
+                    Some(LatLng)
+                  case _ =>
+                    None
                 }
               }
 
@@ -727,15 +727,13 @@ object OpenSearchResponses {
                 )
 
                 links = links.map(l => {
-                  if (l.title.isDefined && idToBandList.contains(l.title.get)) {
-                    val bandId = idToBandList.indexOf(l.title.get)
-                    offsetNodes.find(p => (p \\ "@band_id").toString() == bandId.toString) match {
-                      case Some(node) =>
-                        val innerText = extractNodeText(node)
-                        l.copy(pixelValueScale = Some(1.0), pixelValueOffset = Some(innerText.toDouble))
-                      case _ => l
+                  l.title.filter(idToBandList.contains).flatMap { title =>
+                    val bandId = idToBandList.indexOf(title)
+                    offsetNodes.find(p => (p \\ "@band_id").toString() == bandId.toString).map { node =>
+                      val innerText = extractNodeText(node)
+                      l.copy(pixelValueScale = Some(1.0), pixelValueOffset = Some(innerText.toDouble))
                     }
-                  } else l
+                  }.getOrElse(l)
                 })
               }
 
@@ -767,15 +765,13 @@ object OpenSearchResponses {
                 )
 
                 links = links.map(l => {
-                  if (l.title.isDefined && idToBandList.contains(l.title.get)) {
-                    val bandId = idToBandList.indexOf(l.title.get)
-                    offsetNodes.find(p => (p \\ "@band_id").toString() == bandId.toString) match {
-                      case Some(node) =>
-                        val innerText = extractNodeText(node)
-                        l.copy(pixelValueScale = Some(1.0), pixelValueOffset = Some(innerText.toDouble))
-                      case _ => l
+                  l.title.filter(idToBandList.contains).flatMap { title =>
+                    val bandId = idToBandList.indexOf(title)
+                    offsetNodes.find(p => (p \\ "@band_id").toString() == bandId.toString).map { node =>
+                      val innerText = extractNodeText(node)
+                      l.copy(pixelValueScale = Some(1.0), pixelValueOffset = Some(innerText.toDouble))
                     }
-                  } else l
+                  }.getOrElse(l)
                 })
               }
             } catch {

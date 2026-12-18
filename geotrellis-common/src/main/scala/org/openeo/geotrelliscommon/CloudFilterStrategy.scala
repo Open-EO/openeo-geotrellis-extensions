@@ -58,112 +58,111 @@ class SCLConvolutionFilterStrategy(val sclBandIndex: Int = 0,val maskingParams:u
     val bufferSize = kernel2.get.cols / 2
     val cloudRaster: Option[Raster[MultibandTile]] = maskTileLoader.loadMask(bufferInPixels = bufferSize, sclBandIndex)
 
-    if (cloudRaster.isDefined) {
-      val maskTile = cloudRaster.get.tile.band(0).convert(ShortConstantNoDataCellType)
+    cloudRaster match {
+      case Some(raster) =>
+        val maskTile = raster.tile.band(0).convert(ShortConstantNoDataCellType)
 
-      var allMasked = true
-      var nothingMasked = true
-      val mask1Values = maskingParams.getOrDefault("mask1_values",defaultMask1).asInstanceOf[util.List[Int]]
-      val binaryMask = maskTile.map(value => {
-        if (mask1Values.contains(value)) {
-          allMasked = false
-          0
-        } else {
-          nothingMasked = false
-          1
-        }
-      })
-      if (!allMasked ) {
-
-        /**
-         * 0: nodata
-         * 1: saturated
-         * 2: dark area or cast shadows??
-         * 3 cloud shadow
-         * 4 vegetatin
-         * 5 no vegetation
-         * 6 water
-         * 7 unclassified
-         * 8 cloud medium prob
-         * 9 cloud high prob
-         * 10 thin cirrus
-         * 11 snow
-         */
-
-        val tileSize = binaryMask.cols - 2*bufferSize
-
-        val convolution1 =
-        if(!nothingMasked && kernel1.isDefined) {
-          val eroded = erode(binaryMask)
-
-          //maskTile.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("mask.png")
-          //binaryMask.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("bmask1.png")
-          val convolved = FFTConvolve(eroded, kernel1.get)
-          //first dilate, with a small kernel around everything that is not valid
-          allMasked = true
-          Some(convolved.crop(binaryMask.cols - (tileSize + bufferSize), binaryMask.rows - (tileSize + bufferSize), binaryMask.cols - (bufferSize+1), binaryMask.rows - (bufferSize+1)).localIf({ d: Double => {
-            val res = d > 0.057
-            if (!res) {
-              allMasked = false
-            }
-            res
+        var allMasked = true
+        var nothingMasked = true
+        val mask1Values = maskingParams.getOrDefault("mask1_values", defaultMask1).asInstanceOf[util.List[Int]]
+        val binaryMask = maskTile.map(value => {
+          if (mask1Values.contains(value)) {
+            allMasked = false
+            0
+          } else {
+            nothingMasked = false
+            1
           }
-          }, 1.0, 0.0))
-        }else{
-          if(nothingMasked){
-            None
-          }else{
-            Some(binaryMask.crop(binaryMask.cols - (tileSize + bufferSize), binaryMask.rows - (tileSize + bufferSize), binaryMask.cols - (bufferSize+1), binaryMask.rows - (bufferSize+1))) //kernel size is 0, but there is still a basic binary mask
-          }
-
-        }
-
-
+        })
         if (!allMasked) {
-          val mask2Values = maskingParams.getOrDefault("mask2_values",defaultMask2).asInstanceOf[util.List[Int]]
-          //convolution1.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("conv1.png")
-          allMasked = true
-          val binaryMask2 = maskTile.map(value => {
-            if (mask2Values.contains(value)) {
-              1
-            } else {
-              allMasked = false
-              0
-            }
-          })
 
-          val mask2 = if(!allMasked){
-            val eroded2 = erode(binaryMask2)
-            //binaryMask2.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("bmask2.png")
-            val convolution2 = FFTConvolve(eroded2, kernel2.get).crop(binaryMask2.cols - (tileSize + bufferSize), binaryMask2.rows - (tileSize + bufferSize), binaryMask2.cols - (bufferSize+1), binaryMask2.rows - (bufferSize+1))
-            convolution2.localIf({ d: Double => d > 0.025 }, 1.0, 0.0)
-          } else{
-            binaryMask2.crop(binaryMask2.cols - (tileSize + bufferSize), binaryMask2.rows - (tileSize + bufferSize), binaryMask2.cols - (bufferSize+1), binaryMask2.rows - (bufferSize+1))
+          /**
+           * 0: nodata
+           * 1: saturated
+           * 2: dark area or cast shadows??
+           * 3 cloud shadow
+           * 4 vegetatin
+           * 5 no vegetation
+           * 6 water
+           * 7 unclassified
+           * 8 cloud medium prob
+           * 9 cloud high prob
+           * 10 thin cirrus
+           * 11 snow
+           */
+
+          val tileSize = binaryMask.cols - 2 * bufferSize
+
+          val convolution1 = (nothingMasked, kernel1) match {
+            case (false, Some(k1)) =>
+              val eroded = erode(binaryMask)
+
+              //maskTile.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("mask.png")
+              //binaryMask.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("bmask1.png")
+              val convolved = FFTConvolve(eroded, k1)
+              //first dilate, with a small kernel around everything that is not valid
+              allMasked = true
+              Some(convolved.crop(binaryMask.cols - (tileSize + bufferSize), binaryMask.rows - (tileSize + bufferSize), binaryMask.cols - (bufferSize + 1), binaryMask.rows - (bufferSize + 1)).localIf({ d: Double => {
+                val res = d > 0.057
+                if (!res) {
+                  allMasked = false
+                }
+                res
+              }
+              }, 1.0, 0.0))
+            case (true, _) =>
+              None
+            case (false, None) =>
+              Some(binaryMask.crop(binaryMask.cols - (tileSize + bufferSize), binaryMask.rows - (tileSize + bufferSize), binaryMask.cols - (bufferSize + 1), binaryMask.rows - (bufferSize + 1))) //kernel size is 0, but there is still a basic binary mask
           }
-          //convolution2.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("conv2.png")
-          //Use bit celltype because of: https://github.com/locationtech/geotrellis/issues/3488
-          val fullMask = convolution1.map(_.localOr(mask2)).getOrElse(mask2).convert(BitCellType)
 
-          allMasked = !fullMask.toArray().contains(0)
 
-          if (allMasked) None
-          else maskTileLoader.loadData.map(_.mapBands((_, tile) => tile.localMask(fullMask, 1, NODATA)))
+          if (!allMasked) {
+            val mask2Values = maskingParams.getOrDefault("mask2_values", defaultMask2).asInstanceOf[util.List[Int]]
+            //convolution1.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("conv1.png")
+            allMasked = true
+            val binaryMask2 = maskTile.map(value => {
+              if (mask2Values.contains(value)) {
+                1
+              } else {
+                allMasked = false
+                0
+              }
+            })
+
+            val mask2 = if (!allMasked) {
+              val eroded2 = erode(binaryMask2)
+              //binaryMask2.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("bmask2.png")
+              val convolution2 = FFTConvolve(eroded2, kernel2.get).crop(binaryMask2.cols - (tileSize + bufferSize), binaryMask2.rows - (tileSize + bufferSize), binaryMask2.cols - (bufferSize + 1), binaryMask2.rows - (bufferSize + 1))
+              convolution2.localIf({ d: Double => d > 0.025 }, 1.0, 0.0)
+            } else {
+              binaryMask2.crop(binaryMask2.cols - (tileSize + bufferSize), binaryMask2.rows - (tileSize + bufferSize), binaryMask2.cols - (bufferSize + 1), binaryMask2.rows - (bufferSize + 1))
+            }
+            //convolution2.convert(UByteConstantNoDataCellType).renderPng(ColorMaps.IGBP).write("conv2.png")
+            //Use bit celltype because of: https://github.com/locationtech/geotrellis/issues/3488
+            val fullMask = convolution1.map(_.localOr(mask2)).getOrElse(mask2).convert(BitCellType)
+
+            allMasked = !fullMask.toArray().contains(0)
+
+            if (allMasked) None
+            else maskTileLoader.loadData.map(_.mapBands((_, tile) => tile.localMask(fullMask, 1, NODATA)))
+          } else None
+        } else if (nothingMasked) {
+          maskTileLoader.loadData
         } else None
-      } else if(nothingMasked){
+      case None =>
         maskTileLoader.loadData
-      }else None
-    } else maskTileLoader.loadData
+    }
   }
 
-  private def erode(binaryMask2: Tile) = {
-    if (erosionKernel.isDefined) {
+  private def erode(binaryMask2: Tile) = erosionKernel match {
+    case Some(ek) =>
       val maskInvert = binaryMask2.localSubtract(1).localPow(2)
-      val eroded = FFTConvolve(maskInvert, erosionKernel.get)
+      val eroded = FFTConvolve(maskInvert, ek)
       val erodedInvert = eroded.localIf({ d: Double => d > 0.5 }, 0.0, 1.0)
       erodedInvert
-    } else {
+    case None =>
       binaryMask2
-    }
   }
 }
 
@@ -312,10 +311,10 @@ class SCLConvolutionFilter(erosion_kernal_size: Int, mask1Values: util.List[Int]
     }
 
     // First erosion + dilation step, restricted to the target area.
-    val convolution1: Option[Array[Double]] =
-      if (!nothingMasked && kernel1.isDefined) {
+    val convolution1: Option[Array[Double]] = (nothingMasked, kernel1g) match {
+      case (false, Some(k1g)) =>
         val erodedArr = erode(binaryMask1, cols, rows)
-        val dilated1 = SeparableConvolve.convolve(erodedArr, cols, rows, kernel1g.get, colMin, rowMin, colMax, rowMax)
+        val dilated1 = SeparableConvolve.convolve(erodedArr, cols, rows, k1g, colMin, rowMin, colMax, rowMax)
         // First dilate, with a small kernel around everything that is not valid.
         allMasked = true
         var j = 0
@@ -330,13 +329,11 @@ class SCLConvolutionFilter(erosion_kernal_size: Int, mask1Values: util.List[Int]
           j += 1
         }
         Some(dilated1)
-      } else {
-        if (nothingMasked) {
-          None
-        } else {
-          Some(sliceWindow(binaryMask1, cols, colMin, rowMin, colMax, rowMax)) //kernel size is 0, but there is still a basic binary mask
-        }
-      }
+      case (true, _) =>
+        None
+      case (false, None) =>
+        Some(sliceWindow(binaryMask1, cols, colMin, rowMin, colMax, rowMax)) //kernel size is 0, but there is still a basic binary mask
+    }
     if (allMasked) {
       return toBitTile(convolution1.get, outCols, outRows)
     }
@@ -411,14 +408,13 @@ class SCLConvolutionFilter(erosion_kernal_size: Int, mask1Values: util.List[Int]
     tile
   }
 
-  private def erode(binaryMask: Array[Double], cols: Int, rows: Int): Array[Double] = {
-    if (erosionKernel.isDefined) {
+  private def erode(binaryMask: Array[Double], cols: Int, rows: Int): Array[Double] = erosionKernel match {
+    case Some(ek) =>
       val maskInvertTile = geotrellis.raster.DoubleArrayTile(binaryMask.map(v => (v - 1) * (v - 1)), cols, rows)
-      val eroded = FFTConvolve(maskInvertTile, erosionKernel.get)
+      val eroded = FFTConvolve(maskInvertTile, ek)
       eroded.mapDouble(d => if (d > 0.5) 0.0 else 1.0).toArrayDouble()
-    } else {
+    case None =>
       binaryMask
-    }
   }
 }
 
@@ -453,10 +449,10 @@ class LegacySCLConvolutionFilter(erosion_kernal_size: Int, mask1Values: util.Lis
         1
       }
     })
-    val convolution1 =
-      if (!nothingMasked && kernel1.isDefined) {
+    val convolution1 = (nothingMasked, kernel1) match {
+      case (false, Some(k1)) =>
         val eroded1 = erode(binaryMask1)
-        val dilated1 = FFTConvolve(eroded1, kernel1.get)
+        val dilated1 = FFTConvolve(eroded1, k1)
         allMasked = true
         Some(dilated1.localIf({ d: Double => {
           val res = d > 0.057
@@ -466,13 +462,11 @@ class LegacySCLConvolutionFilter(erosion_kernal_size: Int, mask1Values: util.Lis
           res
         }
         }, 1.0, 0.0))
-      } else {
-        if (nothingMasked) {
-          None
-        } else {
-          Some(binaryMask1)
-        }
-      }
+      case (true, _) =>
+        None
+      case (false, None) =>
+        Some(binaryMask1)
+    }
     if (allMasked) {
       return convolution1.get.convert(BitCellType)
     }
@@ -497,13 +491,12 @@ class LegacySCLConvolutionFilter(erosion_kernal_size: Int, mask1Values: util.Lis
     convolution1.map(_.localOr(convolution2)).getOrElse(convolution2).convert(BitCellType)
   }
 
-  private def erode(binaryMask2: Tile) = {
-    if (erosionKernel.isDefined) {
+  private def erode(binaryMask2: Tile) = erosionKernel match {
+    case Some(ek) =>
       val maskInvert = binaryMask2.localSubtract(1).localPow(2)
-      val eroded = FFTConvolve(maskInvert, erosionKernel.get)
+      val eroded = FFTConvolve(maskInvert, ek)
       eroded.localIf({ d: Double => d > 0.5 }, 0.0, 1.0)
-    } else {
+    case None =>
       binaryMask2
-    }
   }
 }
