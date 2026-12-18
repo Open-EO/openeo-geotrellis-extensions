@@ -523,12 +523,9 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
 
   def setInputDataType(dataType:String): Unit = { defaultInputDataType = dataType }
 
-  def generateFunction(context: Map[String,Any] = Map.empty): Seq[Tile] => Seq[Tile] = {
-    if(inputFunction.isInstanceOf[Function1[_, _]]) {
-      inputFunction.asInstanceOf[OpenEOProcess](context)
-    }else{
-      throw new IllegalArgumentException(s"The openEO callback resulted into an unsupported function: $inputFunction")
-    }
+  def generateFunction(context: Map[String,Any] = Map.empty): Seq[Tile] => Seq[Tile] = inputFunction match {
+    case _: Function1[_, _] => inputFunction.asInstanceOf[OpenEOProcess](context)
+    case _ => throw new IllegalArgumentException(s"The openEO callback resulted into an unsupported function: $inputFunction")
   }
 
   def generateFunction(context: util.Map[String, Any]): Seq[Tile] => Seq[Tile] = {
@@ -992,12 +989,10 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
   }
 
   def constantArguments(args: java.util.Map[String,Object]): Unit = {
-    for (elem <- args.asScala.toMap) {
-      if(elem._2.isInstanceOf[Number]){
-        constantArgument(elem._1,elem._2.asInstanceOf[Number])
-      }else if(elem._2.isInstanceOf[Boolean]){
-        constantArgument(elem._1,elem._2.asInstanceOf[Boolean])
-      }
+    args.asScala.toMap.foreach {
+      case (name, value: Number) => constantArgument(name, value)
+      case (name, value: java.lang.Boolean) => constantArgument(name, value)
+      case _ =>
     }
   }
 
@@ -1577,39 +1572,35 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
     // For each cell it creates a feature vector from the layers and then generates one prediction for that vector.
     val operator = (rs: Seq[Tile], context: Map[String, Any]) => {
       // 1. Checks.
-      val modelCheck = context.getOrElse("context", null)
-      if (!modelCheck.isInstanceOf[CatBoostClassificationModel] && !modelCheck.isInstanceOf[CatBoostModel])
-        throw new IllegalArgumentException(
-          s"The 'model' argument should contain a valid Catboost model, but got: $modelCheck.")
-      rs.assertEqualDimensions()
-      val layerCount = rs.length
-      if (layerCount == 0) sys.error(s"No features provided for predict_catboost.")
+      def validateInput(): Unit = {
+        rs.assertEqualDimensions()
+        if (rs.isEmpty) sys.error(s"No features provided for predict_catboost.")
+      }
+      def sigmoid(x: Double) = 1. / (1 + Math.pow(Math.E, -x))
 
-      if(context("context").isInstanceOf[CatBoostModel]){
-
-        val model = context("context").asInstanceOf[CatBoostModel]
-
-        def sigmoid(x: Double) = 1. / (1 + Math.pow(Math.E, -x))
-        multibandReduce(MultibandTile(rs),ts => {
-          val numericalFeatures = ts.map(_.floatValue()).toArray
-          val rawPrediction = model.predict(numericalFeatures,null.asInstanceOf[Array[Int]])
-          val sigmoids: Array[Double] = rawPrediction.copyRowMajorPredictions().map(sigmoid)
-          val theClass = sigmoids.indices.maxBy(sigmoids)
-          theClass
-
-        },true)
-      }else{
-        val model = context("context").asInstanceOf[CatBoostClassificationModel]
-
-        def sigmoid(x: Double) = 1. / (1 + Math.pow(Math.E, -x))
-        multibandReduce(MultibandTile(rs),ts => {
-          val featureArray: Array[Double] = ts.map(_.doubleValue()).toArray
-          val numericalFeatures = ml.linalg.Vectors.dense(featureArray)
-          val rawPrediction = model.predictRaw(numericalFeatures)
-          val sigmoids: Array[Double] = rawPrediction.toArray.map(sigmoid)
-          val theClass = sigmoids.indices.maxBy(sigmoids)
-          theClass
-        },true)
+      context.getOrElse("context", null) match {
+        case model: CatBoostModel =>
+          validateInput()
+          multibandReduce(MultibandTile(rs), ts => {
+            val numericalFeatures = ts.map(_.floatValue()).toArray
+            val rawPrediction = model.predict(numericalFeatures, null.asInstanceOf[Array[Int]])
+            val sigmoids: Array[Double] = rawPrediction.copyRowMajorPredictions().map(sigmoid)
+            val theClass = sigmoids.indices.maxBy(sigmoids)
+            theClass
+          }, true)
+        case model: CatBoostClassificationModel =>
+          validateInput()
+          multibandReduce(MultibandTile(rs), ts => {
+            val featureArray: Array[Double] = ts.map(_.doubleValue()).toArray
+            val numericalFeatures = ml.linalg.Vectors.dense(featureArray)
+            val rawPrediction = model.predictRaw(numericalFeatures)
+            val sigmoids: Array[Double] = rawPrediction.toArray.map(sigmoid)
+            val theClass = sigmoids.indices.maxBy(sigmoids)
+            theClass
+          }, true)
+        case other =>
+          throw new IllegalArgumentException(
+            s"The 'model' argument should contain a valid Catboost model, but got: $other.")
       }
     }
     // Return our operator in a composed function.
@@ -1654,12 +1645,16 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
     // TODO: Currently we explicitly check for 'model': {'from_parameter': 'context'} as it is never dereferenced.
     // Later this should be dereferenced correctly in fromParameter() so we can access the model via 'arguments'.
     // For now we will pass the model via the Map[String, Any] input of OpenEOProcess.
-    val modelArgument = arguments.getOrDefault("model", null)
-    if (!modelArgument.isInstanceOf[util.Map[_, _]])
-      throw new IllegalArgumentException(s"The 'model' argument should contain {'from_parameter': 'context'}, but got: $modelArgument.")
-    val fromParamArgument = modelArgument.asInstanceOf[util.Map[String, Object]].asScala.getOrElse("from_parameter", null)
-    if (!fromParamArgument.isInstanceOf[String] || fromParamArgument.asInstanceOf[String] != "context")
-      throw new IllegalArgumentException(s"The from_parameter argument in 'model' should refer to 'context', but got: $fromParamArgument.")
+    arguments.getOrDefault("model", null) match {
+      case modelMap: util.Map[_, _] =>
+        modelMap.get("from_parameter") match {
+          case "context" =>
+          case other =>
+            throw new IllegalArgumentException(s"The from_parameter argument in 'model' should refer to 'context', but got: $other.")
+        }
+      case other =>
+        throw new IllegalArgumentException(s"The 'model' argument should contain {'from_parameter': 'context'}, but got: $other.")
+    }
   }
 
 

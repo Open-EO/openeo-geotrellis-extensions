@@ -701,7 +701,7 @@ object OpenSearchResponses {
               val xmlMTD = XML.load(inputStreamMTD)
 
               def extractNodeText(node: Node) =
-                node.child.filter(_.isInstanceOf[scala.xml.Text]).map(_.text).mkString("")
+                node.child.collect { case t: scala.xml.Text => t.text }.mkString("")
 
               var offsetNodes = xmlMTD \\ "Radiometric_Offset_List" \\ "RADIO_ADD_OFFSET"
               if (offsetNodes.length > 0) {

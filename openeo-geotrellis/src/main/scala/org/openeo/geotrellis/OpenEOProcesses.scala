@@ -182,34 +182,26 @@ object OpenEOProcesses{
   }
 
   def findPartitionerSpatialKeys[K: SpatialComponent: ClassTag](datacube: MultibandTileLayerRDD[K]): Option[Array[SpatialKey]] = {
-    val keys: Option[Array[SpatialKey]] = if (datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[_]]) {
-      val index = datacube.partitioner.get.asInstanceOf[SpacePartitioner[K]].index
-      index match {
-        case value: SpatialKeysProvider =>
-          value.spatialKeys
-        case _ =>
-          Option.empty
-      }
-    } else {
-      Option.empty
+    datacube.partitioner match {
+      case Some(sp: SpacePartitioner[_]) =>
+        sp.index match {
+          case value: SpatialKeysProvider => value.spatialKeys
+          case _ => Option.empty
+        }
+      case _ => Option.empty
     }
-    keys
   }
 
   def findPartitionerKeys(datacube: MultibandTileLayerRDD[SpaceTimeKey]): Option[Array[SpaceTimeKey]] = {
-    val keys: Option[Array[SpaceTimeKey]] = if (datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[_]]) {
-      val index = datacube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
-      if (index.isInstanceOf[SparseSpaceTimePartitioner]) {
-        index.asInstanceOf[SparseSpaceTimePartitioner].theKeys
-      } else if (index.isInstanceOf[SparseSpaceOnlyPartitioner]) {
-        index.asInstanceOf[SparseSpaceOnlyPartitioner].theKeys
-      } else {
-        Option.empty
-      }
-    } else {
-      Option.empty
+    datacube.partitioner match {
+      case Some(sp: SpacePartitioner[_]) =>
+        sp.index match {
+          case p: SparseSpaceTimePartitioner => p.theKeys
+          case p: SparseSpaceOnlyPartitioner => p.theKeys
+          case _ => Option.empty
+        }
+      case _ => Option.empty
     }
-    keys
   }
 
   /**
@@ -303,12 +295,12 @@ class OpenEOProcesses extends Serializable {
     val metadataBounds = datacube.metadata.bounds
     val singleTemporalSlice = metadataBounds.exists(bounds => bounds.maxKey.time == bounds.minKey.time)
     logger.info(s"Applying callback on time dimension of cube with partitioner: ${datacube.partitioner.getOrElse("no partitioner")} - index: ${index.getOrElse("no index")} and metadata ${datacube.metadata}")
-    val rdd: RDD[(SpaceTimeKey, MultibandTile)] =
-      if (index.isDefined && (index.get.isInstanceOf[SparseSpaceOnlyPartitioner]
-        || index.get.isInstanceOf[ByTileSpacetimePartitioner]
-        || singleTemporalSlice)) {
+    val rdd: RDD[(SpaceTimeKey, MultibandTile)] = index match {
+      case Some(_: SparseSpaceOnlyPartitioner | _: ByTileSpacetimePartitioner) =>
         datacube
-      } else {
+      case Some(_) if singleTemporalSlice =>
+        datacube
+      case _ =>
         val keys: Option[Array[SpatialKey]] = findPartitionerSpatialKeys(datacube)
         val spatiallyGroupingIndex =
           if(keys.isDefined){
@@ -621,15 +613,16 @@ class OpenEOProcesses extends Serializable {
           }
         }
       }else{
-        if (incomingIndex.isDefined && (incomingIndex.get.isInstanceOf[SparseSpaceOnlyPartitioner] || incomingIndex.get.isInstanceOf[ByTileSpacetimePartitioner]) ) {
-            incomingIndex.get//a space only partitioner does not care about time, so can be reused as-is
-        }else{
-          val bandCountOption = maybeBandCount(datacube)
-          if(bandCountOption.isDefined) {
-            getPartitionerIndexForMaxPartitionSize(bandCountOption.get,datacube.metadata.tileLayout.tileSize,datacube.metadata.cellType.bits, 100.0)
-          }else{
-            SpaceTimeByMonthPartitioner
-          }
+        incomingIndex match {
+          case Some(idx @ (_: SparseSpaceOnlyPartitioner | _: ByTileSpacetimePartitioner)) =>
+            idx //a space only partitioner does not care about time, so can be reused as-is
+          case _ =>
+            val bandCountOption = maybeBandCount(datacube)
+            if (bandCountOption.isDefined) {
+              getPartitionerIndexForMaxPartitionSize(bandCountOption.get, datacube.metadata.tileLayout.tileSize, datacube.metadata.cellType.bits, 100.0)
+            } else {
+              SpaceTimeByMonthPartitioner
+            }
         }
       }
 
@@ -680,7 +673,14 @@ class OpenEOProcesses extends Serializable {
 
     val tilesByInterval: RDD[(SpaceTimeKey, MultibandTile)] =
       if(reduce) {
-        if(datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[_]] && (datacube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[SparseSpaceOnlyPartitioner] || datacube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[ByTileSpacetimePartitioner] )) {
+        val canAggregatePerPartition = datacube.partitioner.exists {
+          case sp: SpacePartitioner[_] => sp.index match {
+            case _: SparseSpaceOnlyPartitioner | _: ByTileSpacetimePartitioner => true
+            case _ => false
+          }
+          case _ => false
+        }
+        if (canAggregatePerPartition) {
           filteredCube.mapPartitions(elements =>{
             val byNewKey= elements.flatMap(mapToNewKey).to(LazyList).groupBy(_._1)
             byNewKey.view.mapValues(v=>aggregateTiles(v.map(_._2))).iterator
@@ -916,52 +916,46 @@ class OpenEOProcesses extends Serializable {
     //fairly arbitrary heuristic if we're going to create a cube with a high number of bands
     val manyBands = leftCount.getOrElse(1) + rightCount.getOrElse(1) > 25
 
-    val part =if( leftCube.partitioner.isDefined && rightCube.partitioner.isDefined && leftCube.partitioner.get.isInstanceOf[SpacePartitioner[_]] && rightCube.partitioner.get.isInstanceOf[SpacePartitioner[_]]) {
-      val leftPart = leftCube.partitioner.get.asInstanceOf[SpacePartitioner[K]]
-      val rightPart = rightCube.partitioner.get.asInstanceOf[SpacePartitioner[K]]
-      logger.info(s"Merging cubes with spatial indices: ${leftPart.index} - ${rightPart.index}")
-      if(leftPart.index.isInstanceOf[SparseSpaceTimePartitioner] &&
-        rightPart.index.isInstanceOf[SparseSpaceTimePartitioner] &&
-        leftPart.index.asInstanceOf[SparseSpaceTimePartitioner].hasSameIndexReduction(rightPart.index.asInstanceOf[SparseSpaceTimePartitioner])) {
-        val newIndices: Array[BigInt] = (leftPart.index.asInstanceOf[SparseSpaceTimePartitioner].indices ++ rightPart.index.asInstanceOf[SparseSpaceTimePartitioner].indices).distinct.sorted
-        implicit val newIndex: PartitionerIndex[K] = new SparseSpaceTimePartitioner(newIndices,leftPart.index.asInstanceOf[SparseSpaceTimePartitioner].indexReduction).asInstanceOf[PartitionerIndex[K]]
-        SpacePartitioner[K](kb)(implicitly,implicitly,newIndex)
-      }else if(leftPart.index == rightPart.index && leftPart.index.isInstanceOf[SparseSpaceOnlyPartitioner]) {
-        val newIndices: Array[BigInt] = (leftPart.index.asInstanceOf[SparseSpaceOnlyPartitioner].indices ++ rightPart.index.asInstanceOf[SparseSpaceOnlyPartitioner].indices).distinct.sorted
-        implicit val newIndex: PartitionerIndex[K] = new SparseSpaceOnlyPartitioner(newIndices,leftPart.index.asInstanceOf[SparseSpaceOnlyPartitioner].indexReduction).asInstanceOf[PartitionerIndex[K]]
-        SpacePartitioner[K](kb)(implicitly,implicitly,newIndex)
-      }
-      else if(leftPart.index == rightPart.index && (leftPart.index == ByTileSpatialPartitioner || leftPart.index.isInstanceOf[ByTileSpacetimePartitioner])) {
-        leftPart
-      }
-      else if( rightPart.index.isInstanceOf[ByTileSpacetimePartitioner] && leftPart.index.isInstanceOf[ByTileSpacetimePartitioner]) {
-        val rightKeys = rightPart.index.asInstanceOf[SpatialKeysProvider].spatialKeys
-        val leftKeys = leftPart.index.asInstanceOf[SpatialKeysProvider].spatialKeys
-        if(rightKeys.isDefined && leftKeys.isDefined) {
-          val newIndex: PartitionerIndex[K] = new ByTileSpacetimePartitioner(Some((rightKeys.get ++ leftKeys.get).distinct.sorted)).asInstanceOf[PartitionerIndex[K]]
-          SpacePartitioner[K](kb)(implicitly,implicitly,newIndex)
-        }else{
-          val newIndex: PartitionerIndex[K] = new ByTileSpacetimePartitioner().asInstanceOf[PartitionerIndex[K]]
-          SpacePartitioner[K](kb)(implicitly,implicitly,newIndex)
+    val part: SpacePartitioner[K] = (leftCube.partitioner, rightCube.partitioner) match {
+      case (Some(leftPart: SpacePartitioner[_]), Some(rightPart: SpacePartitioner[_])) =>
+        val leftTyped = leftPart.asInstanceOf[SpacePartitioner[K]]
+        val rightTyped = rightPart.asInstanceOf[SpacePartitioner[K]]
+        logger.info(s"Merging cubes with spatial indices: ${leftTyped.index} - ${rightTyped.index}")
+        (leftTyped.index, rightTyped.index) match {
+          case (leftIdx: SparseSpaceTimePartitioner, rightIdx: SparseSpaceTimePartitioner)
+              if leftIdx.hasSameIndexReduction(rightIdx) =>
+            val newIndices: Array[BigInt] = (leftIdx.indices ++ rightIdx.indices).distinct.sorted
+            implicit val newIndex: PartitionerIndex[K] = new SparseSpaceTimePartitioner(newIndices, leftIdx.indexReduction).asInstanceOf[PartitionerIndex[K]]
+            SpacePartitioner[K](kb)(implicitly, implicitly, newIndex)
+          case (leftIdx: SparseSpaceOnlyPartitioner, rightIdx: SparseSpaceOnlyPartitioner) if leftIdx == rightIdx =>
+            val newIndices: Array[BigInt] = (leftIdx.indices ++ rightIdx.indices).distinct.sorted
+            implicit val newIndex: PartitionerIndex[K] = new SparseSpaceOnlyPartitioner(newIndices, leftIdx.indexReduction).asInstanceOf[PartitionerIndex[K]]
+            SpacePartitioner[K](kb)(implicitly, implicitly, newIndex)
+          case (ByTileSpatialPartitioner, ByTileSpatialPartitioner) =>
+            leftTyped
+          case (leftIdx: ByTileSpacetimePartitioner, rightIdx: ByTileSpacetimePartitioner) if leftIdx == rightIdx =>
+            leftTyped
+          case (leftIdx: ByTileSpacetimePartitioner, rightIdx: ByTileSpacetimePartitioner) =>
+            val newIndex: PartitionerIndex[K] = (leftIdx.spatialKeys, rightIdx.spatialKeys) match {
+              case (Some(leftKeys), Some(rightKeys)) =>
+                new ByTileSpacetimePartitioner(Some((rightKeys ++ leftKeys).distinct.sorted)).asInstanceOf[PartitionerIndex[K]]
+              case _ =>
+                new ByTileSpacetimePartitioner().asInstanceOf[PartitionerIndex[K]]
+            }
+            SpacePartitioner[K](kb)(implicitly, implicitly, newIndex)
+          case (leftIdx: ConfigurableSpaceTimePartitioner, rightIdx) if leftIdx == rightIdx =>
+            leftTyped
+          case (leftIdx: ConfigurableSpatialPartitionerReduceZ, rightIdx) if leftIdx == rightIdx =>
+            logger.info(s"Using ConfigurableSpatialPartitionerReduceZ with indexReduction: ${leftIdx.indexReduction}")
+            leftTyped
+          case (leftIdx: SparseSpatialPartitioner, rightIdx: SparseSpatialPartitioner) if leftIdx == rightIdx =>
+            val newIndices: Array[BigInt] = (leftIdx.indices ++ rightIdx.indices).distinct.sorted
+            implicit val newIndex: PartitionerIndex[K] = new SparseSpatialPartitioner(newIndices, leftIdx.indexReduction).asInstanceOf[PartitionerIndex[K]]
+            SpacePartitioner[K](kb)(implicitly, implicitly, newIndex)
+          case _ =>
+            SpacePartitioner[K](kb)
         }
-      }
-      else if(leftPart.index == rightPart.index && leftPart.index.isInstanceOf[ConfigurableSpaceTimePartitioner] ) {
-        leftPart
-      }
-      else if(leftPart.index == rightPart.index && leftPart.index.isInstanceOf[ConfigurableSpatialPartitionerReduceZ] ) {
-        val indexReduction: Int = leftPart.index.asInstanceOf[ConfigurableSpatialPartitionerReduceZ].indexReduction
-        logger.info(s"Using ConfigurableSpatialPartitionerReduceZ with indexReduction: ${indexReduction}")
-        leftPart
-      }
-      else if(leftPart.index == rightPart.index  && leftPart.index.isInstanceOf[SparseSpatialPartitioner] ) {
-        val newIndices: Array[BigInt] = (leftPart.index.asInstanceOf[SparseSpatialPartitioner].indices ++ rightPart.index.asInstanceOf[SparseSpatialPartitioner].indices).distinct.sorted
-        implicit val newIndex: PartitionerIndex[K] = new SparseSpatialPartitioner(newIndices,leftPart.index.asInstanceOf[SparseSpatialPartitioner].indexReduction).asInstanceOf[PartitionerIndex[K]]
-        SpacePartitioner[K](kb)(implicitly,implicitly,newIndex)
-      }
-      else{
-        SpacePartitioner[K](kb)
-      }
-    } else {
+      case _ =>
       // At least one partitioner is undefined.
       logger.info(s"Merging cubes with partitioners: ${leftCube.partitioner} - ${rightCube.partitioner} - many band case detected: $manyBands")
       if(manyBands) {
@@ -1000,30 +994,31 @@ class OpenEOProcesses extends Serializable {
     index
   }
 
-  def maybeBandCount[K](cube: RDD[(K, MultibandTile)]): Option[Int] = {
-    if (cube.isInstanceOf[OpenEORasterCube[K]] && cube.asInstanceOf[OpenEORasterCube[K]].openEOMetadata.bandCount > 0) {
-      val count = cube.asInstanceOf[OpenEORasterCube[K]].openEOMetadata.bandCount
+  def maybeBandCount[K](cube: RDD[(K, MultibandTile)]): Option[Int] = cube match {
+    case openEOCube: OpenEORasterCube[_] if openEOCube.openEOMetadata.bandCount > 0 =>
+      val count = openEOCube.openEOMetadata.bandCount
       logger.info(s"Computed band count ${count} from metadata of ${cube}")
-      return Some(count)
-    }else{
-      return None
-    }
+      Some(count)
+    case _ =>
+      None
   }
 
-
-
-  def maybeCellType[K](cube: RDD[(K, MultibandTile)]): Option[CellType] = {
-    if (cube.isInstanceOf[Metadata[_]]) {
-      return Some(cube.asInstanceOf[MultibandTileLayerRDD[K]].metadata.cellType)
-    }
-    return None
+  def maybeCellType[K](cube: RDD[(K, MultibandTile)]): Option[CellType] = cube match {
+    case withMeta: Metadata[_] =>
+      withMeta.metadata match {
+        case tlm: TileLayerMetadata[_] => Some(tlm.cellType)
+        case _ => None
+      }
+    case _ => None
   }
 
-  def maybeTileSize[K](cube: RDD[(K, MultibandTile)]): Option[Int] = {
-    if (cube.isInstanceOf[Metadata[_]]) {
-      return Some(cube.asInstanceOf[MultibandTileLayerRDD[K]].metadata.tileLayout.tileSize)
-    }
-    return None
+  def maybeTileSize[K](cube: RDD[(K, MultibandTile)]): Option[Int] = cube match {
+    case withMeta: Metadata[_] =>
+      withMeta.metadata match {
+        case tlm: TileLayerMetadata[_] => Some(tlm.tileLayout.tileSize)
+        case _ => None
+      }
+    case _ => None
   }
 
   /**
@@ -1097,10 +1092,11 @@ class OpenEOProcesses extends Serializable {
     val newBounds = KeyBounds(res, data.metadata.bounds.get.maxKey)
     logger.info("Keybounds after preemptive filtering: " + newBounds)
     val result = ContextRDD(filtered, data.metadata.copy(bounds = newBounds))
-    if (data.isInstanceOf[OpenEORasterCube[K]]) {
-      new OpenEORasterCube[K](result, result.metadata, data.asInstanceOf[OpenEORasterCube[K]].openEOMetadata)
-    } else {
-      result
+    data match {
+      case openEOCube: OpenEORasterCube[_] =>
+        new OpenEORasterCube[K](result, result.metadata, openEOCube.openEOMetadata)
+      case _ =>
+        result
     }
   }
 
@@ -1125,26 +1121,27 @@ class OpenEOProcesses extends Serializable {
   }
 
   def constructCompatibleTargetPartitioner(dataPartitioner: Option[Partitioner], partitionerTarget: Option[Partitioner], dataMetadata: TileLayerMetadata[SpaceTimeKey], targetMetadata: TileLayerMetadata[SpaceTimeKey]): Option[Partitioner] = {
-    if(partitionerTarget.isDefined && partitionerTarget.get.isInstanceOf[SpacePartitioner[_]]) {
-      val index = partitionerTarget.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
-      val theIndex = index match {
-        case partitioner: SparseSpaceTimePartitioner =>
-          dataPartitioner match {
-            case Some(dataPartitioner: SpacePartitioner[_]) =>
-              dataPartitioner.index match {
-                case dataIndex:SparseSpaceTimePartitioner => {
-                  transformSparseSpaceTimePartition(dataIndex.theKeys,dataMetadata,targetMetadata,partitioner.indexReduction).getOrElse(new ConfigurableSpaceTimePartitioner(partitioner.indexReduction))
+    partitionerTarget match {
+      case Some(targetPart: SpacePartitioner[_]) =>
+        val index = targetPart.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
+        val theIndex = index match {
+          case partitioner: SparseSpaceTimePartitioner =>
+            dataPartitioner match {
+              case Some(dataPart: SpacePartitioner[_]) =>
+                dataPart.index match {
+                  case dataIndex: SparseSpaceTimePartitioner =>
+                    transformSparseSpaceTimePartition(dataIndex.theKeys, dataMetadata, targetMetadata, partitioner.indexReduction)
+                      .getOrElse(new ConfigurableSpaceTimePartitioner(partitioner.indexReduction))
+                  case _ => new ConfigurableSpaceTimePartitioner(partitioner.indexReduction)
                 }
-                case _ => new ConfigurableSpaceTimePartitioner(partitioner.indexReduction)
-              }
-            case _ => new ConfigurableSpaceTimePartitioner(partitioner.indexReduction)
-          }
-        case _ =>
-          index
-      }
-      Some(SpacePartitioner[SpaceTimeKey](targetMetadata.bounds)(implicitly,implicitly,theIndex))
-    }else{
-      partitionerTarget
+              case _ => new ConfigurableSpaceTimePartitioner(partitioner.indexReduction)
+            }
+          case _ =>
+            index
+        }
+        Some(SpacePartitioner[SpaceTimeKey](targetMetadata.bounds)(implicitly, implicitly, theIndex))
+      case _ =>
+        partitionerTarget
     }
   }
 

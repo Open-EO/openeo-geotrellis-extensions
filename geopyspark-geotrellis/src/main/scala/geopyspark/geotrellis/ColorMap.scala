@@ -7,15 +7,10 @@ import scala.jdk.CollectionConverters._
 
 object ColorMapUtils {
 
-  def importInt(x: Any): Int = {
-    if (x.isInstanceOf[Int])
-      x.asInstanceOf[Int]
-    else {
-      if (x.isInstanceOf[Long])
-        x.asInstanceOf[Long].toInt
-      else
-        throw new IllegalArgumentException("Expected integral numerical argument")
-    }
+  def importInt(x: Any): Int = x match {
+    case i: Int => i
+    case l: Long => l.toInt
+    case _ => throw new IllegalArgumentException("Expected integral numerical argument")
   }
 
   def fromMap(

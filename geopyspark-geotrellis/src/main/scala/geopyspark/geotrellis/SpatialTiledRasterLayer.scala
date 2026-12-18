@@ -711,10 +711,10 @@ object SpatialTiledRasterLayer {
 
     val keys = for (r <- rmin to rmax; c <- cmin to cmax) yield SpatialKey(c, r)
 
-    val pts =
-      if (geom.isInstanceOf[MultiPoint]) {
-        geom.asInstanceOf[MultiPoint].points.map(_.getCoordinate)
-      } else {
+    val pts = geom match {
+      case mp: MultiPoint =>
+        mp.points.map(_.getCoordinate)
+      case _ =>
         val coords = collection.mutable.ListBuffer.empty[Coordinate]
 
         def createPoints(sk: SpatialKey) = {

@@ -60,15 +60,16 @@ class AggregatePolygonProcess {
       }
 
     if (exceeds && splitPolygons.isDefined) {
-      if(!datacube.partitioner.isEmpty && datacube.partitioner.get.isInstanceOf[SpacePartitioner[_]]) {
-        println("Large number of pixels requested, we can use an optimized implementation.")
-        //Use optimized implementation for space partitioner
-        sc.setJobDescription("Avg timeseries: " + polygons.length + " from: " + startDate + " to: " + endDate + " using SpacePartitioner")
-        computeMultibandCollectionTimeSeries(datacube, splitPolygons.get, crs, startDate, endDate, statisticsCallback, sc, cancellationContext)
-      } else{
-        println("Large numbers of pixels found, we will run one job per date, that computes aggregate values for all polygons.")
-        sc.setJobDescription("Avg timeseries: " + polygons.length + " from: " + startDate + " to: " + endDate + " using one Spark job per date!")
-        org.openeo.geotrellis.aggregate_polygon.intern.computeMultibandCollectionTimeSeries(datacube, splitPolygons.get, crs, startDate, endDate, statisticsCallback, cancellationContext, sc)
+      datacube.partitioner match {
+        case Some(_: SpacePartitioner[_]) =>
+          println("Large number of pixels requested, we can use an optimized implementation.")
+          //Use optimized implementation for space partitioner
+          sc.setJobDescription("Avg timeseries: " + polygons.length + " from: " + startDate + " to: " + endDate + " using SpacePartitioner")
+          computeMultibandCollectionTimeSeries(datacube, splitPolygons.get, crs, startDate, endDate, statisticsCallback, sc, cancellationContext)
+        case _ =>
+          println("Large numbers of pixels found, we will run one job per date, that computes aggregate values for all polygons.")
+          sc.setJobDescription("Avg timeseries: " + polygons.length + " from: " + startDate + " to: " + endDate + " using one Spark job per date!")
+          org.openeo.geotrellis.aggregate_polygon.intern.computeMultibandCollectionTimeSeries(datacube, splitPolygons.get, crs, startDate, endDate, statisticsCallback, cancellationContext, sc)
       }
     } else {
       println("The number of pixels in your request is below the threshold, we'll compute the timeseries for each polygon separately.")
