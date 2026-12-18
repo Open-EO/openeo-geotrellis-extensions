@@ -37,12 +37,10 @@ class SparkAggregateScriptBuilder {
   }
 
   def constantArguments(args: java.util.Map[String,Object]): Unit = {
-    for (elem <- args.asScala) {
-      if(elem._2.isInstanceOf[Number]){
-        constantArgument(elem._1,elem._2.asInstanceOf[Number])
-      }else if(elem._2.isInstanceOf[Boolean]){
-        constantArgument(elem._1,elem._2.asInstanceOf[Boolean])
-      }
+    args.asScala.foreach {
+      case (name, value: Number) => constantArgument(name, value)
+      case (name, value: java.lang.Boolean) => constantArgument(name, value)
+      case _ =>
     }
   }
 

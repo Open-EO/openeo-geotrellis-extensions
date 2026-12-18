@@ -16,8 +16,11 @@ class SpatialToSpacetimeJoinRdd[T : ClassTag](spacetimeRDD: MultibandTileLayerRD
 
   val index: Option[PartitionerIndex[SpaceTimeKey]] = DatacubeSupport.maybePartitionerIndex(spacetimeRDD)
   var indexReduction: Int = SpaceTimeByMonthPartitioner.DEFAULT_INDEX_REDUCTION
-  val spatiallyPartitionedRdd: MultibandTileLayerRDD[SpaceTimeKey] =  {
-    if(index.isEmpty || !index.get.isInstanceOf[ConfigurableSpaceTimePartitioner] ){
+  val spatiallyPartitionedRdd: MultibandTileLayerRDD[SpaceTimeKey] = index match {
+    case Some(configurable: ConfigurableSpaceTimePartitioner) =>
+      indexReduction = configurable.indexReduction
+      spacetimeRDD
+    case _ =>
       // Note: SpacePartitioner is a case class whose equality (used by RDD.partitionBy to decide
       // whether a shuffle can be skipped) only considers `bounds`, not `index` (which lives in a
       // separate implicit parameter list). So a plain `rdd.partitionBy(newPartitioner)` would be a
@@ -26,11 +29,6 @@ class SpatialToSpacetimeJoinRdd[T : ClassTag](spacetimeRDD: MultibandTileLayerRD
       // `hasSameIndex` and forces a real shuffle (ShuffledRDD) when they differ.
       val newPartitioner = SpacePartitioner[SpaceTimeKey](spacetimeRDD.metadata.bounds.get)(SpaceTimeKey.Boundable, ClassTag(classOf[SpaceTimeKey]), new ConfigurableSpaceTimePartitioner)
       ContextRDD(newPartitioner(spacetimeRDD), spacetimeRDD.metadata)
-    }else{
-
-      indexReduction = index.get.asInstanceOf[ConfigurableSpaceTimePartitioner].indexReduction
-      spacetimeRDD
-    }
   }
 
 

@@ -23,7 +23,7 @@ case class ProjectedPolygons(geometries: Array[Geometry], crs: CRS) {
 
   }
 
-  def polygons: Array[MultiPolygon] = geometries.filter(_.isInstanceOf[MultiPolygon]).map(_.asInstanceOf[MultiPolygon])
+  def polygons: Array[MultiPolygon] = geometries.collect { case mp: MultiPolygon => mp }
 
   def getFlatMultiPolygon: MultiPolygon = {
     MultiPolygon(geometries.flatMap {

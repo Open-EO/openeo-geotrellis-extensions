@@ -385,12 +385,10 @@ object DatacubeSupport {
     (indexReduction, indices.sorted)
   }
 
-  def maybeBandLabels[K](cube: RDD[(K, MultibandTile)]): Option[Seq[String]] = {
-    if (cube.isInstanceOf[OpenEORasterCube[K]] && cube.asInstanceOf[OpenEORasterCube[K]].openEOMetadata.bandCount > 0) {
-      val labels = cube.asInstanceOf[OpenEORasterCube[K]].openEOMetadata.bands
-      return Some(labels)
-    } else {
-      return None
-    }
+  def maybeBandLabels[K](cube: RDD[(K, MultibandTile)]): Option[Seq[String]] = cube match {
+    case openEOCube: OpenEORasterCube[_] if openEOCube.openEOMetadata.bandCount > 0 =>
+      Some(openEOCube.openEOMetadata.bands)
+    case _ =>
+      None
   }
 }

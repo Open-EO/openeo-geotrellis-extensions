@@ -107,19 +107,13 @@ object RasterRegionReproject {
         val scanline = LineString(destRasterExtent.gridToMap(0, i), destRasterExtent.gridToMap(destRasterExtent.cols - 1, i))
         val chunks: Array[_ <: Geometry] = (scanline & destRegion).toGeometry() match {
           case None => Array.empty[Geometry]
-          case Some(g) =>
-            if (g.isInstanceOf[GeometryCollection])
-              g.asInstanceOf[GeometryCollection].geometries.toArray
-            else if (g.isInstanceOf[LineString])
-              Array(g.asInstanceOf[LineString])
-            else if (g.isInstanceOf[Point])
-              Array(g.asInstanceOf[Point])
-            else if (g.isInstanceOf[MultiLineString])
-              g.asInstanceOf[MultiLineString].lines
-            else if (g.isInstanceOf[MultiPoint])
-              g.asInstanceOf[MultiPoint].points
-            else
-              throw new IllegalStateException("Line/polygon intersection may only produce a set of Lines and Points")
+          case Some(ml: MultiLineString) => ml.lines
+          case Some(mp: MultiPoint) => mp.points
+          case Some(gc: GeometryCollection) => gc.geometries.toArray
+          case Some(ls: LineString) => Array(ls)
+          case Some(pt: Point) => Array(pt)
+          case Some(_) =>
+            throw new IllegalStateException("Line/polygon intersection may only produce a set of Lines and Points")
         }
 
         (for (chunk <- chunks) yield {
