@@ -78,14 +78,14 @@ object OpenEOProcessScriptBuilder{
    * @param g
    * @return
    */
-  private def composeFunctions(f: Seq[Tile] => Seq[Tile], g: Option[OpenEOProcess]): OpenEOProcess = {
-    if (g.isDefined && g.get != null) {
+  private def composeFunctions(f: Seq[Tile] => Seq[Tile], g: Option[OpenEOProcess]): OpenEOProcess = g match {
+    case Some(inner) if inner != null =>
       def composed(context: Map[String, Any])(tiles: Seq[Tile]): Seq[Tile] = {
-        f(g.get(context)(tiles))
+        f(inner(context)(tiles))
       }
 
       composed
-    } else
+    case _ =>
       wrapSimpleProcess(f)
   }
 
@@ -582,18 +582,18 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
   }
 
   private def parseDataTypeMode(dataTypeMode: Option[String], argToPreserve: String): Unit = {
-    resultingDataType =
-      if (dataTypeMode == PRESERVE_DATATYPE_MODE) {
+    resultingDataType = dataTypeMode match {
+      case mode if mode == PRESERVE_DATATYPE_MODE =>
         typeOrElse(argToPreserve, FloatConstantNoDataCellType)
-      } else if (dataTypeMode.isDefined) {
+      case Some(name) =>
         try {
-          CellType.fromName(dataTypeMode.get)
+          CellType.fromName(name)
         } catch {
-          case e: IllegalArgumentException => FloatConstantNoDataCellType
+          case _: IllegalArgumentException => FloatConstantNoDataCellType
         }
-      } else {
+      case None =>
         FloatConstantNoDataCellType
-      }
+    }
   }
 
   private def getProcessArg(name:String):OpenEOProcess = {
@@ -700,7 +700,7 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
     val listFunction: Option[OpenEOProcess] = storedArgs.get(listArgName).asInstanceOf[Option[OpenEOProcess]]
     parseDataTypeMode(dataTypeMode, listArgName)
     (context: Map[String,Any]) => (tiles: Seq[Tile]) => {
-      val mapTiles = if (mapFunction.isDefined) mapFunction.get(context)(tiles) else tiles
+      val mapTiles = mapFunction.map(_(context)(tiles)).getOrElse(tiles)
       composeFunctions((tiles: Seq[Tile]) => operator(tiles), listFunction)(context)(mapTiles)
     }
   }
@@ -1343,12 +1343,7 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
       Option.empty
     }
 
-    resultingDataType =
-      if(targetType.isDefined) {
-        targetType.get
-      }else{
-        FloatConstantNoDataCellType
-      }
+    resultingDataType = targetType.getOrElse(FloatConstantNoDataCellType)
 
 
     val scaleFunction = (context: Map[String,Any]) => (tiles:Seq[Tile]) =>{
@@ -1362,10 +1357,9 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
           p
         }
       }))
-      if(targetType.isDefined) {
-        normalizedTiles.map(t=>safeConvert(t,targetType.get))
-      }else{
-        normalizedTiles
+      targetType match {
+        case Some(cellType) => normalizedTiles.map(t => safeConvert(t, cellType))
+        case None => normalizedTiles
       }
     }
     scaleFunction

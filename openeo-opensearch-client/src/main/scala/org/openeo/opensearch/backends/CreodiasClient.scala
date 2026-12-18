@@ -164,34 +164,30 @@ class CreodiasClient(val endpoint: URL = new URI("https://catalogue.dataspace.co
       throw new IllegalArgumentException("When sorted == false, it is undeterministic to request later pages")
     }
 
-    val cloudCover = attributeValues.get("eo:cloud_cover")
-    if(cloudCover.isDefined) {
-      getProducts = getProducts.param("cloudCover",s"[0,${cloudCover.get.toString.toDouble.toInt}]")
+    attributeValues.get("eo:cloud_cover").foreach { cloudCover =>
+      getProducts = getProducts.param("cloudCover", s"[0,${cloudCover.toString.toDouble.toInt}]")
     }
 
-    if(!processingLevel.isEmpty) {
+    if (!processingLevel.isEmpty) {
       getProducts = getProducts.param("processingLevel", processingLevel)
     }
 
-    val orbitdirection = attributeValues.get("orbitDirection").orElse(attributeValues.get("sat:orbit_state"))
-    if(orbitdirection.isDefined) {
-      getProducts = getProducts.param("orbitDirection",orbitdirection.get.toString.toLowerCase)
+    attributeValues.get("orbitDirection").orElse(attributeValues.get("sat:orbit_state")).foreach { orbitDirection =>
+      getProducts = getProducts.param("orbitDirection", orbitDirection.toString.toLowerCase)
     }
 
-    val relativeOrbit = attributeValues.get("sat:relative_orbit")
-    if(relativeOrbit.isDefined) {
-      getProducts = getProducts.param("relativeOrbitNumber",s"${relativeOrbit.get.toString}")
+    attributeValues.get("sat:relative_orbit").foreach { relativeOrbit =>
+      getProducts = getProducts.param("relativeOrbitNumber", s"${relativeOrbit.toString}")
     }
 
-    val platform = attributeValues.get("platform")
-    if(platform.isDefined) {
-      getProducts = getProducts.param("platform",platform.get.toString)
+    attributeValues.get("platform").foreach { platform =>
+      getProducts = getProducts.param("platform", platform.toString)
     }
 
-    if (dateRange.isDefined) {
+    dateRange.foreach { case (start, end) =>
       getProducts = getProducts
-        .param("startDate", dateRange.get._1 format ISO_INSTANT)
-        .param("completionDate", dateRange.get._2 format ISO_INSTANT)
+        .param("startDate", start format ISO_INSTANT)
+        .param("completionDate", end format ISO_INSTANT)
     }
 
     val tileIdValue = attributeValues.get("tileId")
@@ -212,9 +208,8 @@ class CreodiasClient(val endpoint: URL = new URI("https://catalogue.dataspace.co
       url.searchParams.forEach((value,key)=>str+=`  .param("${key}", "${value}")\n`)
       console.log(str)
      */
-    val processingBaseline = attributeValues.get("processingBaseline")
-    if (processingBaseline.isDefined) {
-      getProducts = getProducts.param("processingBaseline", processingBaseline.get.toString)
+    attributeValues.get("processingBaseline").foreach { processingBaseline =>
+      getProducts = getProducts.param("processingBaseline", processingBaseline.toString)
     }
 
     val json = execute(getProducts)
