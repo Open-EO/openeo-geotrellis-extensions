@@ -49,7 +49,7 @@ class Sentinel2RadiometryPyramidFactoryTest {
         .map { case (_, layer) => layer }
         .get.cache()
 
-      assertTrue(baseLayer.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]])
+      assertTrue(baseLayer.partitioner.get.isInstanceOf[SpacePartitioner[_]])
       println(s"got ${baseLayer.count()} tiles")
 
       val timestamps = baseLayer.keys

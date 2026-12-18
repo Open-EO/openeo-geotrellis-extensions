@@ -61,7 +61,7 @@ class ElasticsearchTilingGridRepository(elasticsearchUri: String) {
 
     try {
       val resp = client.execute {
-        get(tileId).from(tilingGridIndex)
+        get(tilingGridIndex, tileId)
       }.await
 
       resp.result

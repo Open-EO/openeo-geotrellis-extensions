@@ -133,12 +133,12 @@ class AtmosphericCorrection extends Serializable {
 
                 if (appendDebugBands)
                   MultibandTile(result.bands ++ Vector(
-                    safeConvert(szaTile*100,multibandtile._2.cellType).toArrayTile,
-                    safeConvert(vzaTile*100,multibandtile._2.cellType).toArrayTile,
-                    safeConvert(raaTile*100,multibandtile._2.cellType).toArrayTile,
-                    safeConvert(demTile*100, multibandtile._2.cellType).toArrayTile,
-                    safeConvert(aotTile*100,multibandtile._2.cellType).toArrayTile,
-                    safeConvert(cwvTile*100,multibandtile._2.cellType).toArrayTile
+                    safeConvert(szaTile*100,multibandtile._2.cellType).toArrayTile(),
+                    safeConvert(vzaTile*100,multibandtile._2.cellType).toArrayTile(),
+                    safeConvert(raaTile*100,multibandtile._2.cellType).toArrayTile(),
+                    safeConvert(demTile*100, multibandtile._2.cellType).toArrayTile(),
+                    safeConvert(aotTile*100,multibandtile._2.cellType).toArrayTile(),
+                    safeConvert(cwvTile*100,multibandtile._2.cellType).toArrayTile()
                   ))
                 else 
                   result

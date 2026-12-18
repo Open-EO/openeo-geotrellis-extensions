@@ -174,7 +174,7 @@ class ProjectedRasterLayer(val rdd: RDD[(ProjectedExtent, MultibandTile)]) exten
   }
 
   def collectKeys(): java.util.ArrayList[Array[Byte]] =
-    PythonTranslator.toPython[ProjectedExtent, ProtoProjectedExtent](rdd.keys.collect)
+    PythonTranslator.toPython[ProjectedExtent, ProtoProjectedExtent](rdd.keys.collect().toIndexedSeq)
 }
 
 

@@ -85,7 +85,7 @@ case class RasterTileLoader() {
 
 
   def readMultibandTileLayer(rasterSources: RDD[LayoutTileSource[SpaceTimeKey]], metadata: TileLayerMetadata[SpaceTimeKey], polygons: Array[MultiPolygon], polygons_crs: CRS, sc: SparkContext, cloudFilterStrategy: CloudFilterStrategy = NoCloudFilterStrategy, useSparsePartitioner: Boolean = true, datacubeParams: Option[DataCubeParameters] = None): RDD[(SpaceTimeKey, MultibandTile)] with Metadata[TileLayerMetadata[SpaceTimeKey]] = {
-    val polygonsRDD = sc.parallelize(polygons).map {
+    val polygonsRDD = sc.parallelize(polygons.toIndexedSeq).map {
       _.reproject(polygons_crs, metadata.crs)
     }
     // The requested polygons dictate which SpatialKeys will be read from the source files/streams.

@@ -11,7 +11,7 @@ import java.nio.file.{Files, Path, Paths}
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
 import java.util
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 // TODO: rename this
 abstract class AbstractInitialCacheOperation[C <: CacheEntry] {
@@ -135,6 +135,7 @@ abstract class AbstractInitialCacheOperation[C <: CacheEntry] {
 
     val missingMultibandTiles = tiles
       .groupBy { case (GridTile(tileId, _), date, _) => (tileId, date) }
+      .view
       .mapValues { cacheKeys =>
         val (GridTile(_, geometry), _, _) = cacheKeys.head // same tile ID so same geometry
         val bandNames = cacheKeys.map { case (_, _, bandName) => bandName }.toSet

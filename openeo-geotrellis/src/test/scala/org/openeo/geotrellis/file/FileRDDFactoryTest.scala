@@ -20,11 +20,11 @@ import org.openeo.geotrellis.{OpenEOProcessScriptBuilder, ProjectedPolygons}
 import org.openeo.geotrelliscommon.DataCubeParameters
 import org.openeo.opensearch.OpenSearchClient
 
-import java.net.URL
+import java.net.URI
 import java.time.{Instant, LocalDate, ZonedDateTime}
 import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
 import java.time.ZoneOffset.UTC
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 object FileRDDFactoryTest {
   private var sc: SparkContext = _
@@ -42,7 +42,7 @@ class FileRDDFactoryTest extends RasterMatchers {
   @Disabled("deprecated opensearch")
   @Test
   def loadSpatialFeatureJsonRDDTest(): Unit = {
-    val client = OpenSearchClient(new URL("https://catalogue.dataspace.copernicus.eu/resto"))
+    val client = OpenSearchClient(URI.create("https://catalogue.dataspace.copernicus.eu/resto").toURL)
     val attributeValues = Map[String, Any](("processingLevel", "LEVEL1"), ("productType", "IW_GRDH_1S-COG")).asJava
     val file_rdd_factory = new FileRDDFactory(client, "Sentinel1", attributeValues, "unknown-job", CellSize(10, 10))
     val from_date = "2022-12-01T00:00:00+00:00"
@@ -91,7 +91,7 @@ class FileRDDFactoryTest extends RasterMatchers {
   @ValueSource(strings = Array("2022-06-18T00:00:00+00:00", "2022-06-19T00:00:00+00:00"))
   def testUpperTemporalBound(until_datetime: String): Unit = {
     // TODO: replace with FixedFeaturesOpenSearchClient?
-    val openSearchClient = OpenSearchClient(new URL("https://catalogue.dataspace.copernicus.eu/resto"))
+    val openSearchClient = OpenSearchClient(URI.create("https://catalogue.dataspace.copernicus.eu/resto").toURL)
     val attributeValues = Map[String, Any]("productType" -> "SY_2_SYN___").asJava
     val fileRddFactory = new FileRDDFactory(
       openSearchClient,

@@ -21,6 +21,6 @@ object IntArrayTileWrapper extends Wrapper2[Tile, ProtoTile] {
       IntArrayTile(Array[Int](0, 0, 1, 1), 2, 2),
       IntArrayTile(Array[Int](1, 2, 3, 4), 2, 2),
       IntArrayTile(Array[Int](5, 6, 7, 8), 2, 2))
-    sc.parallelize(arr)
+    sc.parallelize(arr.toIndexedSeq)
   }
 }

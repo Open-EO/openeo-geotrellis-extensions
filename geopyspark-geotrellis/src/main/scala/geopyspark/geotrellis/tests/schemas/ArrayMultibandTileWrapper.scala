@@ -24,6 +24,6 @@ object ArrayMultibandTileWrapper extends Wrapper2[MultibandTile, ProtoMultibandT
       ArrayMultibandTile(tile, tile, tile),
       ArrayMultibandTile(tile, tile, tile))
 
-    sc.parallelize(multi)
+    sc.parallelize(multi.toIndexedSeq)
   }
 }

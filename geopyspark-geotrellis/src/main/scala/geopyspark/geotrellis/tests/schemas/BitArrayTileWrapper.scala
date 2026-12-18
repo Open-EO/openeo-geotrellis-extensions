@@ -22,6 +22,6 @@ object BitArrayTileWrapper extends Wrapper2[Tile, ProtoTile] {
       BitArrayTile(Array[Byte](0), 1, 1),
       BitArrayTile(Array[Byte](1), 1, 1),
       BitArrayTile(Array[Byte](0), 1, 1))
-    sc.parallelize(arr)
+    sc.parallelize(arr.toIndexedSeq)
   }
 }

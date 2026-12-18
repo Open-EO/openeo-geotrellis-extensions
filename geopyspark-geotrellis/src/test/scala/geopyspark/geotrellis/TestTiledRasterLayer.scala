@@ -44,7 +44,7 @@ class TestTiledRasterLayer{
     spatialWithTemp.rdd.map(p => {
       assert(p._1.isInstanceOf[SpaceTimeKey])
       assertEquals(tempKey,p._1.temporalKey)
-    }).collect
+    }).collect()
     val boundsWithTemp = KeyBounds[SpaceTimeKey](SpaceTimeKey(bounds.minKey.spatialKey,tempKey),SpaceTimeKey(bounds.maxKey.spatialKey,tempKey))
     val metadataWithTemp = rdd.metadata.copy(bounds = boundsWithTemp)
     assertEquals(metadataWithTemp,spatialWithTemp.rdd.metadata)

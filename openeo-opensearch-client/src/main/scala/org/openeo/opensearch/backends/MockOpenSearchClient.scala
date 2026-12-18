@@ -10,11 +10,11 @@ object MockOpenSearchClient {
 
   def apply(featuresString: String, isUTM: Boolean = true, dedup: Boolean = false, deduplicationPropertyJsonPath: String = "properties.published"): MockOpenSearchClient = {
     val features = FeatureCollection.parse(featuresString, isUTM = isUTM, dedup = dedup, deduplicationPropertyJsonPath = deduplicationPropertyJsonPath).features
-    new MockOpenSearchClient(features)
+    new MockOpenSearchClient(features.toIndexedSeq)
   }
 
   def apply(features: FeatureCollection): MockOpenSearchClient = {
-    new MockOpenSearchClient(features.features)
+    new MockOpenSearchClient(features.features.toIndexedSeq)
   }
 }
 

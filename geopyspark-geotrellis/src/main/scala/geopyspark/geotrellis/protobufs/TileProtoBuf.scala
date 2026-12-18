@@ -102,6 +102,9 @@ trait TileProtoBuf {
           DoubleCells.withNoData(Some(nd.toDouble))
         case ProtoCellType(ProtoCellType.DataType.DOUBLE, nd, false, _) =>
           DoubleCells.withNoData(None)
+
+        case other =>
+          throw new IllegalArgumentException(s"Unsupported ProtoCellType: $other")
       }
     }
 
@@ -127,21 +130,21 @@ trait TileProtoBuf {
 
       protoCellType.dataType.toString match {
         case "BIT" =>
-          initialProtoTile.withUint32Cells(tile.mutable.toArray())
+          initialProtoTile.withUint32Cells(tile.mutable.toArray().toIndexedSeq)
         case "BYTE" =>
-          initialProtoTile.withSint32Cells(tile.mutable.interpretAs(ByteCellType).toArray())
+          initialProtoTile.withSint32Cells(tile.mutable.interpretAs(ByteCellType).toArray().toIndexedSeq)
         case "UBYTE" =>
-          initialProtoTile.withUint32Cells(tile.mutable.interpretAs(UByteCellType).toArray())
+          initialProtoTile.withUint32Cells(tile.mutable.interpretAs(UByteCellType).toArray().toIndexedSeq)
         case "SHORT" =>
-          initialProtoTile.withSint32Cells(tile.mutable.interpretAs(ShortCellType).toArray())
+          initialProtoTile.withSint32Cells(tile.mutable.interpretAs(ShortCellType).toArray().toIndexedSeq)
         case "USHORT" =>
-          initialProtoTile.withUint32Cells(tile.mutable.interpretAs(UShortCellType).toArray())
+          initialProtoTile.withUint32Cells(tile.mutable.interpretAs(UShortCellType).toArray().toIndexedSeq)
         case "INT" =>
-          initialProtoTile.withSint32Cells(tile.mutable.toArray())
+          initialProtoTile.withSint32Cells(tile.mutable.toArray().toIndexedSeq)
         case "FLOAT" =>
-          initialProtoTile.withFloatCells(tile.mutable.asInstanceOf[FloatArrayTile].array)
+          initialProtoTile.withFloatCells(tile.mutable.asInstanceOf[FloatArrayTile].array.toIndexedSeq)
         case "DOUBLE" =>
-          initialProtoTile.withDoubleCells(tile.mutable.asInstanceOf[DoubleArrayTile].array)
+          initialProtoTile.withDoubleCells(tile.mutable.asInstanceOf[DoubleArrayTile].array.toIndexedSeq)
       }
     }
 

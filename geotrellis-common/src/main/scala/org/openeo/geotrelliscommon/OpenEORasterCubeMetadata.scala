@@ -1,6 +1,6 @@
 package org.openeo.geotrelliscommon
 
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 object OpenEORasterCubeMetadata{
 

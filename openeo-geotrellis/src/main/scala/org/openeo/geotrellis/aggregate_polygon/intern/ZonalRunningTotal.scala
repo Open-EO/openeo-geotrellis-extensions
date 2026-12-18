@@ -42,7 +42,7 @@ object ZonalRunningTotal {
     cfor(0)(_ < rows, _ + 1) { row =>
       cfor(0)(_ < cols, _ + 1) { col =>
         val z = zones.get(col, row)
-        if(!runningTotals.contains(z)) { runningTotals(z) = Array.fill(tile.bandCount){new RunningTotal()} }
+        if(!runningTotals.contains(z)) { runningTotals(z) = Array.fill(tile.bandCount){new RunningTotal()}.toIndexedSeq }
         cfor(0)(_ < bands, _ + 1) { band =>
           val v = tile.band(band).getDouble(col, row)
           runningTotals(z)(band) += v
@@ -63,7 +63,7 @@ object ZonalRunningTotal {
     if(head.isEmpty) {
       return a
     }
-    val res: Map[Int, Seq[RunningTotal]] = a.withDefaultValue(Array.fill(head.get._2.size){new RunningTotal})
+    val res: Map[Int, Seq[RunningTotal]] = a.withDefaultValue(Array.fill(head.get._2.size){new RunningTotal}.toIndexedSeq)
     b.foldLeft(res) { case (acc: Map[Int, Seq[RunningTotal]], (zone: Int, runningTotalList: Seq[RunningTotal])) => acc + (zone -> acc(zone).zip(runningTotalList).map({ case (total_a,total_b) => total_a + total_b})) }
   }
 

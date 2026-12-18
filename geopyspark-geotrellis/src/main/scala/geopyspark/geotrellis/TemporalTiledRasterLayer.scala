@@ -36,6 +36,7 @@ import spire.syntax.cfor._
 import java.time.ZonedDateTime
 import java.util.ArrayList
 import scala.jdk.CollectionConverters._
+import scala.language.implicitConversions
 
 
 class TemporalTiledRasterLayer(
@@ -467,7 +468,7 @@ class TemporalTiledRasterLayer(
   }
 
   def collectKeys(): java.util.ArrayList[Array[Byte]] =
-    PythonTranslator.toPython[SpaceTimeKey, ProtoSpaceTimeKey](rdd.keys.collect)
+    PythonTranslator.toPython[SpaceTimeKey, ProtoSpaceTimeKey](rdd.keys.collect().toIndexedSeq)
 
   def getPointValues(
     points: java.util.Map[Long, Array[Byte]],
@@ -478,6 +479,7 @@ class TemporalTiledRasterLayer(
     val idedKeys: Map[Long, Point] =
       points
         .asScala
+        .view
         .mapValues { WKB.read(_).asInstanceOf[Point] }
         .toMap
 
@@ -612,7 +614,7 @@ class TemporalTiledRasterLayer(
           }
         }.toArray
 
-    val filteredRDD = rdd.filterByKeyBounds(timeBoundaries)
+    val filteredRDD = rdd.filterByKeyBounds(timeBoundaries.toIndexedSeq)
 
     TemporalTiledRasterLayer(zoomLevel, filteredRDD)
   }

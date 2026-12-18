@@ -81,9 +81,9 @@ class BatchJobProgressListener extends SparkListener {
     } else {
       val duration = Duration.ofMillis(taskMetrics.executorRunTime)
       val timeString = if (duration.toSeconds > 60) {
-        duration.toMinutes + " m"
+        s"${duration.toMinutes} m"
       } else {
-        duration.toMillis.toFloat / 1000.0 + " s"
+        s"${duration.toMillis.toFloat / 1000.0} s"
       }
       val megabytes = taskMetrics.shuffleWriteMetrics.bytesWritten.toFloat / (1024.0 * 1024.0)
       val name = stageCompleted.stageInfo.name
@@ -162,11 +162,11 @@ class BatchJobProgressListener extends SparkListener {
       f"${executorTime / 1000} seconds"
     }
     val timeString = if (totalDuration.toMinutes > 5) {
-      totalDuration.toMinutes + " minutes"
+      s"${totalDuration.toMinutes} minutes"
     } else if (totalDuration.toSeconds > 60) {
-      totalDuration.toMinutes + " minutes and " + (totalDuration.toSeconds - 60 * totalDuration.toMinutes) + " seconds"
+      s"${totalDuration.toMinutes} minutes and ${totalDuration.toSeconds - 60 * totalDuration.toMinutes} seconds"
     } else {
-      totalDuration.toMillis.toFloat / 1000.0 + " seconds"
+      s"${totalDuration.toMillis.toFloat / 1000.0} seconds"
     }
     logger.info(f"Total number of stages: $totalStages")
     logger.info(f"Total stage runtime: $timeString")
@@ -201,7 +201,7 @@ class BatchJobProgressListener extends SparkListener {
       while (tempDuration < totalDuration.toMillis * 0.8) {
         val stageInfo = ordered(i)._2
         val logs = stageInfo.getOrElse("logs", "") match {
-          case s: List[(String, String)] => s
+          case s: List[_] => s.asInstanceOf[List[(String, String)]]
         }
         for (log <- logs) {
           log match {

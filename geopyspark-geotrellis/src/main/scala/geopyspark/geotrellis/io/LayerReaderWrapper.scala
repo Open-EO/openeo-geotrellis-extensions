@@ -57,7 +57,7 @@ class LayerReaderWrapper(sc: SparkContext) {
         // Aim for ~16MB per partition
         val tilesPerPartition = (1 << 24) / tileBytes
         // TODO: consider temporal dimension size as well
-        val expectedTileCounts: Seq[Long] = layerQuery(layerMetadata).map(_.toGridBounds.size.toLong)
+        val expectedTileCounts: Seq[Long] = layerQuery(layerMetadata).map(_.toGridBounds().size.toLong)
         try {
           math.max(1, (expectedTileCounts.reduce( _ + _) / tilesPerPartition).toInt)
         } catch {

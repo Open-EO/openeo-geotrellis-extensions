@@ -137,7 +137,7 @@ class CubeProcessRegistryTest {
     val cube = demCube()
     val result = CubeProcessRegistry.invoke(cube, "aspect", Collections.emptyMap[String, AnyRef]())
 
-    assertTrue(result.isInstanceOf[MultibandTileLayerRDD[SpaceTimeKey]],
+    assertTrue(result.isInstanceOf[org.apache.spark.rdd.RDD[_] with geotrellis.layer.Metadata[_]],
       "invoke('aspect') result should be a MultibandTileLayerRDD")
   }
 }

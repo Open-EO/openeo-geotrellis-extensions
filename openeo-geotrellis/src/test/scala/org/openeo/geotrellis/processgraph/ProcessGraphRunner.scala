@@ -119,7 +119,7 @@ object ProcessGraphRunner {
     }
     modifiedClassPath = modifiedClassPath.filter(f => !f.startsWith("/opt"))
 
-    val classPathMappings = Stream(jarMapping, folderMapping).flatten
+    val classPathMappings = LazyList(jarMapping, folderMapping).flatten
       .filter(f => !f._1.startsWith("/opt"))
       .map { case (a, b) => f"-v $a:$b" }.mkString(" ")
 

@@ -72,7 +72,7 @@ class OpenEOProcessGraphBuilderTest {
     assertEquals(expected.cols, actual.cols)
     assertEquals(expected.rows, actual.rows)
     assertEquals(expected.cellType, actual.cellType)
-    assertArrayEquals(expected.toArray, actual.toArray)
+    assertArrayEquals(expected.toArray(), actual.toArray())
   }
 
   def fillShortArrayTile(cols: Int, rows: Int, values: Int *)= {
@@ -86,13 +86,13 @@ class OpenEOProcessGraphBuilderTest {
 
   @Test
   def testDereferenceNode(): Unit = {
-    val graphPath = IOUtils.toString(getClass.getResource("/org/openeo/geotrellis/ProcessGraphBuilderGraph.json"))
-    val expectedPath = IOUtils.toString(getClass.getResource("/org/openeo/geotrellis/ProcessGraphBuilderDereference.json"))
+    val graphPath = IOUtils.toString(getClass.getResource("/org/openeo/geotrellis/ProcessGraphBuilderGraph.json"), Charset.defaultCharset())
+    val expectedPath = IOUtils.toString(getClass.getResource("/org/openeo/geotrellis/ProcessGraphBuilderDereference.json"), Charset.defaultCharset())
     val processgraph = new ObjectMapper().readValue(graphPath, classOf[util.Map[String, Any]])
     val expected = new ObjectMapper().readValue(expectedPath, classOf[util.Map[String, Any]])
     val visitor = (new GeotrellisTileProcessGraphVisitor).create()
-    val graph = processgraph.get("process_graph") match{
-      case m:util.Map[String,Object] => m
+    val graph = processgraph.get("process_graph") match {
+      case m: util.Map[_, _] => m.asInstanceOf[util.Map[String, Object]]
     }
     val topNodeName = visitor.dereferenceFromNodeArguments(graph)
     assert(topNodeName == "divide1")
@@ -154,7 +154,7 @@ class OpenEOProcessGraphBuilderTest {
     // NoData propagation: input tiles filled entirely with NoData should yield NoData output
     val noDataIntTile = ByteArrayTile.empty(4, 4) // cells are ByteConstantNoDataCellType NoData
     val resultNoDataInt: Seq[Tile] = transformation.apply(Seq(noDataIntTile))
-    assertTrue(resultNoDataInt.head.toArray.forall(isNoData(_)), "Expected all int cells to be NoData")
+    assertTrue(resultNoDataInt.head.toArray().forall(isNoData(_)), "Expected all int cells to be NoData")
 
     val noDataDoubleTile = DoubleArrayTile.empty(4, 4) // cells are Double NaN (NoData)
     val resultNoDataDouble: Seq[Tile] = transformation.apply(Seq(noDataDoubleTile))

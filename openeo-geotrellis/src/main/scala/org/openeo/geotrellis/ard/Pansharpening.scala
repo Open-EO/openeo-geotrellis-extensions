@@ -5,7 +5,7 @@ import java.util
 import geotrellis.layer.{SpaceTimeKey, SpatialKey}
 import geotrellis.spark._
 
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 /**
  * Pansharpen process

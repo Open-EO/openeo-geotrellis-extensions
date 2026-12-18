@@ -60,7 +60,7 @@ object AggregateSpatialTest {
       val bufferedSource = Source.fromFile(path.toFile)
 
       try {
-        for (line <- bufferedSource.getLines.drop(1)) { // skip the header
+        for (line <- bufferedSource.getLines().drop(1)) { // skip the header
           val includeTrailingEmptyStrings = -1
           var columnValues = line.split(",", includeTrailingEmptyStrings).map(_.trim).toSeq
 
@@ -309,7 +309,7 @@ class AggregateSpatialTest {
         val expected = groupedStats(dateIndex)(polygonIndex)
         if(ignoreNodata.totalCount()!=0){
           val count = nd(expected(6))
-          assertEquals(count,ignoreNodata.totalCount(),0.1)
+          assertEquals(count,ignoreNodata.totalCount().toDouble,0.1)
 
           val diff = math.abs(nd(expected(2)) - ignoreNodata.mean().get)
           if( diff>2){

@@ -14,6 +14,6 @@ object Tobler {
     target: TargetCell = TargetCell.All
   ): Tile = {
     val slope = Slope(r, n, bounds, cs ,z, target)
-    6 *: (math.E **: (((slope * math.Pi / 180.0).localTan + 0.05).localAbs * (-3.5)))
+    6 *: (math.E **: (((slope * math.Pi / 180.0).localTan() + 0.05).localAbs() * (-3.5)))
   }
 }

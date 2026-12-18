@@ -480,7 +480,7 @@ class Sentinel2FileLayerProviderTest extends RasterMatchers {
     val date = ZonedDateTime.of(LocalDate.of(2020, 6, 24), MIDNIGHT, UTC)
 
     val geojson =
-      IOUtils.toString(getClass.getResource("/org/openeo/geotrellis/layers/testBlackStreak.geojson"))
+      IOUtils.toString(getClass.getResource("/org/openeo/geotrellis/layers/testBlackStreak.geojson"), java.nio.charset.StandardCharsets.UTF_8)
 
     val multiPolygon: MultiPolygon = GeoJson.parse[MultiPolygon](geojson)
     val boundingBox = ProjectedExtent(multiPolygon.extent, LatLng)

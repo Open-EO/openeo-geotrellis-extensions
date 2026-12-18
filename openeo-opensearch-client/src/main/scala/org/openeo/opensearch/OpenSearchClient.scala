@@ -77,10 +77,10 @@ object OpenSearchClient {
   def apply(endpoint: String, isUTM: Boolean, dateRegex: String, bands: util.List[String], clientType: String,
             allowParallelQuery: Boolean, oneOrbitPerDay: Boolean): OpenSearchClient = {
     clientType match {
-      case "cgls_oscars" => new CGLSOscarsClient(new URL(endpoint), bands)
+      case "cgls_oscars" => new CGLSOscarsClient(URI.create(endpoint).toURL, bands)
       case "agera5" => new Agera5SearchClient(endpoint, bands, dateRegex.r.unanchored)
       case "globspatialonly" => new GeotiffNoDateSearchClient(endpoint, bands)
-      case _ => apply(new URL(endpoint), isUTM, clientType, allowParallelQuery, oneOrbitPerDay)
+      case _ => apply(URI.create(endpoint).toURL, isUTM, clientType, allowParallelQuery, oneOrbitPerDay)
     }
   }
 

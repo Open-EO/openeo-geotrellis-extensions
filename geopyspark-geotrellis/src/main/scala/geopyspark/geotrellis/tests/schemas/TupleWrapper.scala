@@ -34,6 +34,6 @@ object TupleWrapper extends Wrapper2[(ProjectedExtent, MultibandTile), ProtoTupl
       (proj, multiband),
       (proj, multiband),
       (proj, multiband))
-    sc.parallelize(arr)
+    sc.parallelize(arr.toIndexedSeq)
   }
 }

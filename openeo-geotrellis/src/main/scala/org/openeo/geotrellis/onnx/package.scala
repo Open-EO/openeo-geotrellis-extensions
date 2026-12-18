@@ -9,7 +9,7 @@ import geotrellis.util.Component
 import org.apache.commons.io.{FileUtils, IOUtils}
 import org.slf4j.LoggerFactory
 
-import java.net.URL
+import java.net.URI
 import java.nio.file.{Files, Paths}
 import java.util
 import scala.reflect.ClassTag
@@ -89,7 +89,7 @@ package object onnx {
           case _ => throw new IllegalArgumentException(s"ONNX: unsupported output shape from dimOrder: ${dimOrder.mkString("Array(", ", ", ")")} ")
         }
         val flattenBands = resultArray.map(batch => MultibandTile(batch.map(x => FloatArrayTile(x.flatten, cols, rows))))
-        flattenBands
+        flattenBands.toIndexedSeq
       case OnnxJavaType.DOUBLE =>
         val resultArray = dimOrder.sorted match {
           case Seq("bands", "batch", "height", "width") => multiArray.asInstanceOf[Array[Array[Array[Array[Double]]]]]
@@ -105,7 +105,7 @@ package object onnx {
           case _ => throw new IllegalArgumentException(s"ONNX: unsupported output shape from dimOrder: ${dimOrder.mkString("Array(", ", ", ")")}  ")
         }
         val flattenBands = resultArray.map(batch => MultibandTile(batch.map(x => DoubleArrayTile(x.flatten, cols, rows))))
-        flattenBands
+        flattenBands.toIndexedSeq
       case OnnxJavaType.INT32 =>
         val resultArray = dimOrder.sorted match {
           case Seq("bands", "batch", "height", "width") => multiArray.asInstanceOf[Array[Array[Array[Array[Int]]]]]
@@ -121,7 +121,7 @@ package object onnx {
           case _ => throw new IllegalArgumentException(s"ONNX: unsupported output shape from dimOrder: ${dimOrder.mkString("Array(", ", ", ")")}  ")
         }
         val flattenBands = resultArray.map(batch => MultibandTile(batch.map(x => IntArrayTile(x.flatten, cols, rows))))
-        flattenBands
+        flattenBands.toIndexedSeq
       case OnnxJavaType.INT16 =>
         val resultArray = dimOrder.sorted match {
           case Seq("bands", "batch", "height", "width") => multiArray.asInstanceOf[Array[Array[Array[Array[Short]]]]]
@@ -137,7 +137,7 @@ package object onnx {
           case _ => throw new IllegalArgumentException(s"ONNX: unsupported output shape from dimOrder: ${dimOrder.mkString("Array(", ", ", ")")}  ")
         }
         val flattenBands = resultArray.map(batch => MultibandTile(batch.map(x => ShortArrayTile(x.flatten, cols, rows))))
-        flattenBands
+        flattenBands.toIndexedSeq
       case OnnxJavaType.INT8 =>
         val resultArray = dimOrder.sorted match {
           case Seq("bands", "batch", "height", "width") => multiArray.asInstanceOf[Array[Array[Array[Array[Byte]]]]]
@@ -153,7 +153,7 @@ package object onnx {
           case _ => throw new IllegalArgumentException(s"ONNX: unsupported output shape from dimOrder: ${dimOrder.mkString("Array(", ", ", ")")}  ")
         }
         val flattenBands = resultArray.map(batch => MultibandTile(batch.map(x => ByteArrayTile(x.flatten, cols, rows))))
-        flattenBands
+        flattenBands.toIndexedSeq
       case onnxType => throw new IllegalArgumentException(f"ONNX: Unsupported output type of ONNX model : $onnxType")
     }
   }
@@ -444,7 +444,7 @@ package object onnx {
       (modelPath,false)
     } else {
       val tempFileName = Files.createTempFile(null, ".json")
-      FileUtils.copyURLToFile(new URL(model), tempFileName.toFile)
+      FileUtils.copyURLToFile(URI.create(model).toURL, tempFileName.toFile)
       (tempFileName,true)
     }
     val modelString = IOUtils.toString(modelFile.toUri, "UTF-8")

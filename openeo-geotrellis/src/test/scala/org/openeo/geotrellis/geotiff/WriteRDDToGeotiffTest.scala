@@ -177,7 +177,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     // This test is dependent on scala version
     println("Scala versionString: " + scala.util.Properties.versionString)
 
-    val m = Map(0.0 -> 100, 1.0 -> 101, 2.0 -> -10, 3.0 -> 0).mapValues(_ * 3).toMap //.map(identity)
+    val m = Map(0.0 -> 100, 1.0 -> 101, 2.0 -> -10, 3.0 -> 0).view.mapValues(_ * 3).toMap //.map(identity)
     val colormap = new DoubleColorMap(m, new Options(noDataColor = 42))
 
     val opts = new GTiffOptions()
@@ -239,7 +239,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
 
     val tileLayerRDD = LayerFixtures.buildSingleBandSpatioTemporalDataCube(util.Arrays.asList(imageTile),Seq("2017-03-01T00:00:00Z"))
 
-    val filename = outDir + "/openEO_2017-03-01Z.tif"
+    val filename = outDir.toString + "/openEO_2017-03-01Z.tif"
     val p = new OpenEOProcesses()
     val buffered: MultibandTileLayerRDD[SpaceTimeKey] = p.remove_overlap(p.retileGeneric(tileLayerRDD,224,224,16,16),224,224,16,16)
 
@@ -247,7 +247,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     saveRDDTemporal(buffered, outDir.toString, cropBounds = Some(cropBounds))
 
     val croppedRaster: Raster[MultibandTile] = tileLayerRDD.toSpatial().stitch().crop(cropBounds)
-    val referenceFile = outDir + "/croppedRaster.tif"
+    val referenceFile = outDir.toString + "/croppedRaster.tif"
     Files.deleteIfExists(Path.of(referenceFile))
     GeoTiff(croppedRaster,LatLng).write(referenceFile)
 
@@ -423,7 +423,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     new Directory(outDir.toFile).deepList().foreach(_.delete())
     Files.createDirectories(outDir)
 
-    val filename = outDir + "/outFiltered.tif"
+    val filename = outDir.toString + "/outFiltered.tif"
     saveRDD(filtered.withContext{_.repartition(layoutCols*layoutRows)},3,filename)
     val result = GeoTiff.readMultiband(filename).raster.tile
 
@@ -444,7 +444,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     new Directory(outDir.toFile).deepList().foreach(_.delete())
     Files.createDirectories(outDir)
 
-    val filename = outDir + "/out"
+    val filename = outDir.toString + "/out"
     val options = new GTiffOptions()
     options.separateAssetPerBand = true
     options.addBandTag(0, "DESCRIPTION", "B01")
@@ -488,7 +488,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     new Directory(outDir.toFile).deepList().foreach(_.delete())
     Files.createDirectories(outDir)
 
-    val filename = outDir + "/out"
+    val filename = outDir.toString + "/out"
     val options = new GTiffOptions()
     options.separateAssetPerBand = true
 
@@ -506,9 +506,9 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
       _.repartition(layoutCols * layoutRows)
     }, 3, filename, formatOptions = options)
     val expectedPaths = Set(
-      outDir + "/testA/A/B02.tiff",
-      outDir + "/testA/B01.tiff",
-      outDir + "/testB/B03.tiff",
+      outDir.toString + "/testA/A/B02.tiff",
+      outDir.toString + "/testA/B01.tiff",
+      outDir.toString + "/testB/B03.tiff",
     )
     assertEquals(expectedPaths, paths.asScala.toSet)
     assertEquals(3, paths.size())
@@ -776,12 +776,12 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     val tiles = saveRDDTemporalAllowAssetPerBandInternal(layer, outDir.toString, formatOptions = options)
 
     val expectedPaths = Seq(
-      outDir + "/openEO_2017-01-02Z_B01.tif",
-      outDir + "/openEO_2017-01-02Z_B02.tif",
-      outDir + "/openEO_2017-01-02Z_B03.tif",
-      outDir + "/openEO_2017-01-03Z_B01.tif",
-      outDir + "/openEO_2017-01-03Z_B02.tif",
-      outDir + "/openEO_2017-01-03Z_B03.tif",
+      outDir.toString + "/openEO_2017-01-02Z_B01.tif",
+      outDir.toString + "/openEO_2017-01-02Z_B02.tif",
+      outDir.toString + "/openEO_2017-01-02Z_B03.tif",
+      outDir.toString + "/openEO_2017-01-03Z_B01.tif",
+      outDir.toString + "/openEO_2017-01-03Z_B02.tif",
+      outDir.toString + "/openEO_2017-01-03Z_B03.tif",
     )
 
     val assets = allAssets(tiles)
@@ -827,12 +827,12 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     val tiles = saveRDDTemporalAllowAssetPerBand(layer, outDir.toString, formatOptions = options)
 
     val expectedPaths = Seq(
-      outDir + "/openEO_2017-01-02Z_B01.tif",
-      outDir + "/openEO_2017-01-02Z_B02.tif",
-      outDir + "/openEO_2017-01-02Z_B03.tif",
-      outDir + "/openEO_2017-01-03Z_B01.tif",
-      outDir + "/openEO_2017-01-03Z_B02.tif",
-      outDir + "/openEO_2017-01-03Z_B03.tif",
+      outDir.toString + "/openEO_2017-01-02Z_B01.tif",
+      outDir.toString + "/openEO_2017-01-02Z_B02.tif",
+      outDir.toString + "/openEO_2017-01-02Z_B03.tif",
+      outDir.toString + "/openEO_2017-01-03Z_B01.tif",
+      outDir.toString + "/openEO_2017-01-03Z_B02.tif",
+      outDir.toString + "/openEO_2017-01-03Z_B03.tif",
     )
 
     val assets = allAssets(tiles)
@@ -1003,13 +1003,13 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     gtiffOptions.setOverview("ALL")
     gtiffOptions.setTileSize(128)
 
-    val items = saveSamples(tileLayerRDD, outDir + "/", tiltedRectangle, sampleNames,
+    val items = saveSamples(tileLayerRDD, outDir.toString + "/", tiltedRectangle, sampleNames,
       DeflateCompression(BEST_COMPRESSION),gtiffOptions)
 
     val expectedPaths = Seq(
-      outDir + "/openEO_2023-04-05Z_0-testName.tif",
-      outDir + "/openEO_2023-04-06Z_0-testName.tif",
-      outDir + "/openEO_2023-04-07Z_0-testName.tif",
+      outDir.toString + "/openEO_2023-04-05Z_0-testName.tif",
+      outDir.toString + "/openEO_2023-04-06Z_0-testName.tif",
+      outDir.toString + "/openEO_2023-04-07Z_0-testName.tif",
     )
 
     val assets = allAssets(items)
@@ -1125,12 +1125,12 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     gtiffOptions.setOverview("ALL")
     gtiffOptions.setTileSize(128)
 
-    val tiles = saveSamplesSpatial(tileLayerRDD, outDir + "/", tiltedRectangle, sampleNames,
+    val tiles = saveSamplesSpatial(tileLayerRDD, outDir.toString + "/", tiltedRectangle, sampleNames,
       DeflateCompression(BEST_COMPRESSION),gtiffOptions)
 
     val expectedPaths = Seq(
-      outDir + "/openEO_0-testName.tif",
-      outDir + "/openEO_1-testName.tif"
+      outDir.toString + "/openEO_0-testName.tif",
+      outDir.toString + "/openEO_1-testName.tif"
 
     )
     val assets = allAssets(tiles)
@@ -1267,7 +1267,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     val extent = filtered.metadata.extent
     val cropBounds = Map("xmin" -> extent.xmin, "xmax" -> extent.xmax, "ymin" -> extent.ymin, "ymax" -> extent.ymax).asJava
 
-    val filename = outDir + "/out"
+    val filename = outDir.toString + "/out"
     val options = new GTiffOptions()
     options.separateAssetPerBand = true
 
@@ -1463,7 +1463,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
       val polygons = ProjectedPolygons(polygon, CRS.fromEpsgCode(4326))
       val sampleNames = polygons.polygons.indices.map(_.toString).asJava
 
-      val items = saveSamples(rdd, tempDir + "/", polygons, sampleNames, DeflateCompression(BEST_COMPRESSION),formatOptions)
+      val items = saveSamples(rdd, tempDir.toString + "/", polygons, sampleNames, DeflateCompression(BEST_COMPRESSION),formatOptions)
 
       assertEquals(1, items.size())
       items.forEach(item => {

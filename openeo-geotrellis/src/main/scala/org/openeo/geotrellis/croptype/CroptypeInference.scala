@@ -840,7 +840,7 @@ object CroptypeInference {
         croplandClassOut,
         if (targetDatatype.isFloat) FloatArrayTile(croplandProb.map(b => (b & 0xff).toFloat), cols, rows) else UByteArrayTile(croplandProb, cols, rows, ubyteWithNodataCellType): Tile,
         if (targetDatatype.isFloat) FloatArrayTile(otherProb.map(b => (b & 0xff).toFloat), cols, rows) else UByteArrayTile(otherProb, cols, rows, ubyteWithNodataCellType): Tile
-      ) ++ seasonBands): _*
+      ) ++ seasonBands).toIndexedSeq: _*
     )
   }
 

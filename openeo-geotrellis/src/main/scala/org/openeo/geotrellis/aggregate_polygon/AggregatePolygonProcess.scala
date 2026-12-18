@@ -48,19 +48,19 @@ class AggregatePolygonProcess {
   def computeAverageTimeSeries(datacube: MultibandTileLayerRDD[SpaceTimeKey], polygons: Array[MultiPolygon], crs: CRS, startDate: ZonedDateTime, endDate: ZonedDateTime, statisticsCallback: StatisticsCallback[_ >: Seq[MeanResult]], cancellationContext: CancellationContext, sc: SparkContext): Unit = {
 
 
-    val extent = sc.parallelize(polygons).map(_.extent).reduce(_.combine(_))
+    val extent = sc.parallelize(polygons.toIndexedSeq).map(_.extent).reduce(_.combine(_))
     val boundingBox = ProjectedExtent(extent, crs)
     val exceeds = exceedsTreshold(boundingBox, datacube.metadata, sc)
 
     val splitPolygons =
       try {
-        Some(splitOverlappingPolygons(polygons))
+        Some(splitOverlappingPolygons(polygons.toIndexedSeq))
       } catch {
         case _: Throwable => None
       }
 
     if (exceeds && splitPolygons.isDefined) {
-      if(!datacube.partitioner.isEmpty && datacube.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]]) {
+      if(!datacube.partitioner.isEmpty && datacube.partitioner.get.isInstanceOf[SpacePartitioner[_]]) {
         println("Large number of pixels requested, we can use an optimized implementation.")
         //Use optimized implementation for space partitioner
         sc.setJobDescription("Avg timeseries: " + polygons.length + " from: " + startDate + " to: " + endDate + " using SpacePartitioner")
@@ -91,7 +91,7 @@ class AggregatePolygonProcess {
 
       dates.foreach(d => statisticsCallback.onComputed(d, {
         val maybeResultses: Array[Option[Array[MeanResult]]] = results.map(_.get(d))
-        val converted: Seq[Seq[_ <: MeanResult]] = maybeResultses.map {
+        val converted: Seq[Seq[_ <: MeanResult]] = maybeResultses.toIndexedSeq.map {
           case Some(r) =>r.map{meanResult => new MeanResult(meanResult.sum, meanResult.valid, meanResult.total,Option.empty,Option.empty)}.toSeq
           case None => Seq.empty
         }
@@ -504,7 +504,7 @@ class AggregatePolygonProcess {
       val spatiallyPartitionedIndexMaskLayer: RDD[(SpatialKey, Tile)] with Metadata[LayoutDefinition] = ContextRDD(byIndexMask.persist(MEMORY_ONLY_2), byIndexMask.metadata)
       val combinedRDD = new OpenEOProcesses().leftJoinSpacetimeSpatial(datacube, spatiallyPartitionedIndexMaskLayer, leftOuterJoin = false)
       val zonalStats: RDD[(ZonedDateTime, Iterable[((ZonedDateTime, Int), Seq[RunningTotal])])] = combinedRDD.flatMap {
-        case (date, (t1: MultibandTile, Some(t2: Tile))) => ZonalRunningTotal(t1, t2).map(index_total => ((date.time,index_total._1),index_total._2)).filterKeys(_._2>=0)
+        case (date, (t1: MultibandTile, Some(t2: Tile))) => ZonalRunningTotal(t1, t2).map(index_total => ((date.time,index_total._1),index_total._2)).view.filterKeys(_._2>=0)
         case (_, (_, None)) => Map.empty[(ZonedDateTime, Int), Seq[RunningTotal]]
       }
         .reduceByKey((a,b) =>a.zip(b).map({ case (total_a,total_b) => total_a + total_b})).groupBy(_._1._1)

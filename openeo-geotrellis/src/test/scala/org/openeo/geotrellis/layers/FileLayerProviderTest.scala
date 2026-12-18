@@ -102,7 +102,7 @@ object FileLayerProviderTest {
 
 class MockOpenSearchFeatures(val mockedFeatures: Array[OpenSearchResponses.Feature]) extends OpenSearchClient {
   override def getProducts(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)], bbox: ProjectedExtent, attributeValues: collection.Map[String, Any], correlationId: String, processingLevel: String): Seq[OpenSearchResponses.Feature] = {
-    mockedFeatures
+    mockedFeatures.toIndexedSeq
   }
 
   override protected def getProductsFromPage(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)], bbox: ProjectedExtent, attributeValues: collection.Map[String, Any], correlationId: String, processingLevel: String, startIndex: Int): OpenSearchResponses.FeatureCollection = ???
@@ -282,7 +282,7 @@ class FileLayerProviderTest extends RasterMatchers {
 
     assertTrue(sparsePartitioner.numPartitions <= defaultPartitioner.numPartitions)
 
-    val requiredKeys: RDD[(SpatialKey, Iterable[Geometry])] = sc.parallelize(polygons).map {
+    val requiredKeys: RDD[(SpatialKey, Iterable[Geometry])] = sc.parallelize(polygons.toIndexedSeq).map {
       _.reproject(polygons_crs, metadata.crs)
     }.clipToGrid(metadata.layout).groupByKey()
 
@@ -293,7 +293,7 @@ class FileLayerProviderTest extends RasterMatchers {
 
     // Ensure that the sparsePartitioner only creates partitions for the required spacetime regions.
     val requiredRegions = requiredSpacetimeKeys.map(k => sparsePartitionerIndex.toIndex(k))
-    assertTrue(requiredRegions.distinct.collect().sorted sameElements sparsePartitioner.regions.sorted)
+    assertTrue(requiredRegions.distinct().collect().sorted sameElements sparsePartitioner.regions.sorted)
 
     // Even though both RDDs have a different number of partitions, the keys for both RDDs are the same.
     // This means that the default partitioner has many empty partitions that have no source.
@@ -375,7 +375,7 @@ class FileLayerProviderTest extends RasterMatchers {
       "urn:eop:VITO:TERRASCOPE_S2_TOC_V2:S2B_20220701T103629_32ULB_TOC_V220",
       "urn:eop:VITO:TERRASCOPE_S2_TOC_V2:S2B_20220701T103629_31UGS_TOC_V220",
     ).contains(ids(0)))
-    assertEquals(cols * rows, result._1.count(), 0.1)
+    assertEquals((cols * rows).toDouble, result._1.count().toDouble, 0.1)
   }
 
 
@@ -398,7 +398,7 @@ class FileLayerProviderTest extends RasterMatchers {
     val features: FeatureCollection = FeatureCollection.parse(resource.mkString, isUTM = true)
     object MockOpenSearch extends OpenSearchClient with IdentityEquals {
       override def getProducts(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)], bbox: ProjectedExtent, attributeValues: collection.Map[String, Any], correlationId: String, processingLevel: String): Seq[OpenSearchResponses.Feature] = {
-        features.features
+        features.features.toIndexedSeq
       }
 
       override protected def getProductsFromPage(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)], bbox: ProjectedExtent, attributeValues: collection.Map[String, Any], correlationId: String, processingLevel: String, startIndex: Int): OpenSearchResponses.FeatureCollection = ???
@@ -406,6 +406,7 @@ class FileLayerProviderTest extends RasterMatchers {
       override def getCollections(correlationId: String): Seq[OpenSearchResponses.Feature] = ???
     }
 
+    @scala.annotation.nowarn("cat=deprecation")
     val flp = new FileLayerProvider(
       MockOpenSearch,
       "urn:eop:VITO:TERRASCOPE_S2_TOC_V2",
@@ -770,7 +771,7 @@ class FileLayerProviderTest extends RasterMatchers {
   object MockCreoOpenSearch extends OpenSearchClient with IdentityEquals {
     override def getProducts(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)], bbox: ProjectedExtent, attributeValues: collection.Map[String, Any], correlationId: String, processingLevel: String): Seq[OpenSearchResponses.Feature] = {
       val start = dateRange.get._1
-      creoS2Products.features
+      creoS2Products.features.toIndexedSeq
     }
 
     override protected def getProductsFromPage(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)], bbox: ProjectedExtent, attributeValues: collection.Map[String, Any], correlationId: String, processingLevel: String, startIndex: Int): OpenSearchResponses.FeatureCollection = ???
@@ -793,6 +794,7 @@ class FileLayerProviderTest extends RasterMatchers {
     dataCubeParameters.layoutScheme = "FloatingLayoutScheme"
     dataCubeParameters.globalExtent = Some(boundingBox)
 
+    @scala.annotation.nowarn("cat=deprecation")
     val flp = new FileLayerProvider(
       new MockOpenSearchFeatures(sentinel1Product.features),
       "urn:eop:VITO:CGS_S1_GRD_SIGMA0_L1",
@@ -853,6 +855,7 @@ class FileLayerProviderTest extends RasterMatchers {
     dataCubeParameters.globalExtent = Some(boundingBox)
 
     val res = 0.0001
+    @scala.annotation.nowarn("cat=deprecation")
     val flp = new FileLayerProvider(
       new MockOpenSearchFeatures(sentinel1Product.features),
       "urn:eop:VITO:CGS_S1_GRD_SIGMA0_L1",
@@ -911,6 +914,7 @@ class FileLayerProviderTest extends RasterMatchers {
     dataCubeParameters.pixelBufferY = buffer
     dataCubeParameters.pixelBufferX = buffer
 
+    @scala.annotation.nowarn("cat=deprecation")
     val flp = new FileLayerProvider(
       new MockOpenSearchFeatures(sentinel1Product.features),
       "urn:eop:VITO:CGS_S1_GRD_SIGMA0_L1",
@@ -1001,14 +1005,14 @@ class FileLayerProviderTest extends RasterMatchers {
     assertEquals("urn:eop:VITO:CGS_S1_GRD_SIGMA0_L1:S1A_IW_GRDH_SIGMA0_DV_20220913T055845_DESCENDING_110_2A71_V110", ids(0))
     assertEquals("urn:eop:VITO:CGS_S1_GRD_SIGMA0_L1:S1A_IW_GRDH_SIGMA0_DV_20220913T055910_DESCENDING_110_4192_V110", ids(1))
     //the cube only covers 2 tiles, but we have 2 source products, so times 2
-    assertEquals(2 * cols * rows, count, 0.1)
+    assertEquals((2 * cols * rows).toDouble, count.toDouble, 0.1)
     println(s"Count: $count")
   }
 
   def unpackTarFile(filePath: Path, outputDir: Path): Unit = {
     val tarInputStream = new TarArchiveInputStream(new FileInputStream(filePath))
     try {
-      var entry: TarArchiveEntry = tarInputStream.getNextTarEntry
+      var entry: TarArchiveEntry = tarInputStream.getNextEntry
       while (entry != null) {
         val outputFile = new File(outputDir, entry.getName)
         if (entry.isDirectory) {
@@ -1028,7 +1032,7 @@ class FileLayerProviderTest extends RasterMatchers {
             outputStream.close()
           }
         }
-        entry = tarInputStream.getNextTarEntry
+        entry = tarInputStream.getNextEntry
       }
     } finally {
       tarInputStream.close()
@@ -1224,6 +1228,7 @@ class FileLayerProviderTest extends RasterMatchers {
 
     dataCubeParameters.globalExtent = Some(boundingBox)
 
+    @scala.annotation.nowarn("cat=deprecation")
     val flp = new FileLayerProvider(
       MockCreoOpenSearch,
       "Sentinel2",
@@ -1288,7 +1293,7 @@ class FileLayerProviderTest extends RasterMatchers {
     assertTrue(at_138_746.isDefined)
     assertTrue(isNoData(at_138_746.get._2.toArrayTile().band(0).get(162, 250)))
     assertTrue(at_137_747.isDefined)
-    assertEquals(187, at_137_747.get._2.toArrayTile().band(0).get(160, 5), 1)
+    assertEquals(187f, at_137_747.get._2.toArrayTile().band(0).get(160, 5).toFloat, 1f)
   }
 
   @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasGdalInstalled")
@@ -1304,8 +1309,8 @@ class FileLayerProviderTest extends RasterMatchers {
     cubeSpatial.writeGeoTiff(f"$outDir/testPixelValueOffsetNeededDark.tiff")
     val band = cubeSpatial.collect().array(0)._2.toArrayTile().band(0)
 
-    assertEquals(682, band.get(20, 140), 1)
-    assertEquals(-582, band.get(133, 151), 1)
+    assertEquals(682f, band.get(20, 140).toFloat, 1f)
+    assertEquals(-582f, band.get(133, 151).toFloat, 1f)
   }
 
   def testPixelValueOffsetNeeded(
@@ -1564,7 +1569,7 @@ class FileLayerProviderTest extends RasterMatchers {
     })
     object MockOpenSearch extends CreodiasClient {
       override def getProducts(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)], bbox: ProjectedExtent, attributeValues: collection.Map[String, Any], correlationId: String, processingLevel: String): Seq[OpenSearchResponses.Feature] = {
-        features.features
+        features.features.toIndexedSeq
       }
 
       override protected def getProductsFromPage(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)], bbox: ProjectedExtent, attributeValues: collection.Map[String, Any], correlationId: String, processingLevel: String, startIndex: Int): OpenSearchResponses.FeatureCollection = ???
@@ -1572,6 +1577,7 @@ class FileLayerProviderTest extends RasterMatchers {
       override def getCollections(correlationId: String): Seq[OpenSearchResponses.Feature] = ???
     }
 
+    @scala.annotation.nowarn("cat=deprecation")
     val flp = new FileLayerProvider(
       MockOpenSearch,
       "urn:eop:VITO:TERRASCOPE_S2_TOC_V2",
@@ -2016,8 +2022,8 @@ class FileLayerProviderTest extends RasterMatchers {
     opts.setBandNames(bands)
     NetCDFRDDWriter.saveSingleNetCDFGeneric(cube, outLocation, opts)
 
-    val actualFile = NetcdfFile.open(outLocation)
-    val refFile = NetcdfFile.open(referenceFile)
+    val actualFile = ucar.nc2.NetcdfFiles.open(outLocation)
+    val refFile = ucar.nc2.NetcdfFiles.open(referenceFile)
 
     val formatter = new Formatter()
     val areEqual = new CompareNetcdf2(formatter, true, true, true).compare(actualFile, refFile, new ObjFilter {

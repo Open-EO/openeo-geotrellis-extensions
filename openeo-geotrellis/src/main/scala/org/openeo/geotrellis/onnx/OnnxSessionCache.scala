@@ -4,7 +4,7 @@ import ai.onnxruntime.{OrtEnvironment, OrtSession}
 import org.apache.commons.io.FileUtils
 import org.slf4j.LoggerFactory
 
-import java.net.URL
+import java.net.URI
 import java.nio.file.{Files, Path, Paths}
 import java.util.concurrent.{ScheduledFuture, ScheduledThreadPoolExecutor, ThreadFactory, TimeUnit}
 import scala.collection.mutable
@@ -141,7 +141,7 @@ object OnnxSessionCache {
       val tempFile = Files.createTempFile(null, ".onnx")
       logger.info(s"predict_onnx: downloading model $modelLocation to $tempFile")
       val start = System.nanoTime()
-      try FileUtils.copyURLToFile(new URL(modelLocation), tempFile.toFile)
+      try FileUtils.copyURLToFile(URI.create(modelLocation).toURL, tempFile.toFile)
       catch {
         case e: Throwable =>
           logger.warn(s"predict_onnx: failed to download model $modelLocation after ${elapsedMillis(start)}ms", e)

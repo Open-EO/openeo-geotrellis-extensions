@@ -20,6 +20,6 @@ object ExtentWrapper extends Wrapper2[Extent, ProtoExtent]{
       Extent(0, 0, 1, 1),
       Extent(1, 2, 3, 4),
       Extent(5, 6, 7, 8))
-    sc.parallelize(arr)
+    sc.parallelize(arr.toIndexedSeq)
   }
 }

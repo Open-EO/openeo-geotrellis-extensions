@@ -43,7 +43,7 @@ object MeanResult {
     } else {
       t += 1
     })
-    MeanResult(s, c, t, None, None)
+    MeanResult(s.toDouble, c, t, None, None)
   }
 
   def fromFullTileDouble(tile: Tile) = {

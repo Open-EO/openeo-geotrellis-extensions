@@ -8,8 +8,8 @@ import org.geotools.api.data.Query
 import org.geotools.data.shapefile.ShapefileDataStore
 import org.geotools.data.simple.SimpleFeatureIterator
 
-import java.net.{MalformedURLException, URL}
-import scala.collection.JavaConverters._
+import java.net.{MalformedURLException, URI, URL}
+import scala.jdk.CollectionConverters._
 import scala.io.Source
 
 case class ProjectedPolygons(geometries: Array[Geometry], crs: CRS) {
@@ -137,9 +137,9 @@ object ProjectedPolygons {
 
   def fromVectorFile(vector_file: String): ProjectedPolygons = {
     val vectorUrl = try {
-      new URL(vector_file)
+      URI.create(vector_file).toURL
     } catch {
-      case _: MalformedURLException => new URL(s"file://$vector_file")
+      case _: MalformedURLException | _: IllegalArgumentException => new java.io.File(vector_file).toURI.toURL
     }
 
 
@@ -198,9 +198,9 @@ object ProjectedPolygons {
     val multiPolygons = try {
       val geoJson = src.mkString
 
-      def children(geometryCollection: GeometryCollection): Stream[Geometry] = {
-        def from(i: Int): Stream[Geometry] =
-          if (i >= geometryCollection.getNumGeometries) Stream.empty
+      def children(geometryCollection: GeometryCollection): LazyList[Geometry] = {
+        def from(i: Int): LazyList[Geometry] =
+          if (i >= geometryCollection.getNumGeometries) LazyList.empty
           else geometryCollection.getGeometryN(i) #:: from(i + 1)
 
         from(0)

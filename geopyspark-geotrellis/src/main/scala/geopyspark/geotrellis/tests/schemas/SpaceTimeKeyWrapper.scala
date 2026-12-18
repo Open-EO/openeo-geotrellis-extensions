@@ -24,6 +24,6 @@ object SpaceTimeKeyWrapper extends Wrapper2[SpaceTimeKey, ProtoSpaceTimeKey] {
       SpaceTimeKey(7, 3,Instant.parse("2016-08-24T09:00:00Z").toEpochMilli),
       SpaceTimeKey(9, 4,Instant.parse("2016-08-24T09:00:00Z").toEpochMilli),
       SpaceTimeKey(11, 5, Instant.parse("2016-08-24T09:00:00Z").toEpochMilli))
-    sc.parallelize(arr)
+    sc.parallelize(arr.toIndexedSeq)
   }
 }

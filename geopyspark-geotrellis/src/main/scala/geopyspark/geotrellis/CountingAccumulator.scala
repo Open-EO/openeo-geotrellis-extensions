@@ -9,7 +9,7 @@ import scala.collection.mutable.ArrayBuffer
 class CountingAccumulator extends AccumulatorV2[Int, ArrayBuffer[(Int, Int)]] {
   private val values: ArrayBuffer[(Int, Int)] = ArrayBuffer[(Int, Int)]()
 
-  def copy: CountingAccumulator = {
+  def copy(): CountingAccumulator = {
     val other = new CountingAccumulator
     other.merge(this)
     other
@@ -26,7 +26,7 @@ class CountingAccumulator extends AccumulatorV2[Int, ArrayBuffer[(Int, Int)]] {
 
   def isZero: Boolean = values.isEmpty
 
-  def reset: Unit = this.synchronized { values.clear() }
+  def reset(): Unit = this.synchronized { values.clear() }
 
   def value: ArrayBuffer[(Int, Int)] = values
 }

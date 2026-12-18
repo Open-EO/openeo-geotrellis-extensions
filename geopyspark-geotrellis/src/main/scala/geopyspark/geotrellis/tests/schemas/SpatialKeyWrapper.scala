@@ -19,6 +19,6 @@ object SpatialKeyWrapper extends Wrapper2[SpatialKey, ProtoSpatialKey] {
   def testRdd(sc: SparkContext): RDD[SpatialKey] = {
     val arr = Array(
       SpatialKey(7,3))
-    sc.parallelize(arr)
+    sc.parallelize(arr.toIndexedSeq)
   }
 }

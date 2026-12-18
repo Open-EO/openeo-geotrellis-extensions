@@ -179,7 +179,7 @@ object OpenEOProcesses{
   }
 
   def findPartitionerSpatialKeys[K: SpatialComponent: ClassTag](datacube: MultibandTileLayerRDD[K]): Option[Array[SpatialKey]] = {
-    val keys: Option[Array[SpatialKey]] = if (datacube.partitioner.isDefined && (datacube.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]] || datacube.partitioner.get.isInstanceOf[SpacePartitioner[SpatialKey]])) {
+    val keys: Option[Array[SpatialKey]] = if (datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[_]]) {
       val index = datacube.partitioner.get.asInstanceOf[SpacePartitioner[K]].index
       index match {
         case value: SpatialKeysProvider =>
@@ -194,7 +194,7 @@ object OpenEOProcesses{
   }
 
   def findPartitionerKeys(datacube: MultibandTileLayerRDD[SpaceTimeKey]): Option[Array[SpaceTimeKey]] = {
-    val keys: Option[Array[SpaceTimeKey]] = if (datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]]) {
+    val keys: Option[Array[SpaceTimeKey]] = if (datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[_]]) {
       val index = datacube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
       if (index.isInstanceOf[SparseSpaceTimePartitioner]) {
         index.asInstanceOf[SparseSpaceTimePartitioner].theKeys
@@ -558,7 +558,7 @@ class OpenEOProcesses extends Serializable {
       val spatialKey = tuple._1.spatialKey
       val labelsForKey = periodsToLabels.filter(p => {
         val interval = p._1
-        val iterator = interval.toIterator
+        val iterator = interval.iterator
         val leftBound = iterator.next()
         val rightBound = iterator.next()
         (leftBound.isBefore(instant) && rightBound.isAfter(instant)) || leftBound.equals(instant)
@@ -648,7 +648,7 @@ class OpenEOProcesses extends Serializable {
       val spatialKey = tuple._1.spatialKey
       val labelsForKey = periodsToLabels.filter(p => {
         val interval = p._1
-        val iterator = interval.toIterator
+        val iterator = interval.iterator
         val leftBound = iterator.next()
         val rightBound = iterator.next()
         (leftBound.isBefore(instant) && rightBound.isAfter(instant)) || leftBound.equals(instant)
@@ -677,10 +677,10 @@ class OpenEOProcesses extends Serializable {
 
     val tilesByInterval: RDD[(SpaceTimeKey, MultibandTile)] =
       if(reduce) {
-        if(datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]] && (datacube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[SparseSpaceOnlyPartitioner] || datacube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[ByTileSpacetimePartitioner] )) {
+        if(datacube.partitioner.isDefined && datacube.partitioner.get.isInstanceOf[SpacePartitioner[_]] && (datacube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[SparseSpaceOnlyPartitioner] || datacube.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[ByTileSpacetimePartitioner] )) {
           filteredCube.mapPartitions(elements =>{
-            val byNewKey= elements.flatMap(mapToNewKey).toStream.groupBy(_._1)
-            byNewKey.mapValues(v=>aggregateTiles(v.map(_._2))).iterator
+            val byNewKey= elements.flatMap(mapToNewKey).to(LazyList).groupBy(_._1)
+            byNewKey.view.mapValues(v=>aggregateTiles(v.map(_._2))).iterator
           },preservesPartitioning = true)
         }else{
           filteredCube.flatMap(tuple => {
@@ -871,7 +871,7 @@ class OpenEOProcesses extends Serializable {
     // Add epsg to top level.
     val epsg = "epsg:"+ crs.epsgCode.get
     val crs_json = _root_.io.circe.parser.parse("""{"crs":{"type":"name","properties":{"name":"THE_CRS"}}}""".replace("THE_CRS",epsg))
-    val jsonWithCRS: Json = jsonWithBbox.deepMerge(crs_json.right.get)
+    val jsonWithCRS: Json = jsonWithBbox.deepMerge(crs_json.toOption.get)
     jsonWithCRS
   }
 
@@ -913,7 +913,7 @@ class OpenEOProcesses extends Serializable {
     //fairly arbitrary heuristic if we're going to create a cube with a high number of bands
     val manyBands = leftCount.getOrElse(1) + rightCount.getOrElse(1) > 25
 
-    val part =if( leftCube.partitioner.isDefined && rightCube.partitioner.isDefined && leftCube.partitioner.get.isInstanceOf[SpacePartitioner[K]] && rightCube.partitioner.get.isInstanceOf[SpacePartitioner[K]]) {
+    val part =if( leftCube.partitioner.isDefined && rightCube.partitioner.isDefined && leftCube.partitioner.get.isInstanceOf[SpacePartitioner[_]] && rightCube.partitioner.get.isInstanceOf[SpacePartitioner[_]]) {
       val leftPart = leftCube.partitioner.get.asInstanceOf[SpacePartitioner[K]]
       val rightPart = rightCube.partitioner.get.asInstanceOf[SpacePartitioner[K]]
       logger.info(s"Merging cubes with spatial indices: ${leftPart.index} - ${rightPart.index}")
@@ -1010,14 +1010,14 @@ class OpenEOProcesses extends Serializable {
 
 
   def maybeCellType[K](cube: RDD[(K, MultibandTile)]): Option[CellType] = {
-    if (cube.isInstanceOf[MultibandTileLayerRDD[K]]) {
+    if (cube.isInstanceOf[Metadata[_]]) {
       return Some(cube.asInstanceOf[MultibandTileLayerRDD[K]].metadata.cellType)
     }
     return None
   }
 
   def maybeTileSize[K](cube: RDD[(K, MultibandTile)]): Option[Int] = {
-    if (cube.isInstanceOf[MultibandTileLayerRDD[K]]) {
+    if (cube.isInstanceOf[Metadata[_]]) {
       return Some(cube.asInstanceOf[MultibandTileLayerRDD[K]].metadata.tileLayout.tileSize)
     }
     return None
@@ -1122,12 +1122,12 @@ class OpenEOProcesses extends Serializable {
   }
 
   def constructCompatibleTargetPartitioner(dataPartitioner: Option[Partitioner], partitionerTarget: Option[Partitioner], dataMetadata: TileLayerMetadata[SpaceTimeKey], targetMetadata: TileLayerMetadata[SpaceTimeKey]): Option[Partitioner] = {
-    if(partitionerTarget.isDefined && partitionerTarget.get.isInstanceOf[SpacePartitioner[SpaceTimeKey]]) {
+    if(partitionerTarget.isDefined && partitionerTarget.get.isInstanceOf[SpacePartitioner[_]]) {
       val index = partitionerTarget.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
       val theIndex = index match {
         case partitioner: SparseSpaceTimePartitioner =>
           dataPartitioner match {
-            case Some(dataPartitioner: SpacePartitioner[SpaceTimeKey]) =>
+            case Some(dataPartitioner: SpacePartitioner[_]) =>
               dataPartitioner.index match {
                 case dataIndex:SparseSpaceTimePartitioner => {
                   transformSparseSpaceTimePartition(dataIndex.theKeys,dataMetadata,targetMetadata,partitioner.indexReduction).getOrElse(new ConfigurableSpaceTimePartitioner(partitioner.indexReduction))
@@ -1526,7 +1526,7 @@ class OpenEOProcesses extends Serializable {
     }
   }
 
-  def checkMetadataCompatible[_](left:TileLayerMetadata[_],right:TileLayerMetadata[_]): Unit = {
+  def checkMetadataCompatible(left:TileLayerMetadata[_],right:TileLayerMetadata[_]): Unit = {
     if(!left.layout.equals(right.layout)) {
       throw new IllegalArgumentException(s"merge_cubes: Merging cubes with incompatible layout, please use resample_cube_spatial to align layouts. LayoutLeft: ${left.layout} Layout (right): ${right.layout}")
     }
@@ -1773,6 +1773,7 @@ class OpenEOProcesses extends Serializable {
           MultibandTile(l.bands ++ r.bands)
         }
       }
+      case (None, None) => throw new IllegalStateException("Unexpected empty pair in merge_cubes")
     }), updatedMetadata)
   }
 
@@ -1948,7 +1949,7 @@ class OpenEOProcesses extends Serializable {
    */
   def leftJoinSpacetimeSpatial[T : ClassTag](left: MultibandTileLayerRDD[SpaceTimeKey], right: RDD[(SpatialKey, T)], leftOuterJoin: Boolean): RDD[(SpaceTimeKey, (MultibandTile, Option[T]))] = {
     val maybePartitioner = left.partitioner.collect {
-      case partitioner: SpacePartitioner[SpaceTimeKey] => partitioner
+      case partitioner: SpacePartitioner[_] => partitioner.asInstanceOf[SpacePartitioner[SpaceTimeKey]]
     }
     val maybeIndex = maybePartitioner.map(_.index)
 

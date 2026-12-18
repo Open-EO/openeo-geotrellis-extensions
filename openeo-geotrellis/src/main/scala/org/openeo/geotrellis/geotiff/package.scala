@@ -151,7 +151,7 @@ package object geotiff {
     // Let's provide a unique directory for each executor:
     val rand = new java.security.SecureRandom().nextLong()
     val uniqueFolderName = executorAttemptDirectoryPrefix + java.lang.Long.toUnsignedString(rand)
-    val executorAttemptDirectory = Paths.get(parentDirectory + "/" + uniqueFolderName)
+    val executorAttemptDirectory = Paths.get(s"$parentDirectory/$uniqueFolderName")
     if (!CreoS3Utils.isS3(parentDirectory.toString)) {
       Files.createDirectories(executorAttemptDirectory)
     }
@@ -176,7 +176,7 @@ package object geotiff {
   private def extractExecutorAttemptDirectory(parentDirectory: Path, geoTiffResultObject: GeoTiffResultObject): String = {
     val relativeFilePath = parentDirectory.relativize(Path.of(geoTiffResultObject.correctPath)).toString
     if (!relativeFilePath.startsWith(executorAttemptDirectoryPrefix)) throw new Exception("Bad relativeFilePath:" + relativeFilePath)
-    parentDirectory + "/" + relativeFilePath.substring(0, relativeFilePath.indexOf("/"))
+    s"$parentDirectory/${relativeFilePath.substring(0, relativeFilePath.indexOf("/"))}"
   }
 
   private def moveFromExecutorAttemptDirectory(parentDirectory: Path, geoTiffResultObject: GeoTiffResultObject): String = {
@@ -531,7 +531,7 @@ package object geotiff {
           if (path.endsWith("out")) {
             if (TaskContext.get().attemptNumber() > 0) {
               val executorAttemptDirectory = createExecutorAttemptDirectory(path.substring(0, path.length - 3))
-              executorAttemptDirectory + "/" + name
+              s"$executorAttemptDirectory/$name"
             } else {
               path.substring(0, path.length - 3) + "/" + name
             }
@@ -879,7 +879,7 @@ package object geotiff {
   private def toTiff(tiffs: collection.Map[Int, Array[Byte]], gridBounds: GridBounds[Int], tileLayout: TileLayout, compression: Compression, cellType: CellType, detectedBandCount: Double, segmentCount: Int) = {
     val compressor = compression.createCompressor(segmentCount)
     lazy val emptySegment =
-      ArrayTile.empty(cellType, tileLayout.tileCols, tileLayout.tileRows).toBytes
+      ArrayTile.empty(cellType, tileLayout.tileCols, tileLayout.tileRows).toBytes()
 
     val segments: Array[Array[Byte]] = Array.ofDim(segmentCount)
     val emptySegmentCompressed = compressor.compress(emptySegment, 0)

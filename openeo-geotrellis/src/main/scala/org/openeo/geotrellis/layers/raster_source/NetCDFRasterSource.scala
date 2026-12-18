@@ -186,7 +186,7 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
   }
 
   private def inferCellType(variable: Variable, noData: Option[Double]): CellType = {
-    val unsigned = Option(variable.findAttributeIgnoreCase("_Unsigned")).exists(_.getStringValue.equalsIgnoreCase("true"))
+    val unsigned = Option(variable.attributes().findAttributeIgnoreCase("_Unsigned")).exists(_.getStringValue.equalsIgnoreCase("true"))
 
     variable.getDataType match {
       case ucar.ma2.DataType.UBYTE =>
@@ -246,7 +246,7 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
 
   private def readNumericAttribute(variable: Variable, names: Seq[String]): Option[Double] = {
     names.view.flatMap { name =>
-      Option(variable.findAttributeIgnoreCase(name))
+      Option(variable.attributes().findAttributeIgnoreCase(name))
         .flatMap(attr => Option(attr.getNumericValue))
         .map(_.doubleValue())
     }.headOption

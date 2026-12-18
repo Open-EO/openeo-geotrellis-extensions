@@ -272,7 +272,7 @@ object OpenEOProcessScriptBuilder{
                 m2 += delta * (v - mean)
               } else {
                 noDataPixel = true
-                break
+                break()
               }
             }
           }
@@ -374,7 +374,7 @@ object OpenEOProcessScriptBuilder{
           current +=1
         }
       }
-      ts
+      scala.collection.immutable.ArraySeq.unsafeWrapArray(ts)
     })
   }
 
@@ -395,8 +395,8 @@ object OpenEOProcessScriptBuilder{
     val probabilities: Seq[Double] =
       if (qRaw == null) {
         arguments.get("probabilities") match {
-          case doubles: util.List[Double] =>
-            doubles.asScala.toArray.toSeq
+          case doubles: util.List[_] =>
+            doubles.asInstanceOf[util.List[Double]].asScala.toArray.toSeq
           case doubles: Array[Double] =>
             doubles.asInstanceOf[Array[Double]].toSeq
           case any => throw new IllegalArgumentException(s"Unsupported probabilities parameter in quantiles: ${any} ")
@@ -467,7 +467,7 @@ object OpenEOProcessScriptBuilder{
         str
       case aTimeClass: TemporalAccessor =>
         DateTimeFormatter.ISO_INSTANT.format(aTimeClass)
-      case objectHash: util.Map[String, Any] if objectHash.containsKey("from_parameter") =>
+      case objectHash: util.Map[_, _] if objectHash.containsKey("from_parameter") =>
         val paramName = objectHash.get("from_parameter").asInstanceOf[String]
         val theParamValue = context.getOrElse(paramName, throw new IllegalArgumentException(s"$process: Parameter $paramName not found in context: $context"))
         theParamValue match {
@@ -524,7 +524,7 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
   def setInputDataType(dataType:String): Unit = { defaultInputDataType = dataType }
 
   def generateFunction(context: Map[String,Any] = Map.empty): Seq[Tile] => Seq[Tile] = {
-    if(inputFunction.isInstanceOf[OpenEOProcess]) {
+    if(inputFunction.isInstanceOf[Function1[_, _]]) {
       inputFunction.asInstanceOf[OpenEOProcess](context)
     }else{
       throw new IllegalArgumentException(s"The openEO callback resulted into an unsupported function: $inputFunction")
@@ -645,7 +645,7 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
             for (band <- tile.bands) {
               if (band.get(column, row) == theValue.get(column, row)) {
                 mutableResult.set(column, row, 1)
-                break
+                break()
               }
             }
           }
@@ -1017,7 +1017,7 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
     }
     inputFunction = (context:Map[String,Any]) => (tiles: Seq[Tile]) => {
       if(context.contains(parameterName)) {
-        if(context(parameterName).isInstanceOf[Seq[Tile]]) {
+        if(context(parameterName).isInstanceOf[Seq[_]]) {
           context.getOrElse(parameterName,tiles).asInstanceOf[Seq[Tile]]
         }
         else{
@@ -1459,8 +1459,7 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
     val bandFunction = (context: Map[String, Any]) => (tiles: Seq[Tile]) => {
       val option = context.get("array_labels")
       val labels: Option[collection.Seq[Any]] = option match {
-        case x: Option[mutable.Buffer[Any]] => x
-        case y: Option[List[Any]] => y
+        case Some(x: collection.Seq[_]) => Some(x)
         case _ => None
       }
       val data: Seq[Tile] = evaluateToTiles(inputFunction, context, tiles)
@@ -1538,7 +1537,7 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
                   featureIsNoData = true;
                   numberOfNoValuePredictions += 1;
                   tile.setDouble(col, row, v)
-                  break
+                  break()
                 }
               }
             }
@@ -1640,7 +1639,7 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
         val featureArray: Array[Double] = ts.map(_.doubleValue()).toArray
         val numericalFeatures = ml.linalg.Vectors.dense(featureArray)
         val probabilityPrediction = model.predictProbability(numericalFeatures)
-        probabilityPrediction.toArray
+        scala.collection.immutable.ArraySeq.unsafeWrapArray(probabilityPrediction.toArray)
       })
     }
     // Return our operator in a composed function.
@@ -1656,7 +1655,7 @@ class OpenEOProcessScriptBuilder extends java.io.Serializable {
     // Later this should be dereferenced correctly in fromParameter() so we can access the model via 'arguments'.
     // For now we will pass the model via the Map[String, Any] input of OpenEOProcess.
     val modelArgument = arguments.getOrDefault("model", null)
-    if (!modelArgument.isInstanceOf[util.Map[String, Object]])
+    if (!modelArgument.isInstanceOf[util.Map[_, _]])
       throw new IllegalArgumentException(s"The 'model' argument should contain {'from_parameter': 'context'}, but got: $modelArgument.")
     val fromParamArgument = modelArgument.asInstanceOf[util.Map[String, Object]].asScala.getOrElse("from_parameter", null)
     if (!fromParamArgument.isInstanceOf[String] || fromParamArgument.asInstanceOf[String] != "context")

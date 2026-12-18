@@ -106,7 +106,7 @@ class CreodiasClient(val endpoint: URL = new URI("https://catalogue.dataspace.co
       correlationId, processingLevel, 1, sorted = false)
     if (collection.features.length < pageSize * 0.9) {
       // 90% threshold, just in case. Probably not needed
-      collection.features
+      collection.features.toIndexedSeq
     } else {
       logger.info("Too many features to download in one request. Using pagination. correlationId: " + correlationId)
 
@@ -116,7 +116,7 @@ class CreodiasClient(val endpoint: URL = new URI("https://catalogue.dataspace.co
           attributeValues, correlationId,
           processingLevel,
           page)
-        if (itemsPerPage <= 0) Seq() else features ++ from(page + 1)
+        if (itemsPerPage <= 0) Seq() else features.toIndexedSeq ++ from(page + 1)
       }
 
       from(1)
@@ -228,7 +228,7 @@ class CreodiasClient(val endpoint: URL = new URI("https://catalogue.dataspace.co
     val getCollections = http(s"$endpoint/collections.json")
 
     val json = execute(getCollections)
-    CreoCollections.parse(json).collections.map(c => Feature(c.name, null, null, null, null,None))
+    CreoCollections.parse(json).collections.map(c => Feature(c.name, null, null, null, null,None)).toIndexedSeq
   }
 
 

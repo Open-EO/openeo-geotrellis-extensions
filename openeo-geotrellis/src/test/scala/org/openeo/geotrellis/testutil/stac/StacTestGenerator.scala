@@ -307,6 +307,7 @@ object StacTestGenerator {
    * `degrees_north` units for LatLng and metres for projected CRS.
    * A scalar `crs` variable carries the WKT string for GDAL compatibility.
    */
+  @scala.annotation.nowarn("cat=deprecation")
   private def writeNetCDF(itemDir: Path, spec: NetCDFAssetSpec): Unit = {
     val re   = RasterExtent(spec.extent, CellSize(spec.resolution, spec.resolution))
     val cols = re.cols
@@ -388,6 +389,7 @@ object StacTestGenerator {
     writer.close()
   }
 
+  @scala.annotation.nowarn("cat=deprecation")
   private def addCoordVar(writer: NetcdfFileWriter, dims: util.ArrayList[Dimension],
                           name: String, standardName: String, longName: String,
                           units: String, axis: String): Unit = {

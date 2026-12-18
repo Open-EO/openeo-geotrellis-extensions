@@ -59,7 +59,7 @@ class GlobalNetCdfFileLayerProvider(protected val dataGlob: String, bandName: St
     val datedPaths = paths
       .map(path => deriveDate(path.toUri.getPath, dateRegex) -> path.toUri.getPath)
       .groupBy { case (date, _) => date }
-      .mapValues(_.map { case (_, path) => path }.max) // take RTxs into account
+      .view.mapValues(_.map { case (_, path) => path }.max) // take RTxs into account
 
     datedPaths
       .toArray
@@ -80,7 +80,7 @@ class GlobalNetCdfFileLayerProvider(protected val dataGlob: String, bandName: St
     println("Creating datacube: " + datacubeParams)
     if (rasterSources.isEmpty) throw new IllegalArgumentException("no fitting raster sources found")
 
-    val sources = sc.parallelize(rasterSources)
+    val sources = sc.parallelize(rasterSources.toIndexedSeq)
 
     val dateRegex = this.dateRegex
     val parseTime: SourceName => ZonedDateTime =
@@ -94,7 +94,7 @@ class GlobalNetCdfFileLayerProvider(protected val dataGlob: String, bandName: St
     tiledLayerRDD(
       sources,
       keyExtractor,
-      reprojectedPolygons,
+      reprojectedPolygons.toIndexedSeq,
       from,
       to,
       zoom,

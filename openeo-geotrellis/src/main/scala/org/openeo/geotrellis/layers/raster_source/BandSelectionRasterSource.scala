@@ -42,7 +42,7 @@ case class BandSelectionRasterSource(rasterSource: RasterSource, bandIndices: Se
   override def read(bounds: GridBounds[Long], bands: Seq[Int]): Option[Raster[MultibandTile]] =
     readSelected(bands)(rasterSource.read(bounds, _).iterator).nextOption()
 
-  override def readBounds(bounds: Traversable[GridBounds[Long]], bands: Seq[Int]): Iterator[Raster[MultibandTile]] =
+  override def readBounds(bounds: Iterable[GridBounds[Long]], bands: Seq[Int]): Iterator[Raster[MultibandTile]] =
     readSelected(bands)(rasterSource.readBounds(bounds, _))
 
   override def name: SourceName = rasterSource.name

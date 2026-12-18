@@ -462,34 +462,32 @@ object Sentinel3BinningReader {
                             longitudes: Array[Float],
                             bands: Map[String, Array[Float]]): Unit = {
     import ucar.ma2.{DataType => NcDataType}
-    import ucar.nc2.NetcdfFileWriter
+    import ucar.nc2.write.NetcdfFormatWriter
 
-    val writer = NetcdfFileWriter.createNew(
-      NetcdfFileWriter.Version.netcdf3, path, null)
+    val builder = NetcdfFormatWriter.createNewNetcdf3(path)
+    val pixelDim = builder.addDimension("pixel", nPixels)
+    val dims = java.util.Collections.singletonList(pixelDim)
 
-    val pixelDim = writer.addDimension(null, "pixel", nPixels)
-    val dims = new java.util.ArrayList[ucar.nc2.Dimension]()
-    dims.add(pixelDim)
-
-    writer.addVariable(null, "latitude", NcDataType.FLOAT, dims)
-    writer.addVariable(null, "longitude", NcDataType.FLOAT, dims)
+    builder.addVariable("latitude", NcDataType.FLOAT, dims)
+    builder.addVariable("longitude", NcDataType.FLOAT, dims)
     bands.keys.foreach { name =>
-      writer.addVariable(null, name, NcDataType.FLOAT, dims)
+      builder.addVariable(name, NcDataType.FLOAT, dims)
     }
 
-    writer.create()
+    val writer = builder.build()
+    try {
+      val latArray = ucar.ma2.Array.factory(NcDataType.FLOAT, Array(nPixels), latitudes)
+      val lonArray = ucar.ma2.Array.factory(NcDataType.FLOAT, Array(nPixels), longitudes)
+      writer.write(writer.findVariable("latitude"), latArray)
+      writer.write(writer.findVariable("longitude"), lonArray)
 
-    val latArray = ucar.ma2.Array.factory(NcDataType.FLOAT, Array(nPixels), latitudes)
-    val lonArray = ucar.ma2.Array.factory(NcDataType.FLOAT, Array(nPixels), longitudes)
-    writer.write(writer.findVariable("latitude"), latArray)
-    writer.write(writer.findVariable("longitude"), lonArray)
-
-    bands.foreach { case (name, values) =>
-      val arr = ucar.ma2.Array.factory(NcDataType.FLOAT, Array(nPixels), values)
-      writer.write(writer.findVariable(name), arr)
+      bands.foreach { case (name, values) =>
+        val arr = ucar.ma2.Array.factory(NcDataType.FLOAT, Array(nPixels), values)
+        writer.write(writer.findVariable(name), arr)
+      }
+    } finally {
+      writer.close()
     }
-
-    writer.close()
   }
 }
 

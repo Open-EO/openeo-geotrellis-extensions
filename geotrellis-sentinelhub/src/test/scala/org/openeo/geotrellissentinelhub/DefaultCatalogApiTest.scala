@@ -96,7 +96,7 @@ class DefaultCatalogApiTest {
 
     val (id, Feature(geometry, featureData)) = features.head
 
-    val intersection = geometry intersection bbox.extent.toPolygon
+    val intersection = geometry intersection bbox.extent.toPolygon()
     println(intersection.toGeoJson())
 
     val timeRange = Seq(featureData.dateTime, featureData.dateTime plusSeconds 1)

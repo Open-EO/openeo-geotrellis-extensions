@@ -69,7 +69,7 @@ class PackageTest {
     Files.createDirectories(p)
 
     (1 to 20).foreach { i =>
-      val dst = Path.of(p + f"/$i.tif")
+      val dst = Path.of(s"$p/$i.tif")
       // Limit the amount of parallel jobs to avoid getting over the max retries
       (1 to 4).par.foreach { _ =>
         writeGeoTiff(refTiff, dst.toString, gtiffOptions = new GTiffOptions)

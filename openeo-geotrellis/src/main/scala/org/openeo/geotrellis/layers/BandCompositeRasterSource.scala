@@ -37,7 +37,7 @@ object BandCompositeRasterSource {
 
     Failsafe
       .`with`(Collections.singletonList(retryPolicy))
-      .get(f _)
+      .get(() => f)
   }
 }
 
@@ -184,7 +184,7 @@ class BandCompositeRasterSource(override val sources: NonEmptyList[RasterSource]
 
   override def bandCount: Int = bandLayout.size
 
-  def readBoundsFullTile(bounds: Traversable[GridBounds[Long]]): Iterator[Raster[MultibandTile]] = {
+  def readBoundsFullTile(bounds: Iterable[GridBounds[Long]]): Iterator[Raster[MultibandTile]] = {
     var union = bounds.reduce(_ combine _)
 
     // rastersource contract: do not read negative gridbounds
@@ -196,11 +196,11 @@ class BandCompositeRasterSource(override val sources: NonEmptyList[RasterSource]
     }
     val fullRaster = maybeRaster.get
     val mappedBounds = bounds.map(b => b.offset(-union.colMin, -union.rowMin).toGridType[Int])
-    return mappedBounds.map(b => fullRaster.crop(b, CropOptions(force = true, clamp = true))).toIterator
+    return mappedBounds.map(b => fullRaster.crop(b, CropOptions(force = true, clamp = true))).iterator
 
   }
 
-  override def readBounds(bounds: Traversable[GridBounds[Long]]): Iterator[Raster[MultibandTile]] = requestContext.apply {
+  override def readBounds(bounds: Iterable[GridBounds[Long]]): Iterator[Raster[MultibandTile]] = requestContext.apply {
     val union = bounds.reduce(_ combine _)
     val percentageToRead = bounds.map(_.size).sum.toFloat / union.size.toFloat
     if (percentageToRead > 0.5 && readFullTile) {
@@ -292,6 +292,7 @@ class BandCompositeRasterSource(override val sources: NonEmptyList[RasterSource]
               case tile: ResampledTile => tile.cropAndConvert(croppedTile.gridBounds, cellType)
               case _ => if (croppedTile.cellType != cellType) croppedTile.convert(cellType) else croppedTile
             }
+          case Raster(tile, _) => if (tile.cellType != cellType) tile.convert(cellType) else tile
         }
         Raster(MultibandTile(convertedRasters), intersection)
       }

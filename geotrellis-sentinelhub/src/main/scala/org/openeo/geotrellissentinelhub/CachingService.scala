@@ -13,7 +13,7 @@ import java.time.format.DateTimeFormatter.BASIC_ISO_DATE
 import java.time.{LocalDate, ZoneId, ZonedDateTime}
 import java.util.stream.Collectors.toList
 import java.util.zip.Deflater.BEST_COMPRESSION
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 import scala.compat.java8.FunctionConverters._
 
 object CachingService {
@@ -338,7 +338,7 @@ class CachingService {
       // TODO: this assumes the format of org.openeo.geotrellissentinelhub.AbstractInitialCacheOperation#flatFileName
       val Array(date, tileId, _) = singleBandTiff.getFileName.toString.split("-")
       (date, tileId)
-    }.mapValues(bands => bands.sortBy { singleBandTiff =>
+    }.view.mapValues(bands => bands.sortBy { singleBandTiff =>
       val bandName = singleBandTiff.getFileName.toString.split("-")(2).takeWhile(_ != '.')
       bandNames.indexOf(bandName)
     })

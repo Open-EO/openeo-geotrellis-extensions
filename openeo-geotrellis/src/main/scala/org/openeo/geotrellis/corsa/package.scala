@@ -261,9 +261,9 @@ package object corsa {
     val level1 = ResampledTile(tile.band(1).map(nanTo0 _), sourceCols = tile.cols, sourceRows = tile.rows, targetCols = tile.cols / 2, targetRows = tile.rows / 2)
 
     val patchLevel0Data = OnnxTensor.createTensor(Env,
-      OrtUtil.reshape(Array[Long](level0.toArray().map(_.toLong): _*), Array(1, level0.rows, level0.cols)))
+      OrtUtil.reshape(level0.toArray().map(_.toLong), Array(1, level0.rows, level0.cols)))
     val patchLevel1Data = OnnxTensor.createTensor(Env,
-      OrtUtil.reshape(Array[Long](level1.toArray().map(_.toLong): _*), Array(1, level1.rows, level1.cols)))
+      OrtUtil.reshape(level1.toArray().map(_.toLong), Array(1, level1.rows, level1.cols)))
 
     val modelPath = Paths.get(modelDir).resolve("decoder.onnx")
 
@@ -372,9 +372,9 @@ package object corsa {
     val level1 = ResampledTile(tile.band(1).map(nanTo0 _), sourceCols = level0.cols, sourceRows = level0.rows, targetCols = level0.cols / 2, targetRows = level0.rows / 2)
 
     val patchLevel0Data = OnnxTensor.createTensor(Env,
-      OrtUtil.reshape(Array[Long](level0.toArray().map(_.toLong): _*), Array(1, level0.rows, level0.cols)))
+      OrtUtil.reshape(level0.toArray().map(_.toLong), Array(1, level0.rows, level0.cols)))
     val patchLevel1Data = OnnxTensor.createTensor(Env,
-      OrtUtil.reshape(Array[Long](level1.toArray().map(_.toLong): _*), Array(1, level1.rows, level1.cols)))
+      OrtUtil.reshape(level1.toArray().map(_.toLong), Array(1, level1.rows, level1.cols)))
 
     val DecodeSessionDetails(decodeSession, decodeLevel0InputName, decodeLevel1InputName) =
       decodeSessionDetails(modelPath)

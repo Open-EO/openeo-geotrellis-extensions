@@ -23,7 +23,7 @@ trait TupleProtoBuf {
         multibandTileProtoBufCodec.decode(message.tiles.get))
   }
 
-  implicit def tupleProjectedExtentImageProtoBufCodec =
+  implicit def tupleProjectedExtentImageProtoBufCodec: ProtoBufCodec[(ProjectedExtent, Array[Byte]), ProtoTuple] =
     new ProtoBufCodec[(ProjectedExtent, Array[Byte]), ProtoTuple] {
     def encode(tuple: (ProjectedExtent, Array[Byte])): ProtoTuple =
       ProtoTuple(
@@ -34,7 +34,7 @@ trait TupleProtoBuf {
       throw new Exception("This ProtoBuf message cannot be decoded")
   }
 
-  implicit def tupleTemporalProjectedExtentProtoBufCodec =
+  implicit def tupleTemporalProjectedExtentProtoBufCodec: ProtoBufCodec[(TemporalProjectedExtent, MultibandTile), ProtoTuple] =
     new ProtoBufCodec[(TemporalProjectedExtent, MultibandTile), ProtoTuple] {
     def encode(tuple: (TemporalProjectedExtent, MultibandTile)): ProtoTuple =
       ProtoTuple(
@@ -46,7 +46,7 @@ trait TupleProtoBuf {
         multibandTileProtoBufCodec.decode(message.tiles.get))
   }
 
-  implicit def tupleTemporalProjectedExtentImageProtoBufCodec =
+  implicit def tupleTemporalProjectedExtentImageProtoBufCodec: ProtoBufCodec[(TemporalProjectedExtent, Array[Byte]), ProtoTuple] =
     new ProtoBufCodec[(TemporalProjectedExtent, Array[Byte]), ProtoTuple] {
     def encode(tuple: (TemporalProjectedExtent, Array[Byte])): ProtoTuple =
       ProtoTuple(
@@ -57,7 +57,7 @@ trait TupleProtoBuf {
       throw new Exception("This ProtoBuf message cannot be decoded")
   }
 
-  implicit def tupleSpatialKeyProtoBufCodec =
+  implicit def tupleSpatialKeyProtoBufCodec: ProtoBufCodec[(SpatialKey, MultibandTile), ProtoTuple] =
     new ProtoBufCodec[(SpatialKey, MultibandTile), ProtoTuple] {
     def encode(tuple: (SpatialKey, MultibandTile)): ProtoTuple =
       ProtoTuple(
@@ -69,7 +69,7 @@ trait TupleProtoBuf {
         multibandTileProtoBufCodec.decode(message.tiles.get))
   }
 
-  implicit def tupleSpatialKeyImageProtoBufCodec =
+  implicit def tupleSpatialKeyImageProtoBufCodec: ProtoBufCodec[(SpatialKey, Array[Byte]), ProtoTuple] =
     new ProtoBufCodec[(SpatialKey, Array[Byte]), ProtoTuple] {
     def encode(tuple: (SpatialKey, Array[Byte])): ProtoTuple =
       ProtoTuple(
@@ -80,7 +80,7 @@ trait TupleProtoBuf {
       throw new Exception("This ProtoBuf message cannot be decoded")
   }
 
-  implicit def tupleSpaceTimeKeyProtoBufCodec =
+  implicit def tupleSpaceTimeKeyProtoBufCodec: ProtoBufCodec[(SpaceTimeKey, MultibandTile), ProtoTuple] =
     new ProtoBufCodec[(SpaceTimeKey, MultibandTile), ProtoTuple] {
     def encode(tuple: (SpaceTimeKey, MultibandTile)): ProtoTuple =
       ProtoTuple(
@@ -92,7 +92,7 @@ trait TupleProtoBuf {
         multibandTileProtoBufCodec.decode(message.tiles.get))
   }
 
-  implicit def tupleSpaceTimeKeyImageProtoBufCodec =
+  implicit def tupleSpaceTimeKeyImageProtoBufCodec: ProtoBufCodec[(SpaceTimeKey, Array[Byte]), ProtoTuple] =
     new ProtoBufCodec[(SpaceTimeKey, Array[Byte]), ProtoTuple] {
     def encode(tuple: (SpaceTimeKey, Array[Byte])): ProtoTuple =
       ProtoTuple(

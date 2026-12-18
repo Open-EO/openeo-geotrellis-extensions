@@ -21,7 +21,7 @@ import org.openeo.opensearch.{OpenSearchClient, OpenSearchResponses}
 import spire.math.UShort
 
 import java.awt.image.DataBufferByte
-import java.net.URL
+import java.net.URI
 import java.nio.file.Paths
 import java.time.LocalTime.MIDNIGHT
 import java.time.ZoneOffset.UTC
@@ -30,14 +30,14 @@ import java.time.{LocalDate, ZonedDateTime}
 import java.util
 import java.util.Collections
 import java.util.Collections.singletonList
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 import scala.io.{BufferedSource, Source}
 import scala.reflect.ClassTag
 
 object LayerFixtures {
 
   def ClearNDVIPyramid(): file.PyramidFactory = {
-    val openSearchClient = OpenSearchClient(new URL(opensearchEndpoint), isUTM = true)
+    val openSearchClient = OpenSearchClient(URI.create(opensearchEndpoint).toURL, isUTM = true)
     new org.openeo.geotrellis.file.PyramidFactory(
       openSearchClient,
       openSearchCollectionId = "urn:eop:VITO:TERRASCOPE_S2_NDVI_V2",
@@ -60,7 +60,7 @@ object LayerFixtures {
     val raster = Raster[MultibandTile](mbTile, extent.getOrElse(TileLayerRDDBuilders.defaultCRS.worldExtent))
     val tileLayout = new TileLayout(tilingFactor, tilingFactor, (raster.cols / tilingFactor).asInstanceOf[Integer], (raster.rows / tilingFactor).asInstanceOf[Integer])
     val cubeXYB: ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] =
-      TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, raster, tileLayout, crs).asInstanceOf[ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]]]
+      TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate(), raster, tileLayout, crs).asInstanceOf[ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]]]
     val times: Seq[ZonedDateTime] = dates.map(ZonedDateTime.parse(_))
     val cubeXYTB: RDD[(SpaceTimeKey,MultibandTile)] = cubeXYB.flatMap((pair: Tuple2[SpatialKey, MultibandTile]) => {
       times.map((time: ZonedDateTime) => (SpaceTimeKey(pair._1, TemporalKey(time)), pair._2))
@@ -79,7 +79,7 @@ object LayerFixtures {
    * This returns an RDD on a single time
    */
   def createSpaceTimeMultibandTileLayerRDD(
-                                            tiles: Traversable[MultibandTile],
+                                            tiles: Iterable[MultibandTile],
                                             dataTime: ZonedDateTime,
                                             tileLayout: TileLayout,
                                             cellType: CellType = IntConstantNoDataCellType,
@@ -107,7 +107,7 @@ object LayerFixtures {
 
     val tileBounds = re.gridBoundsFor(extent)
 
-    val tmsTiles = tileBounds.coordsIter.zip(tiles.toIterator).map {
+    val tmsTiles = tileBounds.coordsIter.zip(tiles.iterator).map {
       case ((col, row), tile) => (SpaceTimeKey(col, row, dataTime), tile)
     }
 
@@ -125,7 +125,7 @@ object LayerFixtures {
 
     val rand = new scala.util.Random(42) // Fixed seed to make test predictable
 
-    val tile1 = DoubleArrayTile.apply((1 to tilePixelSize * tilePixelSize).map(_ => 20 + 100 * rand.nextDouble).toArray, tilePixelSize, tilePixelSize)
+    val tile1 = DoubleArrayTile.apply((1 to tilePixelSize * tilePixelSize).map(_ => 20 + 100 * rand.nextDouble()).toArray, tilePixelSize, tilePixelSize)
 
     val mbt0 = new EmptyMultibandTile(tile1.cols, tile1.rows, tile1.cellType, 1)
     val mbt1 = ArrayMultibandTile(Array(tile1))
@@ -148,7 +148,7 @@ object LayerFixtures {
 
   def buildSingleBandSpatioTemporalDataCube(tiles: java.util.List[Tile], dates: Seq[String]): ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] = {
 
-    implicit val sc = SparkContext.getOrCreate
+    implicit val sc = SparkContext.getOrCreate()
     val times: Seq[ZonedDateTime] = dates.map(ZonedDateTime.parse(_))
     val layout = new TileLayout(1, 1, tiles.get(0).cols.asInstanceOf[Integer], tiles.get(0).rows.asInstanceOf[Integer])
     val cubeXYB: TileLayerRDD[SpaceTimeKey] = TileLayerRDDBuilders.createSpaceTimeTileLayerRDD(tiles.asScala.zip(times),layout)
@@ -190,6 +190,7 @@ object LayerFixtures {
   def defaultExtentEpsg32631 = Extent(517426.02294117736, 5647113.691848417, 518000.7789979682, 5647635.678245767)
 
 
+  @scala.annotation.nowarn("cat=deprecation")
   def sentinel1Sigma0LayerProviderUTM = {
     val client = new FixedFeaturesOpenSearchClient
     FeatureCollection.parse(
@@ -235,7 +236,7 @@ object LayerFixtures {
     // STAC features lack a CRS (unlike the former oscars ones); derive it from the MGRS tile so that overlapping
     // same-day products are all retained by the tile overlap resolution
     val mgrsTile = """_(\d{2})([C-X])[A-Z]{2}_""".r
-    val stacClient = new STACClient(new URL("https://stac.terrascope.be"), false) {
+    val stacClient = new STACClient(URI.create("https://stac.terrascope.be").toURL, false) {
       override def getProducts(collectionId: String, dateRange: Option[(ZonedDateTime, ZonedDateTime)],
                                bbox: ProjectedExtent, attributeValues: collection.Map[String, Any],
                                correlationId: String, processingLevel: String): Seq[OpenSearchResponses.Feature] =
@@ -1478,8 +1479,8 @@ object LayerFixtures {
     val timeSeries: Array[(Tile, ZonedDateTime)] = datesGet.map({ date =>
       val v = pixelType match {
         // Uses values in the 0-127 range, so that windows thumbnails show something visible
-        case PixelType.Double => DoubleArrayTile.apply((1 to cols * rows).map(_ => 20 + 100 * rand.nextDouble).toArray, cols, rows)
-        case PixelType.Float => FloatArrayTile.apply((1 to cols * rows).map(_ => 20 + 100 * rand.nextFloat).toArray, cols, rows)
+        case PixelType.Double => DoubleArrayTile.apply((1 to cols * rows).map(_ => 20 + 100 * rand.nextDouble()).toArray, cols, rows)
+        case PixelType.Float => FloatArrayTile.apply((1 to cols * rows).map(_ => 20 + 100 * rand.nextFloat()).toArray, cols, rows)
         case PixelType.Int => IntArrayTile.apply((1 to cols * rows).map(_ => 20 + rand.nextInt(101)).toArray, cols, rows)
         case PixelType.Short => ShortArrayTile.apply((1 to cols * rows).map(_ => (20 + rand.nextInt(101)).toShort).toArray, cols, rows)
         case PixelType.Byte => ByteArrayTile.apply((1 to cols * rows).map(_ => (20 + rand.nextInt(101)).toByte).toArray, cols, rows)
@@ -1573,7 +1574,7 @@ object LayerFixtures {
     }
     })
 
-    val rdd = SparkContext.getOrCreate().parallelize(timeseries)
+    val rdd = SparkContext.getOrCreate().parallelize(timeseries.toIndexedSeq)
     val layer = ContextRDD(rdd, TileLayerMetadata(timeseries(0)._2.cellType, LayoutDefinition(b04Raster.rasterExtent, tiles.head.cols,tiles.head.rows), b04Raster.extent, b04RasterSource.crs, KeyBounds[SpaceTimeKey](timeseries.head._1, timeseries.last._1)))
     new ContextRDD(layer.partitionBy(new SpacePartitioner[SpaceTimeKey](layer.metadata.bounds)(implicitly,implicitly,new SparseSpaceTimePartitioner(Array(SparseSpaceTimePartitioner.toIndex(timeseries.head._1, 0)), 0, Some(Array(timeseries.head._1))))), layer.metadata)
   }
@@ -1591,7 +1592,7 @@ object LayerFixtures {
     }
     })
 
-    val rdd = SparkContext.getOrCreate().parallelize(timeseries)
+    val rdd = SparkContext.getOrCreate().parallelize(timeseries.toIndexedSeq)
     val layer = ContextRDD(rdd, TileLayerMetadata(timeseries(0)._2.cellType, LayoutDefinition(b04Raster.rasterExtent, tiles.head.cols,tiles.head.rows), b04Raster.extent, b04RasterSource.crs, KeyBounds[SpaceTimeKey](timeseries.head._1, timeseries.last._1)))
     new ContextRDD(layer,layer.metadata)
   }
@@ -1616,7 +1617,7 @@ object LayerFixtures {
       val pathFromJson = m.substring(1, m.length - 1)
       val localPath = Paths.get(testdataPath + pathFromJson).normalize
       if (java.nio.file.Files.exists(localPath)) {
-        txt = txt.replace('"' + pathFromJson + '"', '"' + localPath.toString + '"')
+        txt = txt.replace(s""""$pathFromJson"""", s""""${localPath.toString}"""")
       }
     }
 
@@ -1694,7 +1695,7 @@ object LayerFixtures {
     val secondBand = imageTile.map { x => if (x >= 5) 10 else 100 }
     val thirdBand = imageTile.map { x => if (x >= 5) 50 else 200 }
 
-    val tileLayerRDD = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, MultibandTile(imageTile, secondBand, thirdBand), TileLayout(layoutCols, layoutRows, 256, 256), crs)
+    val tileLayerRDD = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate(), MultibandTile(imageTile, secondBand, thirdBand), TileLayout(layoutCols, layoutRows, 256, 256), crs)
     print(tileLayerRDD.keys.collect())
     // Remove some tiles at the left of the image:
     val filtered: ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] = tileLayerRDD.withContext {
@@ -1732,7 +1733,7 @@ object LayerFixtures {
 
   def aSpacetimeTileLayerRddShortFillValue(layoutCols: Int, layoutRows: Int, nbDates:Int = 2, fillValue:Short = UShort.MaxValue.toShort): RDD[(SpaceTimeKey, MultibandTile)] with Metadata[TileLayerMetadata[SpaceTimeKey]] = {
     val imageTile = IntArrayTile.fill(40000,1024, 1024).convert(UShortUserDefinedNoDataCellType(fillValue)).mutable
-    val filtered: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, MultibandTile(imageTile, imageTile, imageTile), TileLayout(layoutCols, layoutRows, 256, 256), LatLng)
+    val filtered: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate(), MultibandTile(imageTile, imageTile, imageTile), TileLayout(layoutCols, layoutRows, 256, 256), LatLng)
     val startDate = ZonedDateTime.parse("2017-01-01T00:00:00Z")
     val temporal = filtered.flatMap(tuple => {
       (1 to nbDates).map(index => (SpaceTimeKey(tuple._1, TemporalKey( startDate.plusDays(index) )), tuple._2))
@@ -1753,7 +1754,7 @@ object LayerFixtures {
     val extent =  extentOpt.getOrElse(crs.worldExtent)
     val layout = TileLayout(layoutCols, layoutRows, arrayTile.cols/layoutCols, arrayTile.rows/layoutRows)
     val tile = MultibandTile(arrayTile, arrayTile, arrayTile)
-    val filtered: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, Raster(tile, extent), layout, crs)
+    val filtered: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate(), Raster(tile, extent), layout, crs)
     val startDate = ZonedDateTime.parse("2017-01-01T00:00:00Z")
     val temporal = filtered.flatMap(tuple => {
       (1 to nbDates).map(index => (SpaceTimeKey(tuple._1, TemporalKey( startDate.plusDays(index) )), tuple._2))
@@ -1779,7 +1780,7 @@ object LayerFixtures {
     val multibandTiles = cellTypes.map(cellType => createMultiBandOfType(cellType))
     val zipped = multibandTiles.zipWithIndex
 
-    val filtered: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate, MultibandTile(arrayTile, arrayTile, arrayTile), TileLayout(layoutCols, layoutRows, arrayTile.cols/layoutCols, arrayTile.rows/layoutRows), crs)
+    val filtered: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate(), MultibandTile(arrayTile, arrayTile, arrayTile), TileLayout(layoutCols, layoutRows, arrayTile.cols/layoutCols, arrayTile.rows/layoutRows), crs)
 
     val temporal = filtered.flatMap(tuple => {
       zipped.map{ case (arrayTile, index) => (SpaceTimeKey(tuple._1, TemporalKey( startDate.plusDays(index) )), arrayTile)}

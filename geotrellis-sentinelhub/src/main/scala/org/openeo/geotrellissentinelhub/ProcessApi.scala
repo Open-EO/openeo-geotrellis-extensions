@@ -19,7 +19,7 @@ import java.time.{Duration, ZonedDateTime}
 import java.time.format.DateTimeFormatter.ISO_INSTANT
 import java.time.temporal.ChronoUnit.SECONDS
 import java.util
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 import scala.compat.java8.FunctionConverters._
 import scala.io.Source
 

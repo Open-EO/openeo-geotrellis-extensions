@@ -324,7 +324,7 @@ class ComputeStatsGeotrellisAdapterTest() {
     } yield (ZonedDateTime.parse(date).toLocalDate.atStartOfDay(ZoneOffset.UTC), physicalMeans)).toMap
 
     // run scripts/tsservice_means to regenerate these reference values
-    val referenceJson = IOUtils.toString(this.getClass.getResource("/org/openeo/geotrellis/TimeSeriesServiceFaparGeometriesMeans.json"))
+    val referenceJson = IOUtils.toString(this.getClass.getResource("/org/openeo/geotrellis/TimeSeriesServiceFaparGeometriesMeans.json"), java.nio.charset.StandardCharsets.UTF_8)
 
     val referenceAverages = GeometriesMeans.parse(referenceJson)
       .results

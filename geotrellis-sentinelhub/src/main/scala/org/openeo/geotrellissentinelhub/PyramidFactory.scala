@@ -20,7 +20,7 @@ import java.time.ZoneOffset.UTC
 import java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
 import java.time.{LocalTime, OffsetTime, ZonedDateTime}
 import java.util
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 object PyramidFactory {
   private val logger: Logger = LoggerFactory.getLogger(classOf[PyramidFactory])
@@ -87,7 +87,7 @@ object PyramidFactory {
     }
 
     val matchesMultipleTileIds = tileIdCriteria.get("in") match {
-      case tileIds: util.List[String] => tileIds.asScala.exists(actualTileId.contains)
+      case tileIds: util.List[_] => tileIds.asScala.exists(id => actualTileId.contains(id))
       case _ => true
     }
 
@@ -365,7 +365,7 @@ class PyramidFactory(collectionId: String, datasetId: String, catalogApi: Catalo
                   sequentialDays(from, to)
                     .map(day => SpaceTimeKey(spatialKey.col, spatialKey.row, day.toLocalDate.atStartOfDay(UTC)) -> tile)
                 else
-                  Stream.empty
+                  LazyList.empty
               }
 
             DatacubeSupport.applyDataMask(Some(dataCubeParameters), tilesRdd, metadata, pixelwiseMasking = true)
@@ -375,7 +375,7 @@ class PyramidFactory(collectionId: String, datasetId: String, catalogApi: Catalo
               logger.debug(s"simplified ${polygons.map(_.getNumGeometries).sum} polygons to ${simplified.getNumGeometries}")
               simplified
             } else {
-              val polygonsRDD = sc.parallelize(polygons, math.max(1, polygons.length / 100))
+              val polygonsRDD = sc.parallelize(polygons.toIndexedSeq, math.max(1, polygons.length / 100))
               // The requested polygons dictate which SpatialKeys will be read from the source files/streams.
               val requiredSpatialKeys = polygonsRDD.clipToGrid(metadata.layout)
               val transform = metadata.mapTransform
@@ -516,23 +516,26 @@ class PyramidFactory(collectionId: String, datasetId: String, catalogApi: Catalo
       val maskObject = datacubeParams.get.maskingCube.get
       requiredSpacetimeKeys.sparkContext.setCallSite("load_collection: filter mask keys")
       maskObject match {
-        case theMask: MultibandTileLayerRDD[SpaceTimeKey] =>
-          if (theMask.metadata.bounds.get._1.isInstanceOf[SpaceTimeKey]) {
+        case rawMask: RDD[_] with Metadata[_] =>
+          rawMask.metadata match {
+            case maskMeta: TileLayerMetadata[_] if maskMeta.bounds.get.minKey.isInstanceOf[SpaceTimeKey] =>
+              val theMask = rawMask.asInstanceOf[MultibandTileLayerRDD[SpaceTimeKey]]
 
-            //TODO: this partioner is none most of the time
-            // Perhaps try using the partitioner from the mask, but only valid after reprojection
-            val partitioner = requiredSpacetimeKeys.partitioner
-            // filtered mask to tiles with at least one valid pixel, remove others, so need to perform inner join
-            val filtered = DatacubeSupport.prepareMask(theMask, metadata, partitioner)
+              //TODO: this partioner is none most of the time
+              // Perhaps try using the partitioner from the mask, but only valid after reprojection
+              val partitioner = requiredSpacetimeKeys.partitioner
+              // filtered mask to tiles with at least one valid pixel, remove others, so need to perform inner join
+              val filtered = DatacubeSupport.prepareMask(theMask, metadata, partitioner)
 
-            if (logger.isDebugEnabled) {
-              logger.debug(s"SpacetimeMask mask reduces the input to: ${filtered.countApproxDistinct()} keys.")
-            }
+              if (logger.isDebugEnabled) {
+                logger.debug(s"SpacetimeMask mask reduces the input to: ${filtered.countApproxDistinct()} keys.")
+              }
 
-            datacubeParams.get.maskingCube = Some(filtered)
-            val result = requiredSpacetimeKeys.map(v=>(v,null)).join(filtered).map(tuple => tuple._1)
-            requiredSpacetimeKeys.sparkContext.clearCallSite()
-            return result
+              datacubeParams.get.maskingCube = Some(filtered)
+              val result = requiredSpacetimeKeys.map(v=>(v,null)).join(filtered).map(tuple => tuple._1)
+              requiredSpacetimeKeys.sparkContext.clearCallSite()
+              return result
+            case _ =>
           }
         case _ =>
       }

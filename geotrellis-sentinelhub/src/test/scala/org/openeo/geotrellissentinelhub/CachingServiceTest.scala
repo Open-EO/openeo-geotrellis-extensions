@@ -10,6 +10,7 @@ class CachingServiceTest {
   private val cachingService = new CachingService
 
   @Test
+  @scala.annotation.nowarn("cat=deprecation")
   def download_and_cache_results(): Unit = {
     val bucketName = "openeo-sentinelhub"
     val subfolder = "d100d49b-7c4d-4cf3-bd11-3e7997f3a916"

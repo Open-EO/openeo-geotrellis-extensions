@@ -56,7 +56,7 @@ object ComputeStatsGeotrellisAdapter {
 class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: String) {
   import ComputeStatsGeotrellisAdapter._
 
-  def this() {
+  def this() = {
     this("","")
   }
 
@@ -103,7 +103,7 @@ class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: St
       computeStatsGeotrellis.writeEmptyAggregateSpatial(scriptBuilder, datacube, bandCount, outputOptions)
       return
     }
-    val splitPolygons = splitOverlappingPolygons(polygons.polygons)
+    val splitPolygons = splitOverlappingPolygons(polygons.polygons.toIndexedSeq)
 
     if (splitPolygons._1.isEmpty) {
       computeStatsGeotrellis.writeEmptyAggregateSpatial(scriptBuilder, datacube, bandCount, outputOptions)
@@ -148,7 +148,7 @@ class ComputeStatsGeotrellisAdapter(zookeepers: String, accumuloInstanceName: St
     if (polygons.polygons.isEmpty) {
       return computeStatsGeotrellis.emptyAggregateSpatialDataFrame(scriptBuilder, datacube, bandCount)
     }
-    val splitPolygons = splitOverlappingPolygons(polygons.polygons)
+    val splitPolygons = splitOverlappingPolygons(polygons.polygons.toIndexedSeq)
     if (splitPolygons._1.isEmpty) {
       return computeStatsGeotrellis.emptyAggregateSpatialDataFrame(scriptBuilder, datacube, bandCount)
     }

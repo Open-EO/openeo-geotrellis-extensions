@@ -17,7 +17,7 @@ import java.time.{Duration, ZonedDateTime}
 import java.time.format.DateTimeFormatter.{BASIC_ISO_DATE, ISO_INSTANT}
 import java.util
 import java.util.UUID
-import scala.collection.JavaConverters._
+import scala.jdk.CollectionConverters._
 
 object BatchProcessingApi {
   private implicit val logger: Logger = LoggerFactory.getLogger(classOf[BatchProcessingApi])
