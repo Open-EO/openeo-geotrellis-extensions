@@ -11,7 +11,7 @@ import geotrellis.spark._
 import geotrellis.spark.testkit.TileLayerRDDBuilders
 import geotrellis.vector.Extent
 import org.apache.spark.{SparkConf, SparkContext}
-import org.junit.jupiter.api.Assertions.{assertArrayEquals, assertEquals, assertFalse, assertNull, assertTrue}
+import org.junit.jupiter.api.Assertions.{assertArrayEquals, assertEquals, assertFalse, assertNull, assertThrows, assertTrue}
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
 import org.openeo.geotrellis.{LayerFixtures, PixelType, zarr}
@@ -84,9 +84,21 @@ class ZarrWriterTest {
     assertEquals("group", node.get("node_type"))
   }
 
-  /** Checks the generic Zarr v3 array metadata and returns it. */
+  private def listChunkFiles(root: String, relPath: String): Set[String] = {
+    val chunkRoot = Paths.get(root, relPath, "c")
+    if (!Files.exists(chunkRoot)) return Set.empty
+    val stream = Files.walk(chunkRoot)
+    try {
+      stream.iterator().asScala
+        .filter(Files.isRegularFile(_))
+        .map(p => chunkRoot.relativize(p).toString.replace('\\', '/'))
+        .toSet
+    } finally stream.close()
+  }
+
+  /** Checks the generic Zarr v3 array metadata (plain or sharded) and returns it. */
   private def assertArray(node: JMap, shape: util.List[Integer], chunks: util.List[Integer], dims: util.List[String],
-                          fillValue: Any): JMap = {
+                          fillValue: Any, innerChunks: Option[util.List[Integer]] = None): JMap = {
     assertEquals(3, node.get("zarr_format"))
     assertEquals("array", node.get("node_type"))
     assertEquals(shape, node.get("shape"))
@@ -101,14 +113,32 @@ class ZarrWriterTest {
     }
     assertEquals(dims, node.get("dimension_names"))
     val codecs = node.get("codecs").asInstanceOf[util.List[JMap]]
+    innerChunks match {
+      case None =>
+        assertBytesZstdCodecs(codecs)
+      case Some(expectedInner) =>
+        assertEquals(1, codecs.size())
+        assertEquals("sharding_indexed", codecs.get(0).get("name"))
+        val shardConfig = map(codecs.get(0), "configuration")
+        assertEquals(expectedInner, shardConfig.get("chunk_shape"))
+        assertEquals("end", shardConfig.get("index_location"))
+        assertBytesZstdCodecs(shardConfig.get("codecs").asInstanceOf[util.List[JMap]])
+        val indexCodecs = shardConfig.get("index_codecs").asInstanceOf[util.List[JMap]]
+        assertEquals(2, indexCodecs.size())
+        assertEquals("bytes", indexCodecs.get(0).get("name"))
+        assertEquals("crc32c", indexCodecs.get(1).get("name"))
+    }
+    assertFalse(map(node, "attributes").containsKey("_ARRAY_DIMENSIONS"))
+    node
+  }
+
+  private def assertBytesZstdCodecs(codecs: util.List[JMap]): Unit = {
     assertEquals(2, codecs.size())
     assertEquals("bytes", codecs.get(0).get("name"))
     val bytesConfig = map(codecs.get(0), "configuration")
     if (bytesConfig != null) assertEquals("little", bytesConfig.get("endian"))
     assertEquals("zstd", codecs.get(1).get("name"))
     assertEquals(3, map(codecs.get(1), "configuration").get("level"))
-    assertFalse(map(node, "attributes").containsKey("_ARRAY_DIMENSIONS"))
-    node
   }
 
   private def assertDataAttributes(node: JMap, crsCode: String, expectedShape: util.List[Integer], expectedBbox: Extent, temporal: Boolean): Unit = {
@@ -170,7 +200,8 @@ class ZarrWriterTest {
       val filename = (tempDir / (filePrefix+".zarr")).toString()
       zarr.ZarrWriter.saveZarrGeneric(tileLayerRDD, filename, new ZarrOptions)
 
-      val node = assertArray(readNode(filename, filePrefix), util.Arrays.asList(1024, 2048), util.Arrays.asList(256, 256), util.Arrays.asList("y", "x"), expectedFill)
+      val node = assertArray(readNode(filename, filePrefix), util.Arrays.asList(1024, 2048), util.Arrays.asList(1024, 2048),
+        util.Arrays.asList("y", "x"), expectedFill, innerChunks = Some(util.Arrays.asList(256, 256)))
       assertEquals(expectedType, node.get("data_type"))
       // _FillValue is only written when the cell type defines no-data, and then equals fill_value
       if (multibandTile.cellType.isInstanceOf[NoNoData])
@@ -181,9 +212,8 @@ class ZarrWriterTest {
       assertDataAttributes(node, "EPSG:4326", util.Arrays.asList(1024, 2048),
         m.extent, temporal = false)
       assertXY(filename, 1024, 2048)
-      for (row <- 0 until layoutRows; col <- 0 until layoutCols) {
-        readChunkIfPresent(filename, filePrefix, row, col).foreach(c => assertEquals(256 * 256 * bytesPerValue(expectedType), c.length))
-      }
+      // Default sharding packs all 4x8 chunks into a single shard file instead of 32 small files
+      assertEquals(Set("0/0"), listChunkFiles(filename, filePrefix))
       assertRoundTrip(filename, filePrefix, multibandTile.band(0))
       assertConsolidated(filename, Set(filePrefix, "x", "y"))
       assertNoV2Files(filename)
@@ -219,13 +249,14 @@ class ZarrWriterTest {
 
       val m = tileLayerRDD.metadata
       for (band <- Seq("B01", "B02", "B04")) {
-        val node = assertArray(readNode(filename, band), util.Arrays.asList(1024, 2048), util.Arrays.asList(256, 256), util.Arrays.asList("y", "x"), expectedFill)
+        val node = assertArray(readNode(filename, band), util.Arrays.asList(1024, 2048), util.Arrays.asList(1024, 2048),
+          util.Arrays.asList("y", "x"), expectedFill, innerChunks = Some(util.Arrays.asList(256, 256)))
         assertDataAttributes(node, "EPSG:4326", util.Arrays.asList(1024, 2048), m.extent, temporal = false)
-        val size = bytesPerValue(node.get("data_type").toString)
-        for (row <- 0 until layoutRows; col <- 0 until layoutCols) {
-          readChunkIfPresent(filename, band, row, col).foreach(c => assertEquals(256 * 256 * size, c.length))
-        }
+        // All-fill-value shards (e.g. B02/B04 on BitArrayTile where even values map to 0) are omitted
+        val shardFiles = listChunkFiles(filename, band)
+        assertTrue(shardFiles.subsetOf(Set("0/0")), s"Unexpected shards for $band: $shardFiles")
       }
+      assertEquals(Set("0/0"), listChunkFiles(filename, "B01"))
       Seq("B01" -> tile, "B02" -> secondBand, "B04" -> thirdBand).foreach { case (band, expected) =>
         assertRoundTrip(filename, band, expected)
       }
@@ -281,7 +312,10 @@ class ZarrWriterTest {
     val node = readNode(filename, filePrefix)
     assertEquals("float32", node.get("data_type"))
     assertEquals(util.Arrays.asList(rows, cols), node.get("shape"))
-    assertEquals(util.Arrays.asList(tileSize, tileSize), map(map(node, "chunk_grid"), "configuration").get("chunk_shape"))
+    assertEquals(util.Arrays.asList(rows, cols), map(map(node, "chunk_grid"), "configuration").get("chunk_shape"))
+    val codecs = node.get("codecs").asInstanceOf[util.List[JMap]]
+    assertEquals("sharding_indexed", codecs.get(0).get("name"))
+    assertEquals(util.Arrays.asList(tileSize, tileSize), map(codecs.get(0), "configuration").get("chunk_shape"))
 
     val zarrArray = ZArray.open(Paths.get(filename, filePrefix))
     assertArrayEquals(Array(rows.toLong, cols.toLong), zarrArray.metadata().shape)
@@ -316,8 +350,9 @@ class ZarrWriterTest {
 
         val tileRows = dataCubeContextRDD.metadata.tileRows
         val tileCols = dataCubeContextRDD.metadata.tileCols
-        val node = assertArray(readNode(filename, prefix), util.Arrays.asList(2, 256, 256), util.Arrays.asList(1, tileRows, tileCols),
-          util.Arrays.asList("time", "y", "x"), expectedFill(pixeltype))
+        val node = assertArray(readNode(filename, prefix), util.Arrays.asList(2, 256, 256), util.Arrays.asList(1, 256, 256),
+          util.Arrays.asList("time", "y", "x"), expectedFill(pixeltype),
+          innerChunks = Some(util.Arrays.asList(1, tileRows, tileCols)))
         assertDataAttributes(node, "EPSG:3857", util.Arrays.asList(256, 256),
           extentTAP3857, temporal = true)
 
@@ -331,12 +366,10 @@ class ZarrWriterTest {
         assertEquals(date1.toInstant.toEpochMilli, timeBuf.getLong)
         assertEquals(date2.toInstant.toEpochMilli, timeBuf.getLong)
 
-        val size = bytesPerValue(node.get("data_type").toString)
-        val timeIndex = Map(date1.toInstant.toEpochMilli -> 0, date2.toInstant.toEpochMilli -> 1)
-        for (key <- dataCubeContextRDD.keys.collect()) {
-          readChunkIfPresent(filename, prefix, timeIndex(key.instant), key.row, key.col)
-            .foreach(chunk => assertEquals(tileRows * tileCols * size, chunk.length))
-        }
+        assertEquals(Set("0/0/0", "1/0/0"), listChunkFiles(filename, prefix))
+        val zarrArray = ZArray.open(Paths.get(filename, prefix))
+        assertArrayEquals(Array(2L, 256L, 256L), zarrArray.metadata().shape)
+        assertEquals(2 * 256 * 256, zarrArray.read().getSize)
         assertXY(filename, 256, 256)
         assertConsolidated(filename, Set(prefix, "x", "y", "time"))
         assertNoV2Files(filename)
@@ -415,5 +448,238 @@ class ZarrWriterTest {
     assertEquals(java.util.Collections.singleton("openEO"), item.assets.keySet)
     assertEquals(filename, item.assets.values.iterator.next.href)
     assertEquals("application/vnd+zarr", item.assets.values.iterator.next.mediaType)
+  }
+
+  @Test
+  def testShardingDisabled(@TempDir tempDir: Path): Unit = {
+    val layoutCols = 4
+    val layoutRows = 2
+    val intImage = LayerFixtures.createTextImage(layoutCols * 256, layoutRows * 256)
+    val tile = IntArrayTile(intImage.map(_.toInt), layoutCols * 256, layoutRows * 256)
+    val rdd = TileLayerRDDBuilders.createMultibandTileLayerRDD(ZarrWriterTest.sc, MultibandTile(tile), TileLayout(layoutCols, layoutRows, 256, 256), LatLng)
+
+    val options = new ZarrOptions
+    options.setShardingEnabled(false)
+    val filename = (tempDir / "unsharded.zarr").toString()
+    zarr.ZarrWriter.saveZarrGeneric(rdd, filename, options)
+
+    assertArray(readNode(filename, "unsharded"), util.Arrays.asList(512, 1024), util.Arrays.asList(256, 256),
+      util.Arrays.asList("y", "x"), Int.MinValue, innerChunks = None)
+    val expectedChunks = (for (r <- 0 until layoutRows; c <- 0 until layoutCols) yield s"$r/$c").toSet
+    assertEquals(expectedChunks, listChunkFiles(filename, "unsharded"))
+    for (row <- 0 until layoutRows; col <- 0 until layoutCols) {
+      readChunkIfPresent(filename, "unsharded", row, col).foreach(c => assertEquals(256 * 256 * 4, c.length))
+    }
+    assertRoundTrip(filename, "unsharded", tile)
+  }
+
+  @Test
+  def testCustomShardAndChunkSizeSpatial(@TempDir tempDir: Path): Unit = {
+    val layoutCols = 8
+    val layoutRows = 4
+    val cols = layoutCols * 256
+    val rows = layoutRows * 256
+    val values = Array.tabulate(rows * cols)(i => (i % 10000).toFloat / 100.0f)
+    val tile = FloatArrayTile(values, cols, rows)
+    val band2 = tile.mapDouble(v => v * 2.0 + 1.0)
+    val rdd = TileLayerRDDBuilders.createMultibandTileLayerRDD(ZarrWriterTest.sc, MultibandTile(tile, band2), TileLayout(layoutCols, layoutRows, 256, 256), LatLng)
+
+    val options = new ZarrOptions
+    options.setBands(2, new util.ArrayList(util.Arrays.asList("B04", "B08")))
+    // Also verify passing "t" on a spatial cube is gracefully ignored
+    options.setShardSize(Map[String, Integer]("t" -> 1, "y" -> 512, "x" -> 512).asJava)
+    options.setChunkSize(Map[String, Integer]("t" -> 1, "y" -> 128, "x" -> 128).asJava)
+
+    val filename = (tempDir / "customShards.zarr").toString()
+    zarr.ZarrWriter.saveZarrGeneric(rdd, filename, options)
+
+    val expectedShards = (for (sy <- 0 until 2; sx <- 0 until 4) yield s"$sy/$sx").toSet
+    for ((band, expected) <- Seq("B04" -> tile, "B08" -> band2)) {
+      assertArray(readNode(filename, band), util.Arrays.asList(rows, cols), util.Arrays.asList(512, 512),
+        util.Arrays.asList("y", "x"), "NaN", innerChunks = Some(util.Arrays.asList(128, 128)))
+      assertEquals(expectedShards, listChunkFiles(filename, band))
+      assertRoundTrip(filename, band, expected)
+    }
+
+    // Verify partial read across shard boundary via zarr-java
+    val arr = ZArray.open(Paths.get(filename, "B04"))
+    val sub = arr.read(Array(400L, 400L), Array(256L, 256L))
+    for (r <- 0 until 256; c <- 0 until 256) {
+      assertEquals(tile.getDouble(400 + c, 400 + r), sub.getDouble(r * 256 + c), 1e-6)
+    }
+    assertConsolidated(filename, Set("B04", "B08", "x", "y"))
+  }
+
+  @Test
+  def testTemporalSharding(@TempDir tempDir: Path): Unit = {
+    val cols = 512
+    val rows = 512
+    val baseDate = ZonedDateTime.parse("2023-06-01T00:00:00Z")
+    val dates = (0 until 4).map(d => baseDate.plusDays(d))
+    val layout = TileLayout(2, 2, 256, 256)
+
+    val perDateTiles: Seq[IntArrayTile] = dates.indices.map { ti =>
+      val arr = Array.tabulate(rows * cols)(idx => ti * 1000000 + idx)
+      IntArrayTile(arr, cols, rows)
+    }
+
+    val baseRdd = TileLayerRDDBuilders.createMultibandTileLayerRDD(ZarrWriterTest.sc, MultibandTile(perDateTiles.head), layout, LatLng)
+    val baseMd = baseRdd.metadata
+    val stEntries = perDateTiles.zip(dates).flatMap { case (fullTile, dt) =>
+      val single = TileLayerRDDBuilders.createMultibandTileLayerRDD(ZarrWriterTest.sc, MultibandTile(fullTile), layout, LatLng)
+      single.collect().map { case (sk, mbt) => (SpaceTimeKey(sk, dt), mbt) }
+    }
+    val stBounds = geotrellis.layer.KeyBounds(
+      SpaceTimeKey(0, 0, dates.head),
+      SpaceTimeKey(layout.layoutCols - 1, layout.layoutRows - 1, dates.last)
+    )
+    val stMetadata = geotrellis.layer.TileLayerMetadata(baseMd.cellType, baseMd.layout, baseMd.extent, baseMd.crs, stBounds)
+    val stRdd: MultibandTileLayerRDD[SpaceTimeKey] = ContextRDD(ZarrWriterTest.sc.parallelize(stEntries, 4), stMetadata)
+
+    val options = new ZarrOptions
+    options.setShardSize(2, 256, 256)
+    options.setChunkSize(1, 128, 128)
+
+    val filename = (tempDir / "temporalShards.zarr").toString()
+    zarr.ZarrWriter.saveZarr(stRdd, filename, options)
+
+    assertArray(readNode(filename, "temporalShards"), util.Arrays.asList(4, rows, cols), util.Arrays.asList(2, 256, 256),
+      util.Arrays.asList("time", "y", "x"), Int.MinValue, innerChunks = Some(util.Arrays.asList(1, 128, 128)))
+    // 4 timestamps / shard_t=2 => 2 temporal shards x 2 y-shards x 2 x-shards = 8 shard files
+    val expectedShards = (for (st <- 0 until 2; sy <- 0 until 2; sx <- 0 until 2) yield s"$st/$sy/$sx").toSet
+    assertEquals(expectedShards, listChunkFiles(filename, "temporalShards"))
+
+    val zarrArray = ZArray.open(Paths.get(filename, "temporalShards"))
+    for (ti <- dates.indices) {
+      val slice = zarrArray.read(Array(ti.toLong, 0L, 0L), Array(1L, rows.toLong, cols.toLong))
+      val actual = Array.tabulate(rows * cols)(i => slice.getInt(i))
+      assertArrayEquals(perDateTiles(ti).toArray(), actual, s"Timestamp $ti differs")
+    }
+  }
+
+  @Test
+  def testNonMultipleTileAndShardSizes(@TempDir tempDir: Path): Unit = {
+    val cols = 4 * 256
+    val rows = 2 * 256
+    val values = Array.tabulate(rows * cols)(i => i)
+    val tile = IntArrayTile(values, cols, rows)
+    val rdd = TileLayerRDDBuilders.createMultibandTileLayerRDD(ZarrWriterTest.sc, MultibandTile(tile), TileLayout(4, 2, 256, 256), LatLng)
+
+    // Case 1: shard_size (384) is NOT a multiple of GeoTrellis tileSize (256), while chunk_size (128) divides shard_size
+    val optsSplit = new ZarrOptions
+    optsSplit.setShardSize(384, 384)
+    optsSplit.setChunkSize(128, 128)
+    val fileSplit = (tempDir / "splitTiles.zarr").toString()
+    zarr.ZarrWriter.saveZarrGeneric(rdd, fileSplit, optsSplit)
+
+    assertArray(readNode(fileSplit, "splitTiles"), util.Arrays.asList(rows, cols), util.Arrays.asList(384, 384),
+      util.Arrays.asList("y", "x"), Int.MinValue, innerChunks = Some(util.Arrays.asList(128, 128)))
+    // rows=512 -> ceil(512/384)=2 y-shards, cols=1024 -> ceil(1024/384)=3 x-shards => 6 shards
+    assertEquals((for (sy <- 0 until 2; sx <- 0 until 3) yield s"$sy/$sx").toSet, listChunkFiles(fileSplit, "splitTiles"))
+    assertRoundTrip(fileSplit, "splitTiles", tile)
+
+    // Case 2: inner chunk_size (512) is LARGER than GeoTrellis tileSize (256)
+    val optsLarger = new ZarrOptions
+    optsLarger.setShardSize(512, 1024)
+    optsLarger.setChunkSize(512, 512)
+    val fileLarger = (tempDir / "largerChunks.zarr").toString()
+    zarr.ZarrWriter.saveZarrGeneric(rdd, fileLarger, optsLarger)
+
+    assertArray(readNode(fileLarger, "largerChunks"), util.Arrays.asList(rows, cols), util.Arrays.asList(512, 1024),
+      util.Arrays.asList("y", "x"), Int.MinValue, innerChunks = Some(util.Arrays.asList(512, 512)))
+    assertEquals(Set("0/0"), listChunkFiles(fileLarger, "largerChunks"))
+    assertRoundTrip(fileLarger, "largerChunks", tile)
+
+    // Case 3: unsharded with custom chunk_size different from tileSize
+    val optsUnshardedCustom = new ZarrOptions
+    optsUnshardedCustom.setShardingEnabled(false)
+    optsUnshardedCustom.setChunkSize(128, 512)
+    val fileUnsharded = (tempDir / "unshardedCustom.zarr").toString()
+    zarr.ZarrWriter.saveZarrGeneric(rdd, fileUnsharded, optsUnshardedCustom)
+
+    assertArray(readNode(fileUnsharded, "unshardedCustom"), util.Arrays.asList(rows, cols), util.Arrays.asList(128, 512),
+      util.Arrays.asList("y", "x"), Int.MinValue, innerChunks = None)
+    assertEquals((for (r <- 0 until 4; c <- 0 until 2) yield s"$r/$c").toSet, listChunkFiles(fileUnsharded, "unshardedCustom"))
+    assertRoundTrip(fileUnsharded, "unshardedCustom", tile)
+  }
+
+  @Test
+  def testAllNoDataShardOmitted(@TempDir tempDir: Path): Unit = {
+    val cols = 1024
+    val rows = 512
+    val noData = -999
+    val values = Array.tabulate(rows * cols) { idx =>
+      val x = idx % cols
+      if (x < 512) idx else noData
+    }
+    val tile = IntArrayTile(values, cols, rows, IntUserDefinedNoDataCellType(noData))
+    val rdd = TileLayerRDDBuilders.createMultibandTileLayerRDD(ZarrWriterTest.sc, MultibandTile(tile), TileLayout(4, 2, 256, 256), LatLng)
+
+    val options = new ZarrOptions
+    options.setShardSize(512, 512)
+    options.setChunkSize(256, 256)
+    val filename = (tempDir / "sparseShards.zarr").toString()
+    zarr.ZarrWriter.saveZarrGeneric(rdd, filename, options)
+
+    // Left shard (0/0) has data; right shard (0/1) is all fill value and should not be written
+    assertEquals(Set("0/0"), listChunkFiles(filename, "sparseShards"))
+    assertRoundTrip(filename, "sparseShards", tile)
+  }
+
+  @Test
+  def testResolveBlockLayoutClampingAndDefaults(): Unit = {
+    // Large array keeps default 4096x4096 shard size
+    val defaultOpts = new ZarrOptions
+    val (outerLarge, innerLarge) = zarr.ZarrWriter.resolveBlockLayout(Array(10, 10000, 12000), 256, 256, hasTemp = true, defaultOpts, "float32")
+    assertArrayEquals(Array(1, 4096, 4096), outerLarge)
+    assertArrayEquals(Array(1, 256, 256), innerLarge.get)
+
+    // Small non-aligned array clamps shard size to ceil(dim / chunk) * chunk
+    val (outerSmall, innerSmall) = zarr.ZarrWriter.resolveBlockLayout(Array(300, 200), 256, 256, hasTemp = false, defaultOpts, "float32")
+    assertArrayEquals(Array(512, 256), outerSmall)
+    assertArrayEquals(Array(256, 256), innerSmall.get)
+
+    // Unusual tile size that does not divide 4096 rounds default shard size down to a valid multiple
+    val (outerOdd, innerOdd) = zarr.ZarrWriter.resolveBlockLayout(Array(10000, 10000), 300, 300, hasTemp = false, defaultOpts, "int16")
+    assertArrayEquals(Array(3900, 3900), outerOdd)
+    assertArrayEquals(Array(300, 300), innerOdd.get)
+
+    // "time" alias is normalized to "t"
+    val aliasOpts = new ZarrOptions
+    aliasOpts.setShardSize(Map[String, Integer]("time" -> 4, "y" -> 512, "x" -> 512).asJava)
+    aliasOpts.setChunkSize(Map[String, Integer]("time" -> 2, "y" -> 256, "x" -> 256).asJava)
+    val (outerAlias, innerAlias) = zarr.ZarrWriter.resolveBlockLayout(Array(10, 1024, 1024), 256, 256, hasTemp = true, aliasOpts, "float32")
+    assertArrayEquals(Array(4, 512, 512), outerAlias)
+    assertArrayEquals(Array(2, 256, 256), innerAlias.get)
+  }
+
+  @Test
+  def testInvalidShardAndChunkOptions(): Unit = {
+    val opts = new ZarrOptions
+    assertThrows(classOf[IllegalArgumentException], () => opts.setShardSize(0, 256))
+    assertThrows(classOf[IllegalArgumentException], () => opts.setChunkSize(-1, 256))
+    assertThrows(classOf[IllegalArgumentException], () => opts.setShardSize(Map[String, Integer]("z" -> 256).asJava))
+    assertThrows(classOf[IllegalArgumentException], () => opts.setShardSize(Map[String, Integer]("t" -> 1, "time" -> 1).asJava))
+    assertThrows(classOf[IllegalArgumentException], () => opts.setShardSize(Map[String, AnyRef]("x" -> java.lang.Double.valueOf(256.5)).asJava))
+
+    // shard_size not a multiple of chunk_size
+    val badMultiple = new ZarrOptions
+    badMultiple.setShardSize(500, 512)
+    badMultiple.setChunkSize(256, 256)
+    assertThrows(classOf[IllegalArgumentException], () =>
+      zarr.ZarrWriter.resolveBlockLayout(Array(1024, 1024), 256, 256, hasTemp = false, badMultiple, "float32"))
+
+    // shard_size smaller than chunk_size
+    val smallerShard = new ZarrOptions
+    smallerShard.setShardSize(128, 128)
+    smallerShard.setChunkSize(256, 256)
+    assertThrows(classOf[IllegalArgumentException], () =>
+      zarr.ZarrWriter.resolveBlockLayout(Array(1024, 1024), 256, 256, hasTemp = false, smallerShard, "float32"))
+
+    // >2 GiB shard buffer rejected cleanly
+    val hugeShard = new ZarrOptions
+    hugeShard.setShardSize(100, 4096, 4096)
+    assertThrows(classOf[IllegalArgumentException], () =>
+      zarr.ZarrWriter.resolveBlockLayout(Array(100, 8192, 8192), 256, 256, hasTemp = true, hugeShard, "float32"))
   }
 }
