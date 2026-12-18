@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `reduce_spatial`: support CSV/Parquet output format options (`file` and `distributed` filesystems) and in-memory DataFrame results ([#1011](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1011)).
 - Python-Jep UDFs in `apply_neighborhood` can run per temporal window (e.g. `P1M`), optionally with a temporal overlap (Open-EO/openeo-geopyspark-driver#1977).
 - `load_stac` from Microsoft Planetary Computer: reads renew the SAS token of the asset URLs when it is about to expire, or after an HTTP 403, instead of failing once the token (valid for about 45 minutes) expires. Jobs that read for longer than that, e.g. large areas or busy clusters, failed with `403 Server failed to authenticate the request`. The new `PlanetaryComputerRangeReaderProvider` only claims Azure Blob URLs with a SAS token and wraps `CustomizableHttpRangeReader`; tokens come from `PC_SDK_SAS_URL` (default `https://planetarycomputer.microsoft.com/api/sas/v1/token`), like the planetary-computer Python SDK.
+- `ZarrWriter`: support writing a single Zarr v3 sharded store shard by shard (`saveZarrShard`/`saveZarrShardSpatial`, `finalizeZarr`, `ShardPlanner.planShards`, `DataCubeParameters.setFixedLayout`) for per-shard Spark job execution (Open-EO/openeo-geopyspark-driver#2009, Open-EO/openeo-geopyspark-driver#1842).
 
 
 ### Changed

@@ -4,17 +4,20 @@ import com.fasterxml.jackson.databind.{ObjectMapper, SerializationFeature}
 import dev.zarr.zarrjava.core.Attributes
 import dev.zarr.zarrjava.store.FilesystemStore
 import dev.zarr.zarrjava.v3.{Array => ZArray, DataType => ZDataType}
-import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey}
-import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType, ByteUserDefinedNoDataCellType, CellType, DoubleArrayTile, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatArrayTile, FloatCellType, FloatConstantNoDataCellType, FloatUserDefinedNoDataCellType, IntCellType, IntConstantNoDataCellType, IntUserDefinedNoDataCellType, MultibandTile, NODATA, ShortCellType, ShortConstantNoDataCellType, ShortUserDefinedNoDataCellType, Tile, UByteCellType, UByteConstantNoDataCellType, UByteUserDefinedNoDataCellType, UShortCellType, UShortConstantNoDataCellType, UShortUserDefinedNoDataCellType, byteNODATA, doubleNODATA, floatNODATA, shortNODATA, ubyteNODATA, ushortNODATA}
-import geotrellis.spark.{ContextRDD, MultibandTileLayerRDD}
-import geotrellis.vector.ProjectedExtent
+import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
+import geotrellis.raster.crop.Crop.Options
+import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType, ByteUserDefinedNoDataCellType, CellType, CroppedTile, DoubleArrayTile, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatArrayTile, FloatCellType, FloatConstantNoDataCellType, FloatUserDefinedNoDataCellType, GridBounds, IntCellType, IntConstantNoDataCellType, IntUserDefinedNoDataCellType, MultibandTile, NODATA, ShortCellType, ShortConstantNoDataCellType, ShortUserDefinedNoDataCellType, Tile, UByteCellType, UByteConstantNoDataCellType, UByteUserDefinedNoDataCellType, UShortCellType, UShortConstantNoDataCellType, UShortUserDefinedNoDataCellType, byteNODATA, doubleNODATA, floatNODATA, shortNODATA, ubyteNODATA, ushortNODATA}
+import geotrellis.spark._
+import geotrellis.vector.{Extent, ProjectedExtent}
 import org.apache.spark.HashPartitioner
+import org.apache.spark.rdd.RDD
 import org.apache.spark.storage.StorageLevel
-import org.openeo.geotrellis.OutputPreprocessing
-import org.slf4j.LoggerFactory
-
+import org.apache.spark.util.LongAccumulator
 import org.openeo.geotrellis.GeneralUtils.fixBboxLargerThanWorld
+import org.openeo.geotrellis.OutputPreprocessing
+import org.openeo.geotrellis.sharding.ShardPlan
 import org.openeo.geotrellis.stac.{Asset, Item, MediaType, formatDate}
+import org.slf4j.LoggerFactory
 
 import java.nio.file.{Files, Path, Paths}
 import java.time.{Instant, ZoneOffset, ZonedDateTime}
@@ -40,15 +43,15 @@ object ZarrWriter {
 
   private lazy val objectMapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT)
 
-  def saveZarr(rdd:MultibandTileLayerRDD[SpaceTimeKey],path:String, zarrOptions: ZarrOptions): Item = {
-    saveZarrGeneric(rdd,path,zarrOptions)
+  def saveZarr(rdd: MultibandTileLayerRDD[SpaceTimeKey], path: String, zarrOptions: ZarrOptions): Item = {
+    saveZarrGeneric(rdd, path, zarrOptions)
   }
 
-  def saveZarrSpatial(rdd:MultibandTileLayerRDD[SpatialKey],path:String, zarrOptions: ZarrOptions): Item = {
-    saveZarrGeneric(rdd,path,zarrOptions)
+  def saveZarrSpatial(rdd: MultibandTileLayerRDD[SpatialKey], path: String, zarrOptions: ZarrOptions): Item = {
+    saveZarrGeneric(rdd, path, zarrOptions)
   }
 
-  def saveZarrGeneric[K: SpatialComponent: Boundable : ClassTag](inputRdd:MultibandTileLayerRDD[K],path:String, zarrOptions: ZarrOptions): Item = {
+  def saveZarrGeneric[K: SpatialComponent: Boundable: ClassTag](inputRdd: MultibandTileLayerRDD[K], path: String, zarrOptions: ZarrOptions): Item = {
     // Tiles are written by key index, so the layout must start at the (cropped) extent used for the coordinates.
     val (gridBounds, croppedExtent, preprocessed) = OutputPreprocessing.preProcess(inputRdd, zarrOptions.cropBounds, retainNoDataTiles = true, alignLayoutToCrop = true)
     val rdd: MultibandTileLayerRDD[K] = ContextRDD(preprocessed, preprocessed.metadata)
@@ -56,12 +59,7 @@ object ZarrWriter {
     try {
       val rows = gridBounds.height
       val cols = gridBounds.width
-
-      val bandNames: Array[String] =
-        if (zarrOptions.numberBands > 1) {
-          checkBandNames(zarrOptions.bandNames)
-          zarrOptions.bandNames
-        } else Array(getGroupName(path))
+      val bandNames = bandNamesOf(path, zarrOptions)
 
       val metadata = rdd.metadata
       val cellType = metadata.cellType
@@ -69,63 +67,18 @@ object ZarrWriter {
       val tileRows = metadata.tileRows
       val tileCols = metadata.tileCols
 
-      val (xValues, yValues) = OutputPreprocessing.pixelCenterCoordinates(croppedExtent, metadata.cellwidth, metadata.cellheight, cols, rows)
+      val timeAxis = timeAxisOf(rdd.keys.collect())
+      val hasTemp = timeAxis.isDefined
+      val shape = timeAxis.map(instants => instants.length +: Array(rows, cols)).getOrElse(Array(rows, cols))
+      val (nodeNames, shardShape, _) = writeStoreStructure(path, metadata, zarrOptions, croppedExtent, rows, cols, bandNames, timeAxis, timeAxisInAttributes = false)
+      val timeValues: Map[Long, Int] = timeAxis.map(_.zipWithIndex.toMap).getOrElse(Map.empty)
 
-      val keys = rdd.keys.collect()
-      val shapeOri = Array[Int](rows, cols)
-      val (timeValues: Map[Long, Int], shape: Array[Int], hasTemp: Boolean) = keys match {
-        case m: Array[SpaceTimeKey] =>
-          val dist = m.map(_.temporalKey.instant).distinct.sorted
-          writeCoordinate(path, "time", "int64", Long.box(0L), dist)
-          (dist.zipWithIndex.toMap, dist.length +: shapeOri, true)
-        case _ => (Map[Long, Int](), shapeOri, false)
-      }
+      val (blockY, blockX) = if (hasTemp) (shardShape(1), shardShape(2)) else (shardShape(0), shardShape(1))
+      val spatialBlocks = math.max(1L, ((rows + blockY - 1) / blockY).toLong * ((cols + blockX - 1) / blockX))
+      writeBlocks(rdd, path, bandNames, rows, cols, tileRows, tileCols, shape, shardShape, hasTemp,
+        cellType, zarrType, fillValue, timeValues, rowOffset = 0, colOffset = 0, spatialBlockCount = spatialBlocks, counter = None)
 
-      val (shardShape, innerChunkShape) = resolveBlockLayout(shape, tileRows, tileCols, hasTemp, zarrOptions, zarrType)
-      logger.debug(
-        s"Writing Zarr with bandNames: ${zarrOptions.bandNames.mkString("Array(", ", ", ")")}, " +
-          s"cellType: $cellType, zarrType: $zarrType, fillValue: $fillValue, " +
-          s"shardShape: ${shardShape.mkString("[", ", ", "]")}, " +
-          s"chunkShape: ${innerChunkShape.mkString("[", ", ", "]")}"
-      )
-
-      val dataAttributes = new dataAttribute(metadata, croppedExtent, rows, cols, zarrOptions, hasTemp)
-      // _FillValue lets xarray mask no-data; only set when the cell type defines no-data
-      val noDataAttributes: Map[String, Object] =
-        fillValue.map(v => Map[String, Object]("_FillValue" -> fillValueJson(zarrType, Some(v)))).getOrElse(Map.empty)
-      for (bandName <- bandNames) {
-        createArray(path, bandName, shape, shardShape, zarrType, fillValueJson(zarrType, fillValue),
-          dataAttributes, noDataAttributes, Some(innerChunkShape))
-      }
-
-      writeCoordinate(path, "x", "float64", "NaN", xValues.toArray)
-      writeCoordinate(path, "y", "float64", "NaN", yValues.toArray)
-
-      val (blockT, blockY, blockX) =
-        if (hasTemp) (shardShape(0), shardShape(1), shardShape(2))
-        else (1, shardShape(0), shardShape(1))
-
-      if (blockT == 1 && blockY == tileRows && blockX == tileCols) {
-        // Each GeoTrellis tile maps 1:1 to a single Zarr shard: write directly without shuffling.
-        rdd.foreachPartition { partition =>
-          if (partition.hasNext) {
-            // Array handles are not serializable: open them once per partition.
-            val store = new FilesystemStore(path)
-            val arrays = bandNames.map(name => ZArray.open(store.resolve(name)))
-            partition.foreach { case (key, multibandTile) =>
-              writeData(multibandTile, key, arrays, tileRows, tileCols, cellType, zarrType, timeValues)
-            }
-          }
-        }
-      } else {
-        writeAssembledBlocks(
-          rdd, path, bandNames, rows, cols, tileRows, tileCols,
-          shape, shardShape, blockT, blockY, blockX, hasTemp,
-          cellType, zarrType, fillValue, timeValues
-        )
-      }
-
-      writeRootGroup(path, bandNames.toSeq ++ Seq("x", "y") ++ (if (hasTemp) Seq("time") else Seq.empty))
+      writeRootGroup(path, nodeNames)
 
       val (startDatetime, endDatetime) =
         if (timeValues.nonEmpty) {
@@ -139,6 +92,159 @@ object ZarrWriter {
         startDatetime = startDatetime, endDatetime = endDatetime)
     } finally {
       rdd.unpersist(blocking = false)
+    }
+  }
+
+  /**
+   * Writes one shard of a larger Zarr v3 sharded output: only the tiles of the shard are assembled and written into
+   * their Zarr v3 shard file(s) at the position they have in the complete output (see
+   * [[org.openeo.geotrellis.sharding.ShardPlanner.planShards]]), without realigning the layout.
+   *
+   * The first shard that has data (no `reference` in the options) also creates the structure of the store and
+   * determines the time axis. The result of that shard has to be set as `reference` of all other shards, which are
+   * validated against it: they fail on a different data type, different bands, or a date that is not part of the time
+   * axis. [[finalizeZarr]] writes the root group with the consolidated metadata once all shards are done.
+   *
+   * Writing a shard twice overwrites its previous attempt cleanly, so a retried shard is idempotent.
+   */
+  def saveZarrShard(rdd: MultibandTileLayerRDD[SpaceTimeKey], path: String, zarrOptions: ZarrOptions): ZarrShardResult = {
+    saveZarrShardGeneric(rdd, path, zarrOptions)
+  }
+
+  def saveZarrShardSpatial(rdd: MultibandTileLayerRDD[SpatialKey], path: String, zarrOptions: ZarrOptions): ZarrShardResult = {
+    saveZarrShardGeneric(rdd, path, zarrOptions)
+  }
+
+  def saveZarrShardGeneric[K: SpatialComponent: Boundable: ClassTag](inputRdd: MultibandTileLayerRDD[K], path: String, zarrOptions: ZarrOptions): ZarrShardResult = {
+    val plan = zarrOptions.shardPlan.getOrElse(throw new IllegalArgumentException("save_result zarr: no shard plan was set"))
+    val shard = zarrOptions.shard.getOrElse(throw new IllegalArgumentException("save_result zarr: no shard was set"))
+    val metadata = inputRdd.metadata
+    if (metadata.tileCols != plan.tileCols || metadata.tileRows != plan.tileRows) {
+      throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has ${metadata.tileCols}x${metadata.tileRows} pixel tiles, but ${plan.tileCols}x${plan.tileRows} was planned")
+    }
+    val (rowOffset, colOffset) = plan.tileOffset(metadata.layout).getOrElse(
+      throw new IllegalStateException(s"save_result zarr: the layout ${metadata.layout.extent} of shard ${shard.index} is not aligned with the output grid at ${plan.outputExtent}"))
+
+    val effectiveOptions = alignOptionsToPlan(zarrOptions, plan)
+    val bandNames = bandNamesOf(path, effectiveOptions)
+    val cellType = metadata.cellType
+    val (zarrType: String, fillValue: Option[Number]) = toZarrType(cellType)
+    logger.info(s"Writing Zarr shard ${shard.index} (tiles ${shard.tileBounds}, offset ($rowOffset, $colOffset)) with cellType: $cellType, zarrType: $zarrType, fillValue: $fillValue")
+
+    val tileRows = metadata.tileRows
+    val tileCols = metadata.tileCols
+    val tileLayout = metadata.tileLayout
+    val chunkBounds = shard.tileBounds
+
+    // like the unsharded save: whatever lies beyond the output extent becomes nodata, so border shards are identical
+    val shardRdd = inputRdd
+      .crop(plan.outputExtent, Options(force = false))
+      // only the tiles of the shard, by their position in the output tile grid
+      .filter { case (k, _) =>
+        val spatialKey = spatialKeyOf(k)
+        chunkBounds.contains(spatialKey.col + colOffset, spatialKey.row + rowOffset)
+      }
+      .map { case (k, multibandTile) =>
+        // tiles are kept at their full size, also at the border of the extent
+        (k, multibandTile.mapBands((_: Int, t: Tile) => CroppedTile(t, GridBounds(0, 0, tileLayout.tileCols - 1, tileLayout.tileRows - 1))))
+      }
+    val tileCounter = inputRdd.sparkContext.longAccumulator(s"zarr tiles of shard ${shard.index}")
+
+    effectiveOptions.reference match {
+      case Some(reference) =>
+        val shardZarrType = zarrTypeDescription(cellType)
+        val outputZarrType = zarrTypeDescription(reference.cellType)
+        if (shardZarrType != outputZarrType) {
+          throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has cell type $cellType ($shardZarrType), but the output was initialised with ${reference.cellType} ($outputZarrType)")
+        }
+        if (!reference.bandNames.sameElements(bandNames)) {
+          throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has bands ${bandNames.mkString(",")}, but the output was initialised with ${reference.bandNames.mkString(",")}")
+        }
+        val shape =
+          if (reference.hasTimeDimension) Array(reference.timeAxis.length, plan.rows, plan.cols)
+          else Array(plan.rows, plan.cols)
+        val (shardShape, innerChunkShape) = resolveBlockLayout(shape, tileRows, tileCols, reference.hasTimeDimension, effectiveOptions, zarrType)
+        if (reference.shardShape.nonEmpty && !reference.shardShape.sameElements(shardShape)) {
+          throw new IllegalStateException(
+            s"save_result zarr: shard ${shard.index} resolved shard shape ${shardShape.mkString("[", ", ", "]")}, " +
+              s"but the output was initialised with ${reference.shardShape.mkString("[", ", ", "]")}")
+        }
+        writeBlocks(shardRdd, path, bandNames, plan.rows, plan.cols, tileRows, tileCols, shape, shardShape,
+          reference.hasTimeDimension, cellType, zarrType, fillValue, reference.timeIndex, rowOffset, colOffset,
+          spatialBlockCount = 1L, counter = Some(tileCounter))
+        new ZarrShardResult(reference.cellType, reference.bandNames, reference.hasTimeDimension, reference.timeAxis,
+          initialisedOutput = false, tileCounter.sum, reference.nodeNames, shardShape, innerChunkShape)
+
+      case None =>
+        shardRdd.persist(StorageLevel.MEMORY_AND_DISK)
+        try {
+          // computes and caches the shard
+          val keys = shardRdd.keys.collect()
+          if (keys.isEmpty) {
+            logger.info(s"Zarr shard ${shard.index} has no data")
+            new ZarrShardResult(cellType, bandNames, hasTimeDimension = false, Array.emptyLongArray, initialisedOutput = false, 0L, Array.empty[String])
+          } else {
+            val timeAxis = timeAxisOf(keys)
+            val hasTemp = timeAxis.isDefined
+            val shape = timeAxis.map(instants => instants.length +: Array(plan.rows, plan.cols)).getOrElse(Array(plan.rows, plan.cols))
+            val (nodeNames, shardShape, innerChunkShape) = writeStoreStructure(path, metadata, effectiveOptions, plan.outputExtent, plan.rows, plan.cols, bandNames, timeAxis, timeAxisInAttributes = true)
+            val timeValues: Map[Long, Int] = timeAxis.map(_.zipWithIndex.toMap).getOrElse(Map.empty)
+            writeBlocks(shardRdd, path, bandNames, plan.rows, plan.cols, tileRows, tileCols, shape, shardShape,
+              hasTemp, cellType, zarrType, fillValue, timeValues, rowOffset, colOffset,
+              spatialBlockCount = 1L, counter = Some(tileCounter))
+            new ZarrShardResult(cellType, bandNames, hasTemp, timeAxis.getOrElse(Array.emptyLongArray),
+              initialisedOutput = true, tileCounter.sum, nodeNames.toArray, shardShape, innerChunkShape)
+          }
+        } finally {
+          shardRdd.unpersist()
+        }
+    }
+  }
+
+  /** Marks a sharded output as complete by writing its root group with the consolidated metadata of all arrays. */
+  def finalizeZarr(path: String, initialisingShard: ZarrShardResult): Unit = {
+    if (!initialisingShard.initialisedOutput) {
+      throw new IllegalArgumentException("save_result zarr: the shard to finalize with did not initialise the output")
+    }
+    writeRootGroup(path, initialisingShard.nodeNames.toSeq)
+  }
+
+  /**
+   * Aligns `zarrOptions.shardSize` with the spatial shard dimensions of `plan` so each Spark shard job owns
+   * disjoint Zarr v3 shard files. Defaults unset `"y"`/`"x"` to `plan.shardRows`/`plan.shardCols` and rejects
+   * explicit spatial shard sizes that disagree with a multi-shard plan.
+   */
+  private[zarr] def alignOptionsToPlan(zarrOptions: ZarrOptions, plan: ShardPlan): ZarrOptions = {
+    zarrOptions.shardSize.get("y").foreach { explicitY =>
+      if (plan.rows > plan.shardRows && explicitY != plan.shardRows) {
+        throw new IllegalArgumentException(
+          s"save_result zarr: shard_size.y ($explicitY) does not match planned shard height (${plan.shardRows})")
+      }
+    }
+    zarrOptions.shardSize.get("x").foreach { explicitX =>
+      if (plan.cols > plan.shardCols && explicitX != plan.shardCols) {
+        throw new IllegalArgumentException(
+          s"save_result zarr: shard_size.x ($explicitX) does not match planned shard width (${plan.shardCols})")
+      }
+    }
+    val mergedShardSize =
+      Map("y" -> plan.shardRows, "x" -> plan.shardCols) ++ zarrOptions.shardSize
+    if (mergedShardSize == zarrOptions.shardSize) {
+      zarrOptions
+    } else {
+      val copy = new ZarrOptions
+      copy.bandNames = zarrOptions.bandNames
+      copy.numberBands = zarrOptions.numberBands
+      copy.shardSize = mergedShardSize
+      copy.chunkSize = zarrOptions.chunkSize
+      copy.shardPlan = zarrOptions.shardPlan
+      copy.shard = zarrOptions.shard
+      copy.reference = zarrOptions.reference
+      copy.temporalExtent = zarrOptions.temporalExtent
+      copy.cropBounds = zarrOptions.cropBounds
+      copy.addBandStatistics = zarrOptions.addBandStatistics
+      copy.retainNoDataTiles = zarrOptions.retainNoDataTiles
+      copy
     }
   }
 
@@ -211,30 +317,107 @@ object ZarrWriter {
     }
   }
 
-  private def toZarrType(cellType: CellType): (String, Option[Number])= {
+  private def spatialKeyOf[K](k: K): SpatialKey = k match {
+    case key: SpatialKey => key
+    case key: SpaceTimeKey => key.spatialKey
+    case other => throw new IllegalArgumentException(s"save_result zarr: unsupported key type ${other.getClass}")
+  }
+
+  /** Sorted distinct instants of the keys, if they have a time dimension. */
+  private def timeAxisOf[K](keys: Array[K]): Option[Array[Long]] = keys match {
+    case m: Array[SpaceTimeKey] => Some(m.map(_.temporalKey.instant).distinct.sorted)
+    case _ => None
+  }
+
+  /** Names of the data arrays (one per band) of the store. */
+  private def bandNamesOf(path: String, zarrOptions: ZarrOptions): Array[String] =
+    if (zarrOptions.numberBands > 1) {
+      checkBandNames(zarrOptions.bandNames)
+      zarrOptions.bandNames
+    } else Array(getGroupName(path))
+
+  /**
+   * Writes the structure of the store (all sharded data arrays and their coordinate arrays, but not the root group)
+   * and returns `(nodeNames, shardShape, innerChunkShape)`.
+   *
+   * @param timeAxis             instants of the time dimension, if there is one
+   * @param timeAxisInAttributes derive the temporal extent from the time axis instead of from the layer metadata
+   */
+  private def writeStoreStructure[K: SpatialComponent: Boundable: ClassTag](
+    path: String,
+    metadata: TileLayerMetadata[K],
+    zarrOptions: ZarrOptions,
+    extent: Extent,
+    rows: Int,
+    cols: Int,
+    bandNames: Array[String],
+    timeAxis: Option[Array[Long]],
+    timeAxisInAttributes: Boolean
+  ): (Seq[String], Array[Int], Array[Int]) = {
+    val (zarrType: String, fillValue: Option[Number]) = toZarrType(metadata.cellType)
+    val (xValues, yValues) = OutputPreprocessing.pixelCenterCoordinates(extent, metadata.cellwidth, metadata.cellheight, cols, rows)
+
+    val shapeOri = Array[Int](rows, cols)
+    val shape = timeAxis match {
+      case Some(instants) =>
+        writeCoordinate(path, "time", "int64", Long.box(0L), instants)
+        instants.length +: shapeOri
+      case None => shapeOri
+    }
+    val hasTime = timeAxis.isDefined
+    val (shardShape, innerChunkShape) = resolveBlockLayout(shape, metadata.tileRows, metadata.tileCols, hasTime, zarrOptions, zarrType)
+    logger.debug(
+      s"Writing Zarr with bandNames: ${zarrOptions.bandNames.mkString("Array(", ", ", ")")}, " +
+        s"cellType: ${metadata.cellType}, zarrType: $zarrType, fillValue: $fillValue, " +
+        s"shardShape: ${shardShape.mkString("[", ", ", "]")}, " +
+        s"chunkShape: ${innerChunkShape.mkString("[", ", ", "]")}"
+    )
+
+    val dataAttributes = new dataAttribute(metadata, extent, rows, cols, zarrOptions, hasTime, if (timeAxisInAttributes) timeAxis else None)
+    // _FillValue lets xarray mask no-data; only set when the cell type defines no-data
+    val noDataAttributes: Map[String, Object] =
+      fillValue.map(v => Map[String, Object]("_FillValue" -> fillValueJson(zarrType, Some(v)))).getOrElse(Map.empty)
+    for (bandName <- bandNames) {
+      createArray(path, bandName, shape, shardShape, zarrType, fillValueJson(zarrType, fillValue),
+        dataAttributes, noDataAttributes, Some(innerChunkShape))
+    }
+
+    writeCoordinate(path, "x", "float64", "NaN", xValues.toArray)
+    writeCoordinate(path, "y", "float64", "NaN", yValues.toArray)
+
+    val nodeNames = bandNames.toSeq ++ Seq("x", "y") ++ (if (hasTime) Seq("time") else Seq.empty)
+    (nodeNames, shardShape, innerChunkShape)
+  }
+
+  private def zarrTypeDescription(cellType: CellType): (String, Object) = {
+    val (zarrType, fillValue) = toZarrType(cellType)
+    (zarrType, fillValueJson(zarrType, fillValue))
+  }
+
+  private def toZarrType(cellType: CellType): (String, Option[Number]) = {
     cellType match {
-      case BitCellType => ("uint8",None)
-      case ByteCellType => ("int8",None)
-      case UByteCellType => ("uint8",None)
-      case ShortCellType => ("int16",None)
-      case UShortCellType => ("uint16",None)
-      case IntCellType => ("int32",None)
-      case FloatCellType => ("float32",None)
-      case DoubleCellType => ("float64",None)
-      case ByteConstantNoDataCellType => ("int8",Some(byteNODATA))
-      case UByteConstantNoDataCellType => ("uint8",Some(ubyteNODATA))
-      case ShortConstantNoDataCellType => ("int16",Some(shortNODATA))
-      case UShortConstantNoDataCellType => ("uint16",Some(ushortNODATA))
-      case IntConstantNoDataCellType => ("int32",Some(NODATA))
-      case FloatConstantNoDataCellType => ("float32",Some(floatNODATA))
-      case DoubleConstantNoDataCellType => ("float64",Some(doubleNODATA))
-      case ct: ByteUserDefinedNoDataCellType => ("int8",Some(ct.noDataValue))
-      case ct: UByteUserDefinedNoDataCellType => ("uint8",Some(ct.widenedNoData.asInt))
-      case ct: ShortUserDefinedNoDataCellType => ("int16",Some(ct.noDataValue))
-      case ct: UShortUserDefinedNoDataCellType => ("uint16",Some(ct.widenedNoData.asInt))
-      case ct: IntUserDefinedNoDataCellType => ("int32",Some(ct.noDataValue))
-      case ct: FloatUserDefinedNoDataCellType => ("float32",Some(ct.noDataValue))
-      case ct: DoubleUserDefinedNoDataCellType => ("float64",Some(ct.noDataValue))
+      case BitCellType => ("uint8", None)
+      case ByteCellType => ("int8", None)
+      case UByteCellType => ("uint8", None)
+      case ShortCellType => ("int16", None)
+      case UShortCellType => ("uint16", None)
+      case IntCellType => ("int32", None)
+      case FloatCellType => ("float32", None)
+      case DoubleCellType => ("float64", None)
+      case ByteConstantNoDataCellType => ("int8", Some(byteNODATA))
+      case UByteConstantNoDataCellType => ("uint8", Some(ubyteNODATA))
+      case ShortConstantNoDataCellType => ("int16", Some(shortNODATA))
+      case UShortConstantNoDataCellType => ("uint16", Some(ushortNODATA))
+      case IntConstantNoDataCellType => ("int32", Some(NODATA))
+      case FloatConstantNoDataCellType => ("float32", Some(floatNODATA))
+      case DoubleConstantNoDataCellType => ("float64", Some(doubleNODATA))
+      case ct: ByteUserDefinedNoDataCellType => ("int8", Some(ct.noDataValue))
+      case ct: UByteUserDefinedNoDataCellType => ("uint8", Some(ct.widenedNoData.asInt))
+      case ct: ShortUserDefinedNoDataCellType => ("int16", Some(ct.noDataValue))
+      case ct: UShortUserDefinedNoDataCellType => ("uint16", Some(ct.widenedNoData.asInt))
+      case ct: IntUserDefinedNoDataCellType => ("int32", Some(ct.noDataValue))
+      case ct: FloatUserDefinedNoDataCellType => ("float32", Some(ct.noDataValue))
+      case ct: DoubleUserDefinedNoDataCellType => ("float64", Some(ct.noDataValue))
       case ct => throw new IllegalArgumentException(s"save_result zarr: unsupported cell type $ct")
     }
   }
@@ -370,15 +553,75 @@ object ZarrWriter {
     }
   }
 
+  private def lookupTimeIndex(instant: Long, timeValues: Map[Long, Int]): Int =
+    timeValues.getOrElse(instant,
+      throw new IllegalStateException(s"save_result zarr: timestamp ${Instant.ofEpochMilli(instant)} is not part of the time axis"))
+
+  private def writeBlocks[K](
+    rdd: RDD[(K, MultibandTile)],
+    path: String,
+    bandNames: Array[String],
+    rows: Int,
+    cols: Int,
+    tileRows: Int,
+    tileCols: Int,
+    shape: Array[Int],
+    shardShape: Array[Int],
+    hasTemp: Boolean,
+    cellType: CellType,
+    zarrType: String,
+    fillValue: Option[Number],
+    timeValues: Map[Long, Int],
+    rowOffset: Int,
+    colOffset: Int,
+    spatialBlockCount: Long,
+    counter: Option[LongAccumulator]
+  ): Unit = {
+    val (blockT, blockY, blockX) =
+      if (hasTemp) (shardShape(0), shardShape(1), shardShape(2))
+      else (1, shardShape(0), shardShape(1))
+
+    if (blockT == 1 && blockY == tileRows && blockX == tileCols) {
+      // Each GeoTrellis tile maps 1:1 to a single Zarr shard: write directly without shuffling.
+      writeTiles(rdd, path, bandNames, tileRows, tileCols, cellType, zarrType, timeValues, rowOffset, colOffset, counter)
+    } else {
+      writeAssembledBlocks(
+        rdd, path, bandNames, rows, cols, tileRows, tileCols,
+        shape, shardShape, blockT, blockY, blockX, hasTemp,
+        cellType, zarrType, fillValue, timeValues, rowOffset, colOffset, spatialBlockCount, counter
+      )
+    }
+  }
+
   /**
-   * Assembles GeoTrellis tiles into outer Zarr blocks (shards when sharding is enabled, or re-chunked blocks
-   * when `chunk_size` differs from the RDD tile size) and writes each `(band, block)` once from a single task.
+   * Direct fast path when each GeoTrellis tile maps 1:1 to an outer Zarr shard; `rowOffset` and `colOffset` are the
+   * position (in tiles) of the layout in the output grid.
+   */
+  private def writeTiles[K](rdd: RDD[(K, MultibandTile)], path: String, bandNames: Array[String],
+                            tileRows: Int, tileCols: Int, cellType: CellType, zarrType: String,
+                            timeValues: Map[Long, Int], rowOffset: Int, colOffset: Int,
+                            counter: Option[LongAccumulator]): Unit = {
+    rdd.foreachPartition { partition =>
+      if (partition.hasNext) {
+        // Array handles are not serializable: open them once per partition.
+        val store = new FilesystemStore(path)
+        val arrays = bandNames.map(name => ZArray.open(store.resolve(name)))
+        partition.foreach { case (key, multibandTile) =>
+          writeData(multibandTile, key, arrays, tileRows, tileCols, cellType, zarrType, timeValues, rowOffset, colOffset)
+          counter.foreach(_.add(1L))
+        }
+      }
+    }
+  }
+
+  /**
+   * Assembles GeoTrellis tiles into outer Zarr shards and writes each `(band, block)` once from a single task.
    *
    * Uses `repartitionAndSortWithinPartitions` keyed by `(bandIdx, blockT, blockY, blockX)` so each task streams
-   * slices directly into one block buffer at a time without materialising all bands or all tiles of a shard in memory.
+   * slices directly into one shard buffer at a time without materialising all bands or all tiles of a shard in memory.
    */
   private def writeAssembledBlocks[K](
-    rdd: MultibandTileLayerRDD[K],
+    rdd: RDD[(K, MultibandTile)],
     path: String,
     bandNames: Array[String],
     rows: Int,
@@ -394,31 +637,34 @@ object ZarrWriter {
     cellType: CellType,
     zarrType: String,
     fillValue: Option[Number],
-    timeValues: Map[Long, Int]
+    timeValues: Map[Long, Int],
+    rowOffset: Int,
+    colOffset: Int,
+    spatialBlockCount: Long,
+    counter: Option[LongAccumulator]
   ): Unit = {
     val expectedBandCount = bandNames.length
     val blockElementCount = blockT * blockY * blockX
 
     val numBlocksT = if (hasTemp) math.max(1, (shape(0) + blockT - 1) / blockT) else 1
-    val numBlocksY = math.max(1, (rows + blockY - 1) / blockY)
-    val numBlocksX = math.max(1, (cols + blockX - 1) / blockX)
-    val totalBandBlocks = math.max(1L, expectedBandCount.toLong * numBlocksT * numBlocksY * numBlocksX)
+    val totalBandBlocks = math.max(1L, expectedBandCount.toLong * numBlocksT * spatialBlockCount)
     val maxPartitions = math.max(rdd.getNumPartitions, rdd.sparkContext.defaultParallelism)
     val numPartitions = math.min(totalBandBlocks, maxPartitions.toLong).toInt
 
     val slices = rdd.flatMap { case (key, multibandTile) =>
       val (spatialKey, timeIndex) = key match {
         case spatial: SpatialKey => (spatial, 0)
-        case spaceTime: SpaceTimeKey => (spaceTime.spatialKey, timeValues(spaceTime.temporalKey.instant))
+        case spaceTime: SpaceTimeKey => (spaceTime.spatialKey, lookupTimeIndex(spaceTime.temporalKey.instant, timeValues))
         case other => throw new IllegalArgumentException(s"save_result zarr: unsupported key type ${other.getClass}")
       }
       val bandCount = multibandTile.bandCount
       if (bandCount != expectedBandCount) {
         throw new Exception(s"save_result zarr: the expected number of band is $expectedBandCount, but was $bandCount")
       }
+      counter.foreach(_.add(1L))
 
-      val tileY0 = spatialKey.row * tileRows
-      val tileX0 = spatialKey.col * tileCols
+      val tileY0 = (spatialKey.row + rowOffset) * tileRows
+      val tileX0 = (spatialKey.col + colOffset) * tileCols
       val activeY0 = math.max(0, tileY0)
       val activeX0 = math.max(0, tileX0)
       val activeY1 = math.min(tileY0 + tileRows, rows)
@@ -434,7 +680,7 @@ object ZarrWriter {
         val firstBx = activeX0 / blockX
         val lastBx = (activeX1 - 1) / blockX
 
-        val out = new scala.collection.mutable.ArrayBuffer[((Int, Int, Int, Int), TileSlice)](
+        val out = new scala.collection.mutable.ArrayBuffer[((Int, Long, Int, Int), TileSlice)](
           bandCount * (lastBy - firstBy + 1) * (lastBx - firstBx + 1)
         )
         var b = 0
@@ -462,7 +708,7 @@ object ZarrWriter {
                 if (srcRowOff == 0 && srcColOff == 0 && copyRows == tileRows && copyCols == tileCols) converted
                 else converted.crop(srcColOff, srcRowOff, srcColOff + copyCols - 1, srcRowOff + copyRows - 1)
               val data = toRawArray(subTile, zarrType)
-              out += (((b, bt, by, bx), TileSlice(dstT, dstRowOff, dstColOff, copyRows, copyCols, data)))
+              out += (((b, bt.toLong, by, bx), TileSlice(dstT, dstRowOff, dstColOff, copyRows, copyCols, data)))
               bx += 1
             }
             by += 1
@@ -490,14 +736,14 @@ object ZarrWriter {
             arr
           }
 
-          var currentKey: (Int, Int, Int, Int) = null
+          var currentKey: (Int, Long, Int, Int) = null
           var currentBuf: AnyRef = null
 
           def flushCurrent(): Unit = {
             if (currentKey != null) {
               val (b, bt, by, bx) = currentKey
               val blockCoords: Array[Long] =
-                if (hasTemp) Array(bt.toLong, by.toLong, bx.toLong)
+                if (hasTemp) Array(bt, by.toLong, bx.toLong)
                 else Array(by.toLong, bx.toLong)
               val ucarArr = ucar.ma2.Array.factory(ma2Type, outerChunkShape, currentBuf)
               getArray(b).writeChunk(blockCoords, ucarArr)
@@ -521,18 +767,19 @@ object ZarrWriter {
   private def writeData[K](multibandTile: MultibandTile, key: K, arrays: Array[ZArray],
                            tileRows: Int, tileCols: Int,
                            cellType: CellType, zarrType: String,
-                           timeValues: Map[Long, Int]): Unit = {
+                           timeValues: Map[Long, Int],
+                           rowOffset: Int = 0, colOffset: Int = 0): Unit = {
     val (spatialKey, timeIndex) = key match {
       case spatial: SpatialKey => (spatial, None)
-      case spaceTime: SpaceTimeKey => (spaceTime.spatialKey, Some(timeValues(spaceTime.temporalKey.instant)))
+      case spaceTime: SpaceTimeKey => (spaceTime.spatialKey, Some(lookupTimeIndex(spaceTime.temporalKey.instant, timeValues)))
       case other => throw new IllegalArgumentException(s"save_result zarr: unsupported key type ${other.getClass}")
     }
     val bandCount = multibandTile.bandCount
     if (bandCount != arrays.length) {
       throw new Exception(s"save_result zarr: the expected number of band is ${arrays.length}, but was $bandCount")
     }
-    // Each tile is exactly one chunk; edge chunks may extend beyond the array shape, as allowed by Zarr.
-    val chunkCoords: Array[Long] = (timeIndex.map(_.toLong).toSeq ++ Seq(spatialKey.row.toLong, spatialKey.col.toLong)).toArray
+    // Each tile is exactly one shard; edge shards may extend beyond the array shape, as allowed by Zarr.
+    val chunkCoords: Array[Long] = (timeIndex.map(_.toLong).toSeq ++ Seq((spatialKey.row + rowOffset).toLong, (spatialKey.col + colOffset).toLong)).toArray
     val shape: Array[Int] = (timeIndex.map(_ => 1).toSeq ++ Seq(tileRows, tileCols)).toArray
 
     (0 until bandCount).foreach { b =>
@@ -541,21 +788,22 @@ object ZarrWriter {
         throw new Exception(s"save_result zarr: expected tile size ${tileCols}x$tileRows, but was ${band.cols}x${band.rows}")
       }
       val converted = if (band.cellType == cellType) band else band.convert(cellType)
-      // Chunks that only contain the fill value are not written.
+      // Shards that only contain the fill value are not written.
       arrays(b).writeChunk(chunkCoords, toUcarArray(converted, zarrType, shape))
     }
   }
-  private def getGroupName(path:String):String = {
+
+  private def getGroupName(path: String): String = {
     val split = path.split("/").last
-    split.substring(0,split.length-5)
+    split.substring(0, split.length - 5)
   }
 
-  private def checkBandNames(bandNames: Array[String]):Unit = {
-    for (bandName <- bandNames){
+  private def checkBandNames(bandNames: Array[String]): Unit = {
+    for (bandName <- bandNames) {
       if (bandName == "Undefined") throw new IllegalArgumentException("save_result zarr: Band names are not defined")
       if (bandName == "") throw new IllegalArgumentException("save_result zarr: Band names cannot be empty")
       for (character <- bandName) {
-        if (!(character.isLetterOrDigit || character=='-' || character == '_'))
+        if (!(character.isLetterOrDigit || character == '-' || character == '_'))
           throw new IllegalArgumentException(s"save_result zarr: Band names can only contain a-z, A-Z, 0-9, - or _, but had character $character")
       }
     }
