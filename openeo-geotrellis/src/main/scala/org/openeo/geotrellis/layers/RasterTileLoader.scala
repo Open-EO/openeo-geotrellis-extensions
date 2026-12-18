@@ -59,10 +59,10 @@ object RasterTileLoader extends RasterTileLoader {
    */
   private[layers] def mergeByOutputBand(contributions: Iterable[(Seq[Int], MultibandTile, SourceName)]): Map[Int, Tile] =
     contributions.toList
-      .sortBy(x => sortableSourceName(x._3))
+      .sortBy { case (_, _, sourceName) => sortableSourceName(sourceName) }
       .flatMap { case (indices, multiband, _) => indices.zip(multiband.bands) }
-      .groupBy(_._1)
-      .map { case (bandIndex, bandTiles) => bandIndex -> bandTiles.map(_._2).reduce(_ merge _) }
+      .groupBy { case (bandIndex, _) => bandIndex }
+      .map { case (bandIndex, bandTiles) => bandIndex -> bandTiles.map { case (_, tile) => tile }.reduce(_ merge _) }
 
   // Accumulators carried in shuffled records are not registered with the reading task; use its closure instead.
   private[layers] def withTracker(source: RasterSource, tracker: BatchJobMetadataTracker): RasterSource = source match {
@@ -333,13 +333,13 @@ case class RasterTileLoader() {
       var mergedBands: Map[Int, Tile] = RasterTileLoader.mergeByOutputBand(tiles)
       for (x <- 0 until expectedBandCount) {
         if (!mergedBands.contains(x)) {
-          val allSources = tiles.map(_._1).toList.distinct.sortBy(_.headOption)
+          val allSources = tiles.map { case (indices, _, _) => indices }.toList.distinct.sortBy(_.headOption)
           logger.warn(s"load_collection/load_stac - $collectionRef: Band " + x + " is missing in the input data. Filling with empty tile. Sources: " + allSources.mkString(", ") + s" stage ${TaskContext.get().stageId()} - attempt ${TaskContext.get().stageAttemptNumber()}")
-          val someTile = mergedBands.head._2
+          val (_, someTile) = mergedBands.head
           mergedBands = mergedBands + (x -> someTile.prototype(someTile.cols, someTile.rows))
         }
       }
-      val mergedTile = MultibandTile(mergedBands.toSeq.sortBy(_._1).map(_._2))
+      val mergedTile = MultibandTile(mergedBands.toSeq.sortBy { case (bandIndex, _) => bandIndex }.map { case (_, tile) => tile })
       mergedTile
     })
     val withEmptyTiles = tiledRDD.mapValues {

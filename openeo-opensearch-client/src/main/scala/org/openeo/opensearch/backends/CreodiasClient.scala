@@ -46,33 +46,34 @@ class CreodiasClient(val endpoint: URL = new URI("https://catalogue.dataspace.co
                            bbox: ProjectedExtent,
                            attributeValues: Map[String, Any], correlationId: String,
                            processingLevel: String): Seq[Feature] = {
-    if (allowParallelQuery && dateRange.isDefined) {
-      // DEM has a big difference between beginDate and completionDate.
-      // The temporal extent should span both dates, so we avoid doing this for DEM.
-      // For Sentinel2, beginDate and completionDate look alike so this is no issue here.
-      def from(startDate: ZonedDateTime): Seq[(ZonedDateTime, ZonedDateTime)] = {
-        var endDate = startDate.plusYears(1)
-        // begin < product < end. Products that fall exactly on beginning or end are excluded
-        if (endDate.isAfter(dateRange.get._2)) {
-          endDate = dateRange.get._2
+    (allowParallelQuery, dateRange) match {
+      case (true, Some((rangeStart, rangeEnd))) =>
+        // DEM has a big difference between beginDate and completionDate.
+        // The temporal extent should span both dates, so we avoid doing this for DEM.
+        // For Sentinel2, beginDate and completionDate look alike so this is no issue here.
+        def from(startDate: ZonedDateTime): Seq[(ZonedDateTime, ZonedDateTime)] = {
+          var endDate = startDate.plusYears(1)
+          // begin < product < end. Products that fall exactly on beginning or end are excluded
+          if (endDate.isAfter(rangeEnd)) {
+            endDate = rangeEnd
+          }
+          val features = (startDate, endDate.plusNanos(1))
+          if (endDate == rangeEnd || endDate.isAfter(rangeEnd)) {
+            Seq(features)
+          } else {
+            Seq(features) ++ from(startDate.plusYears(1))
+          }
         }
-        val features = (startDate, endDate.plusNanos(1))
-        if (endDate == dateRange.get._2 || endDate.isAfter(dateRange.get._2)) {
-          Seq(features)
-        } else {
-          Seq(features) ++ from(startDate.plusYears(1))
-        }
-      }
 
-      from(dateRange.get._1).par.flatMap(range => {
-        getProductsSplitAntimeridian(collectionId,
-          Some(range), bbox,
-          attributeValues, correlationId,
-          processingLevel
-        )
-      })
-    }.toList else {
-      getProductsSplitAntimeridian(collectionId, dateRange, bbox, attributeValues, correlationId, processingLevel)
+        from(rangeStart).par.flatMap(range => {
+          getProductsSplitAntimeridian(collectionId,
+            Some(range), bbox,
+            attributeValues, correlationId,
+            processingLevel
+          )
+        }).toList
+      case _ =>
+        getProductsSplitAntimeridian(collectionId, dateRange, bbox, attributeValues, correlationId, processingLevel)
     }
   }
 

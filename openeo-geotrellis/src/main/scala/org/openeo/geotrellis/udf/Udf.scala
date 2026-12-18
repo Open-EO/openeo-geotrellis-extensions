@@ -338,21 +338,19 @@ object Udf {
 
     val resultkeyedByTemporalExtent: RDD[(TemporalProjectedExtent, MultibandTile)] = groupedAndMaskedRdd.mapPartitions(iter => {
       // TODO: Do one allocateDirect for every partition.
-      iter.flatMap(tuple => {
-        val tiles: Iterable[(Extent, Long, MultibandTile)] = tuple._2
-
+      iter.flatMap { case (_, tiles) =>
         // Sort tiles by date.
-        val sortedtiles = tiles.toList.sortBy(_._2)
-        val dates: List[Long] = sortedtiles.map(_._2)
-        val multibandTiles: Seq[MultibandTile] = sortedtiles.map(_._3)
+        val sortedtiles = tiles.toList.sortBy { case (_, date, _) => date }
+        val dates: List[Long] = sortedtiles.map { case (_, date, _) => date }
+        val multibandTiles: Seq[MultibandTile] = sortedtiles.map { case (_, _, tile) => tile }
 
         // Initialize spatial extent.
         val tileRows = multibandTiles.head.bands(0).rows
         val tileCols = multibandTiles.head.bands(0).cols
         val tileShape = List(dates.size, multibandTiles.head.bandCount, tileRows, tileCols)
         val tileSize = tileRows * tileCols
-        val multiDateMultiBandTileSize = dates.size *  multibandTiles.head.bandCount * tileSize
-        val polygonExtent: Extent = sortedtiles.head._1
+        val multiDateMultiBandTileSize = dates.size * multibandTiles.head.bandCount * tileSize
+        val (polygonExtent, _, _) = sortedtiles.head
         val spatialExtent = SpatialExtent(
           polygonExtent.xmin, polygonExtent.ymin, polygonExtent.xmax, polygonExtent.ymax, tileCols, tileRows
         )
@@ -419,7 +417,7 @@ object Udf {
           }
         } finally { if (interp != null) closeInterpreter(interp) }
         resultTiles
-      })
+      }
     }, preservesPartitioning = true)
 
     val resultGroupedBySpaceTimeKey: MultibandTileLayerRDD[SpaceTimeKey] = resultkeyedByTemporalExtent.tileToLayout(layer.metadata)
@@ -651,18 +649,15 @@ object Udf {
     val newLayout: Option[(LayoutDefinition, util.ArrayList[String])] = callApplyMetadata(code, layer, context, bandNames)
 
     val result: RDD[(SpaceTimeKey, MultibandTile)] = spatiallyGrouped.mapPartitions((iter: Iterator[((SpatialKey, Long), Iterable[(SpaceTimeKey, MultibandTile)])]) => {
-      iter.flatMap((groupedBySpatialKey: ((SpatialKey, Long), Iterable[(SpaceTimeKey, MultibandTile)])) => {
-        val (spatialKey, window) = groupedBySpatialKey._1
-        val tiles = groupedBySpatialKey._2
-
+      iter.flatMap { case ((spatialKey, window), tiles) =>
         // Sort tiles by date.
-        val sortedtiles = tiles.toList.sortBy(_._1.instant)
-        if (temporalWindows.exists(tw => !sortedtiles.exists(t => tw.contains(window, t._1.instant)))) {
+        val sortedtiles = tiles.toList.sortBy { case (key, _) => key.instant }
+        if (temporalWindows.exists(tw => !sortedtiles.exists { case (key, _) => tw.contains(window, key.instant) })) {
           // Only overlap data, nothing to output for this window.
           Nil
         } else {
-          val dates: List[Long] = sortedtiles.map(_._1.instant)
-          val multibandTiles: Seq[MultibandTile] = sortedtiles.map(_._2)
+          val dates: List[Long] = sortedtiles.map { case (key, _) => key.instant }
+          val multibandTiles: Seq[MultibandTile] = sortedtiles.map { case (_, tile) => tile }
           val squeeze = squeezeSingleTimeStep && dates.size == 1
 
           // Initialize spatial extent.
@@ -774,7 +769,7 @@ object Udf {
           } finally { if (interp != null) closeInterpreter(interp) }
           resultTiles
         }
-      })
+      }
     }, preservesPartitioning = newLayout.isEmpty)
 
     // A UDF that drops the time dimension labels its result with the window start,

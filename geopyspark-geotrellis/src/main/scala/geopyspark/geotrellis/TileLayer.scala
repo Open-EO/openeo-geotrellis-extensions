@@ -187,9 +187,9 @@ abstract class TileLayer[K: ClassTag] {
         }
       }
 
-    minMaxs.foldLeft(minMaxs(0)) { (acc, elem) =>
-      if (isData(elem._1)) {
-        (math.min(acc._1, elem._1), math.max(acc._2, elem._2))
+    minMaxs.foldLeft(minMaxs(0)) { case (acc @ (accMin, accMax), (elemMin, elemMax)) =>
+      if (isData(elemMin)) {
+        (math.min(accMin, elemMin), math.max(accMax, elemMax))
       } else {
         acc
       }
@@ -328,10 +328,11 @@ object TileLayer {
 
     val bands: RDD[(K, Map[Int, Vector[Tile]])] =
       unioned.combineByKey(
-        (value: (Int, MultibandTile)) =>
-          Map(value._1 -> value._2.bands),
-        (bandMap: Map[Int, Vector[Tile]], value: (Int, MultibandTile)) =>
-          bandMap + (value._1 -> value._2.bands),
+        { case (bandIndex: Int, tile: MultibandTile) => Map(bandIndex -> tile.bands) },
+        (bandMap: Map[Int, Vector[Tile]], value: (Int, MultibandTile)) => {
+          val (bandIndex, tile) = value
+          bandMap + (bandIndex -> tile.bands)
+        },
         (m1: Map[Int, Vector[Tile]], m2: Map[Int, Vector[Tile]]) =>
           m1 ++ m2
       )

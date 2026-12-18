@@ -1331,10 +1331,10 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
         val dcp = datacubeParams.getOrElse(new DataCubeParameters())
         val p = math.max(1, dcp.maskingStrategyParameters
           .getOrDefault("erosion_kernel_size", 0.asInstanceOf[Object]).asInstanceOf[Integer]) * 1.0
-        val pixelBuffer = (math.max(p, dcp.pixelBufferX), math.max(p, dcp.pixelBufferY))
+        val (pixelBufferX, pixelBufferY) = (math.max(p, dcp.pixelBufferX), math.max(p, dcp.pixelBufferY))
         tmp = Extent(
-          tmp.xmin - re.cellwidth * pixelBuffer._1, tmp.ymin - re.cellheight * pixelBuffer._2,
-          tmp.xmax + re.cellwidth * pixelBuffer._1, tmp.ymax + re.cellheight * pixelBuffer._2,
+          tmp.xmin - re.cellwidth * pixelBufferX, tmp.ymin - re.cellheight * pixelBufferY,
+          tmp.xmax + re.cellwidth * pixelBufferX, tmp.ymax + re.cellheight * pixelBufferY,
         )
         healthCheckExtentWarn(ProjectedExtent(tmp, targetExtent.crs), s"Item extent (${item.id}) should be valid in target CRS: ")
         re.createAlignedRasterExtent(tmp)

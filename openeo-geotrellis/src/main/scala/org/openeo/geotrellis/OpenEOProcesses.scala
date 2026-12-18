@@ -533,11 +533,10 @@ class OpenEOProcesses extends Serializable {
   def mergeGroupedByGeometry(tiles: RDD[(MultiPolygon, Iterable[(Extent, Long, MultibandTile)])], metadata: TileLayerMetadata[SpaceTimeKey]): MultibandTileLayerRDD[SpaceTimeKey] = {
     val keyedByTemporalExtent: RDD[(TemporalProjectedExtent, MultibandTile)] = tiles.flatMap {
       case (_polygon, polygonTiles: Iterable[(Extent, Long, MultibandTile)]) =>
-        polygonTiles.map(tile => {
-          val projectedExtent: ProjectedExtent = ProjectedExtent(tile._1, metadata.crs)
-          val multibandTile: MultibandTile = tile._3
-          (TemporalProjectedExtent(projectedExtent, tile._2), multibandTile)
-        })
+        polygonTiles.map { case (extent, instant, multibandTile) =>
+          val projectedExtent: ProjectedExtent = ProjectedExtent(extent, metadata.crs)
+          (TemporalProjectedExtent(projectedExtent, instant), multibandTile)
+        }
     }
     val keyedBySpatialKey: RDD[(SpaceTimeKey, MultibandTile)] = keyedByTemporalExtent.tileToLayout(metadata)
     ContextRDD(keyedBySpatialKey, metadata)
@@ -548,19 +547,20 @@ class OpenEOProcesses extends Serializable {
   def mapInstantToInterval(datacube:MultibandTileLayerRDD[SpaceTimeKey], intervals:java.lang.Iterable[String], labels:java.lang.Iterable[String]) :MultibandTileLayerRDD[SpaceTimeKey] = {
     val timePeriods: Seq[Iterable[Instant]] = intervals.asScala.map(s => Instant.parse(s)).grouped(2).toList
     val periodsToLabels: Seq[(Iterable[Instant], String)] = timePeriods.zip(labels.asScala)
-    val tilesByInterval: RDD[(SpaceTimeKey, MultibandTile)] = datacube.flatMap(tuple => {
-      val instant = tuple._1.time.toInstant
-      val spatialKey = tuple._1.spatialKey
-      val labelsForKey = periodsToLabels.filter(p => {
-        val interval = p._1
-        val iterator = interval.iterator
-        val leftBound = iterator.next()
-        val rightBound = iterator.next()
-        (leftBound.isBefore(instant) && rightBound.isAfter(instant)) || leftBound.equals(instant)
-      }).map(t => t._2).map(ZonedDateTime.parse(_))
+    val tilesByInterval: RDD[(SpaceTimeKey, MultibandTile)] = datacube.flatMap { case (key, tile) =>
+      val instant = key.time.toInstant
+      val spatialKey = key.spatialKey
+      val labelsForKey = periodsToLabels
+        .filter { case (interval, _) =>
+          val iterator = interval.iterator
+          val leftBound = iterator.next()
+          val rightBound = iterator.next()
+          (leftBound.isBefore(instant) && rightBound.isAfter(instant)) || leftBound.equals(instant)
+        }
+        .map { case (_, label) => ZonedDateTime.parse(label) }
 
-      labelsForKey.map(l => (SpaceTimeKey(spatialKey,TemporalKey(l)),tuple._2))
-    })
+      labelsForKey.map(l => (SpaceTimeKey(spatialKey, TemporalKey(l)), tile))
+    }
     return ContextRDD(tilesByInterval, datacube.metadata)
 
   }
@@ -639,16 +639,18 @@ class OpenEOProcesses extends Serializable {
     val allKeysRDD: RDD[(SpaceTimeKey, Null)] = sc.parallelize(allPossibleSpacetime)
 
 
-    def mapToNewKey(tuple: (SpaceTimeKey, MultibandTile)): Seq[(SpaceTimeKey, (SpaceTimeKey,MultibandTile))] = {
-      val instant = tuple._1.time.toInstant
-      val spatialKey = tuple._1.spatialKey
-      val labelsForKey = periodsToLabels.filter(p => {
-        val interval = p._1
-        val iterator = interval.iterator
-        val leftBound = iterator.next()
-        val rightBound = iterator.next()
-        (leftBound.isBefore(instant) && rightBound.isAfter(instant)) || leftBound.equals(instant)
-      }).map(t => t._2).map(ZonedDateTime.parse(_))
+    def mapToNewKey(tuple: (SpaceTimeKey, MultibandTile)): Seq[(SpaceTimeKey, (SpaceTimeKey, MultibandTile))] = {
+      val (key, _) = tuple
+      val instant = key.time.toInstant
+      val spatialKey = key.spatialKey
+      val labelsForKey = periodsToLabels
+        .filter { case (interval, _) =>
+          val iterator = interval.iterator
+          val leftBound = iterator.next()
+          val rightBound = iterator.next()
+          (leftBound.isBefore(instant) && rightBound.isAfter(instant)) || leftBound.equals(instant)
+        }
+        .map { case (_, label) => ZonedDateTime.parse(label) }
 
       labelsForKey.map(l => (SpaceTimeKey(spatialKey, TemporalKey(l)), tuple))
     }
@@ -1340,7 +1342,11 @@ class OpenEOProcesses extends Serializable {
       else {
         val noDataTiles = source
           .map { case (key, tile) => (key.spatialKey, (tile.cols, tile.rows, tile.bandCount)) }
-          .reduceByKey((a, b) => if (b._3 > a._3) b else a)
+          .reduceByKey { (a, b) =>
+            val (_, _, aBands) = a
+            val (_, _, bBands) = b
+            if (bBands > aBands) b else a
+          }
           .flatMap { case (spatialKey, (cols, rows, bandCount)) =>
             uncoveredTargets.map(t => (SpaceTimeKey(spatialKey, TemporalKey(t)), (t, ArrayMultibandTile.empty(cellType, bandCount, cols, rows): MultibandTile)))
           }

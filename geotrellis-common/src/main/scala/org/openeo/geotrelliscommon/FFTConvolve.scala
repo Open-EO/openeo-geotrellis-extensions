@@ -11,13 +11,12 @@ object FFTConvolve {
   private val fft_instD2D = new ThreadLocal[(Int, Int, DoubleFFT_2D)]
   ConcurrencyUtils.setNumberOfThreads(1)
 
-  private def getD2DInstance(rows: Int, columns: Int): DoubleFFT_2D = {
-    val inst = fft_instD2D.get
-    if (inst != null && rows == inst._1 && columns == inst._2) inst._3
-    else {
-      fft_instD2D.set((rows, columns, new DoubleFFT_2D(rows, columns)))
-      fft_instD2D.get()._3
-    }
+  private def getD2DInstance(rows: Int, columns: Int): DoubleFFT_2D = fft_instD2D.get match {
+    case (`rows`, `columns`, fft) => fft
+    case _ =>
+      val fft = new DoubleFFT_2D(rows, columns)
+      fft_instD2D.set((rows, columns, fft))
+      fft
   }
 
   private def tempToTile(tempArr: Array[Double], rows: Int, cols: Int): Tile = {
