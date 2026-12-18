@@ -103,16 +103,8 @@ object ZarrWriter {
 
       writeRootGroup(path, nodeNames)
 
-      val (startDatetime, endDatetime) =
-        if (timeValues.nonEmpty) {
-          (formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(timeValues.keys.min), ZoneOffset.UTC)),
-            formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(timeValues.keys.max), ZoneOffset.UTC)))
-        } else (zarrOptions.startDatetime, zarrOptions.endDatetime)
-      Item(id = UUID.randomUUID().toString, datetime = null,
-        projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(croppedExtent, metadata.crs), metadata.crs),
-        // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
-        assets = Collections.singletonMap("openEO", Asset(path, cellType, MediaType.Zarr)),
-        startDatetime = startDatetime, endDatetime = endDatetime)
+      buildItem(path, cellType, ProjectedExtent(croppedExtent, metadata.crs), timeAxis.getOrElse(Array.emptyLongArray),
+        zarrOptions.startDatetime, zarrOptions.endDatetime)
     } finally {
       rdd.unpersist(blocking = false)
     }
@@ -137,13 +129,15 @@ object ZarrWriter {
     val effectiveOptions = alignOptionsToPlan(zarrOptions, plan)
     val bandNames = bandNamesOf(path, effectiveOptions)
     val cellType = metadata.cellType
+    val outputExtent = Some(ProjectedExtent(plan.outputExtent, plan.crs))
     effectiveOptions.timeAxis match {
       case Some(instants) =>
         logger.info(s"Initialising sharded Zarr store at $path in direct mode (${instants.length} known instants)")
         val (nodeNames, shardShape, innerChunkShape) =
           writeStoreStructure(path, metadata, effectiveOptions, plan.outputExtent, plan.rows, plan.cols, bandNames, Some(instants), timeAxisInAttributes = true)
         new ZarrShardResult(cellType, bandNames, hasTimeDimension = true, instants, initialisedOutput = true, 0L, nodeNames.toArray,
-          stagedContext = None, shardShape = shardShape, innerChunkShape = innerChunkShape)
+          stagedContext = None, outputExtent = outputExtent, startDatetime = effectiveOptions.startDatetime,
+          endDatetime = effectiveOptions.endDatetime, shardShape = shardShape, innerChunkShape = innerChunkShape)
 
       case None =>
         val requestedShardT = effectiveOptions.shardSize.getOrElse("t", ZarrOptions.DefaultShardSizeT)
@@ -166,7 +160,9 @@ object ZarrWriter {
             dataAttributes, noDataAttributes, Some(innerChunkShape))
         }
         new ZarrShardResult(cellType, bandNames, hasTimeDimension = true, Array.emptyLongArray, initialisedOutput = true, 0L, Array.empty[String],
-          stagedContext = Some(StagedZarrContext(plan, metadata, effectiveOptions)), shardShape = shardShape, innerChunkShape = innerChunkShape)
+          stagedContext = Some(StagedZarrContext(plan, metadata, effectiveOptions)), outputExtent = outputExtent,
+          startDatetime = effectiveOptions.startDatetime, endDatetime = effectiveOptions.endDatetime,
+          shardShape = shardShape, innerChunkShape = innerChunkShape)
     }
   }
 
@@ -181,7 +177,9 @@ object ZarrWriter {
     val (nodeNames, shardShape, innerChunkShape) =
       writeStoreStructure(path, metadata, effectiveOptions, plan.outputExtent, plan.rows, plan.cols, bandNames, timeAxis = None, timeAxisInAttributes = false)
     new ZarrShardResult(metadata.cellType, bandNames, hasTimeDimension = false, Array.emptyLongArray, initialisedOutput = true, 0L, nodeNames.toArray,
-      stagedContext = None, shardShape = shardShape, innerChunkShape = innerChunkShape)
+      stagedContext = None, outputExtent = Some(ProjectedExtent(plan.outputExtent, plan.crs)),
+      startDatetime = effectiveOptions.startDatetime, endDatetime = effectiveOptions.endDatetime,
+      shardShape = shardShape, innerChunkShape = innerChunkShape)
   }
 
   /**
@@ -301,6 +299,8 @@ object ZarrWriter {
               spatialBlockCount = 1L, counter = Some(tileCounter))
             new ZarrShardResult(cellType, bandNames, hasTemp, timeAxis.getOrElse(Array.emptyLongArray),
               initialisedOutput = true, tileCounter.sum, nodeNames.toArray, stagedContext = None,
+              outputExtent = Some(ProjectedExtent(plan.outputExtent, plan.crs)),
+              startDatetime = effectiveOptions.startDatetime, endDatetime = effectiveOptions.endDatetime,
               shardShape = shardShape, innerChunkShape = innerChunkShape)
           }
         } finally {
@@ -309,26 +309,27 @@ object ZarrWriter {
     }
   }
 
-  /** Marks a non-staged sharded output as complete by writing its root group with consolidated metadata. */
-  def finalizeZarr(path: String, initialisingShard: ZarrShardResult): Unit = {
+  /** Marks a non-staged sharded output as complete by writing its root group with consolidated metadata, returning its STAC item. */
+  def finalizeZarr(path: String, initialisingShard: ZarrShardResult): Item = {
     finalizeZarr(path, initialisingShard, Collections.emptyList())
   }
 
   /**
-   * Marks a sharded output as complete.
+   * Marks a sharded output as complete and returns the STAC [[Item]] describing the complete store (matching [[saveZarr]]).
    *
    * For direct-mode stores, writes the root group with consolidated metadata.
    * For staged-mode stores, assembles the global sorted time axis from `shardResults`, writes the final array and
    * coordinate metadata, moves the staged per-instant shard directories into `c/<t_idx>`, removes `.shard_staging`,
    * and writes the root group with consolidated metadata.
    */
-  def finalizeZarr(path: String, initialisingShard: ZarrShardResult, shardResults: java.util.List[ZarrShardResult]): Unit = {
+  def finalizeZarr(path: String, initialisingShard: ZarrShardResult, shardResults: java.util.List[ZarrShardResult]): Item = {
     if (!initialisingShard.initialisedOutput) {
       throw new IllegalArgumentException("save_result zarr: the shard to finalize with did not initialise the output")
     }
-    initialisingShard.stagedContext match {
+    val finalTimeAxis: Array[Long] = initialisingShard.stagedContext match {
       case None =>
         writeRootGroup(path, initialisingShard.nodeNames.toSeq)
+        initialisingShard.timeAxis
 
       case Some(ctx) =>
         val allInstants = (initialisingShard.timeAxis.iterator ++ shardResults.asScala.iterator.flatMap(_.timeAxis.iterator)).toArray.distinct.sorted
@@ -350,7 +351,26 @@ object ZarrWriter {
         }
         deleteRecursively(stagingRoot)
         writeRootGroup(path, nodeNames)
+        allInstants
     }
+    val projectedExtent = initialisingShard.outputExtent.getOrElse(
+      throw new IllegalStateException("save_result zarr: output extent missing on initialising shard"))
+    buildItem(path, initialisingShard.cellType, projectedExtent, finalTimeAxis,
+      initialisingShard.startDatetime, initialisingShard.endDatetime)
+  }
+
+  private def buildItem(path: String, cellType: CellType, projectedExtent: ProjectedExtent,
+                        timeInstants: Array[Long], fallbackStart: String, fallbackEnd: String): Item = {
+    val (startDatetime, endDatetime) =
+      if (timeInstants.nonEmpty) {
+        (formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(timeInstants.min), ZoneOffset.UTC)),
+          formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(timeInstants.max), ZoneOffset.UTC)))
+      } else (fallbackStart, fallbackEnd)
+    Item(id = UUID.randomUUID().toString, datetime = null,
+      projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(projectedExtent.extent, projectedExtent.crs), projectedExtent.crs),
+      // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
+      assets = Collections.singletonMap("openEO", Asset(path, cellType, MediaType.Zarr)),
+      startDatetime = startDatetime, endDatetime = endDatetime)
   }
 
   /** Removes an unfinalized sharded Zarr output directory (e.g. when all shards were empty or a shard failed). */
