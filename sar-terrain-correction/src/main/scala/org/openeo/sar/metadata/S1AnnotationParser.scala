@@ -81,7 +81,7 @@ object S1AnnotationParser {
     Lut2D.fromVectors(lines, pixels, values)
   }
 
-  private def parseNoiseLut(uri: URI): Lut2D = {
+  private[metadata] def parseNoiseLut(uri: URI): Lut2D = {
     val root = UriIO.loadXml(uri)
     // S1 IPF >= 2.9 uses noiseRangeVectorList; older products used noiseVectorList.
     val vectors = (root \ "noiseRangeVectorList" \ "noiseRangeVector") match {
