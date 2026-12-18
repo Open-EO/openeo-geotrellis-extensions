@@ -57,9 +57,6 @@ class ZarrOptions extends FormatOptions {
   var bandNames = Array.fill(1)("Undefined")
   var numberBands = 1
 
-  /** Whether Zarr v3 sharding (`sharding_indexed` codec) is enabled. Defaults to true. */
-  var shardingEnabled: Boolean = true
-
   /** Per-dimension shard sizes keyed by `"t"`, `"y"`, `"x"`. Unset dimensions use defaults (t=1, y=4096, x=4096). */
   var shardSize: Map[String, Int] = Map.empty
 
@@ -81,13 +78,8 @@ class ZarrOptions extends FormatOptions {
     this.bandNames = Array.fill(nBands)("Undefined")
   }
 
-  def setShardingEnabled(enabled: Boolean): Unit = {
-    this.shardingEnabled = enabled
-  }
-
   def setShardSize(sizes: util.Map[String, _]): Unit = {
     this.shardSize = ZarrOptions.parseDimensionSizes(sizes, "shard_size")
-    this.shardingEnabled = true
   }
 
   def setShardSize(t: Int, y: Int, x: Int): Unit = {
@@ -95,14 +87,12 @@ class ZarrOptions extends FormatOptions {
     validatePositive("shard_size", "y", y)
     validatePositive("shard_size", "x", x)
     this.shardSize = Map("t" -> t, "y" -> y, "x" -> x)
-    this.shardingEnabled = true
   }
 
   def setShardSize(y: Int, x: Int): Unit = {
     validatePositive("shard_size", "y", y)
     validatePositive("shard_size", "x", x)
     this.shardSize = Map("y" -> y, "x" -> x)
-    this.shardingEnabled = true
   }
 
   def setChunkSize(sizes: util.Map[String, _]): Unit = {

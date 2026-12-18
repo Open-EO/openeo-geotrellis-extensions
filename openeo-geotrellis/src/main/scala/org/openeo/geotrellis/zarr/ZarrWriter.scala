@@ -81,12 +81,12 @@ object ZarrWriter {
         case _ => (Map[Long, Int](), shapeOri, false)
       }
 
-      val (outerChunkShape, innerChunkShape) = resolveBlockLayout(shape, tileRows, tileCols, hasTemp, zarrOptions, zarrType)
+      val (shardShape, innerChunkShape) = resolveBlockLayout(shape, tileRows, tileCols, hasTemp, zarrOptions, zarrType)
       logger.debug(
         s"Writing Zarr with bandNames: ${zarrOptions.bandNames.mkString("Array(", ", ", ")")}, " +
           s"cellType: $cellType, zarrType: $zarrType, fillValue: $fillValue, " +
-          s"outerChunkShape: ${outerChunkShape.mkString("[", ", ", "]")}, " +
-          s"innerChunkShape: ${innerChunkShape.map(_.mkString("[", ", ", "]")).getOrElse("none")}"
+          s"shardShape: ${shardShape.mkString("[", ", ", "]")}, " +
+          s"chunkShape: ${innerChunkShape.mkString("[", ", ", "]")}"
       )
 
       val dataAttributes = new dataAttribute(metadata, croppedExtent, rows, cols, zarrOptions, hasTemp)
@@ -94,19 +94,19 @@ object ZarrWriter {
       val noDataAttributes: Map[String, Object] =
         fillValue.map(v => Map[String, Object]("_FillValue" -> fillValueJson(zarrType, Some(v)))).getOrElse(Map.empty)
       for (bandName <- bandNames) {
-        createArray(path, bandName, shape, outerChunkShape, zarrType, fillValueJson(zarrType, fillValue),
-          dataAttributes, noDataAttributes, innerChunkShape)
+        createArray(path, bandName, shape, shardShape, zarrType, fillValueJson(zarrType, fillValue),
+          dataAttributes, noDataAttributes, Some(innerChunkShape))
       }
 
       writeCoordinate(path, "x", "float64", "NaN", xValues.toArray)
       writeCoordinate(path, "y", "float64", "NaN", yValues.toArray)
 
       val (blockT, blockY, blockX) =
-        if (hasTemp) (outerChunkShape(0), outerChunkShape(1), outerChunkShape(2))
-        else (1, outerChunkShape(0), outerChunkShape(1))
+        if (hasTemp) (shardShape(0), shardShape(1), shardShape(2))
+        else (1, shardShape(0), shardShape(1))
 
       if (blockT == 1 && blockY == tileRows && blockX == tileCols) {
-        // Each GeoTrellis tile maps 1:1 to a single outer Zarr block (shard or chunk): write directly without shuffling.
+        // Each GeoTrellis tile maps 1:1 to a single Zarr shard: write directly without shuffling.
         rdd.foreachPartition { partition =>
           if (partition.hasNext) {
             // Array handles are not serializable: open them once per partition.
@@ -120,7 +120,7 @@ object ZarrWriter {
       } else {
         writeAssembledBlocks(
           rdd, path, bandNames, rows, cols, tileRows, tileCols,
-          shape, outerChunkShape, blockT, blockY, blockX, hasTemp,
+          shape, shardShape, blockT, blockY, blockX, hasTemp,
           cellType, zarrType, fillValue, timeValues
         )
       }
@@ -143,11 +143,10 @@ object ZarrWriter {
   }
 
   /**
-   * Resolves the Zarr v3 outer `chunk_shape` (shard shape when sharding is enabled, or chunk shape when disabled)
-   * and optional inner `chunk_shape` for the `sharding_indexed` codec.
+   * Resolves the Zarr v3 shard shape (outer `chunk_shape`) and inner `chunk_shape` for the `sharding_indexed` codec.
    *
-   * When sharding is enabled, each shard dimension is clamped to `ceil(arrayDim / chunkDim) * chunkDim`
-   * so small outputs do not allocate oversized shard buffers while preserving `shardDim % chunkDim == 0`.
+   * Each shard dimension is clamped to `ceil(arrayDim / chunkDim) * chunkDim` so small outputs do not allocate
+   * oversized shard buffers while preserving `shardDim % chunkDim == 0`.
    */
   private[zarr] def resolveBlockLayout(
     shape: Array[Int],
@@ -156,7 +155,7 @@ object ZarrWriter {
     hasTemp: Boolean,
     zarrOptions: ZarrOptions,
     zarrType: String
-  ): (Array[Int], Option[Array[Int]]) = {
+  ): (Array[Int], Array[Int]) = {
     val dims = if (hasTemp) Array("t", "y", "x") else Array("y", "x")
     val defaultChunks =
       if (hasTemp) Array(ZarrOptions.DefaultChunkSizeT, tileRows, tileCols)
@@ -173,30 +172,25 @@ object ZarrWriter {
       value
     }
 
-    if (!zarrOptions.shardingEnabled) {
-      validateBlockBufferSize(innerChunks, zarrType, "chunk_size")
-      (innerChunks, None)
-    } else {
-      val shardShape = dims.zipWithIndex.map { case (dim, idx) =>
-        val chunkDim = innerChunks(idx)
-        val configuredShard = zarrOptions.shardSize.get(dim) match {
-          case Some(explicit) =>
-            if (explicit <= 0 || explicit % chunkDim != 0) {
-              throw new IllegalArgumentException(
-                s"save_result zarr: shard_size for dimension '$dim' ($explicit) must be a positive multiple of chunk_size ($chunkDim)")
-            }
-            explicit
-          case None =>
-            val defVal = defaultShards(idx)
-            if (defVal < chunkDim) chunkDim else (defVal / chunkDim) * chunkDim
-        }
-        val dimSize = math.max(1, shape(idx))
-        val minFullCover = ((dimSize.toLong + chunkDim - 1L) / chunkDim) * chunkDim
-        math.min(configuredShard.toLong, minFullCover).toInt
+    val shardShape = dims.zipWithIndex.map { case (dim, idx) =>
+      val chunkDim = innerChunks(idx)
+      val configuredShard = zarrOptions.shardSize.get(dim) match {
+        case Some(explicit) =>
+          if (explicit <= 0 || explicit % chunkDim != 0) {
+            throw new IllegalArgumentException(
+              s"save_result zarr: shard_size for dimension '$dim' ($explicit) must be a positive multiple of chunk_size ($chunkDim)")
+          }
+          explicit
+        case None =>
+          val defVal = defaultShards(idx)
+          if (defVal < chunkDim) chunkDim else (defVal / chunkDim) * chunkDim
       }
-      validateBlockBufferSize(shardShape, zarrType, "shard_size")
-      (shardShape, Some(innerChunks))
+      val dimSize = math.max(1, shape(idx))
+      val minFullCover = ((dimSize.toLong + chunkDim - 1L) / chunkDim) * chunkDim
+      math.min(configuredShard.toLong, minFullCover).toInt
     }
+    validateBlockBufferSize(shardShape, zarrType, "shard_size")
+    (shardShape, innerChunks)
   }
 
   private def bytesPerValue(zarrType: String): Int = zarrType match {

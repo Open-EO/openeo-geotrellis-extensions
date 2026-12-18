@@ -65,12 +65,6 @@ class ZarrWriterTest {
     Zstd.decompress(compressed, Zstd.getFrameContentSize(compressed).toInt)
   }
 
-  /** Chunks that only contain the fill value are not written, so a chunk may legitimately be absent. */
-  private def readChunkIfPresent(root: String, relPath: String, index: Int*): Option[Array[Byte]] = {
-    val chunkPath = index.foldLeft(Paths.get(root, relPath, "c"))((p, i) => p.resolve(i.toString))
-    if (Files.exists(chunkPath)) Some(readChunk(root, relPath, index: _*)) else None
-  }
-
   /** Reads the full array back with zarr-java and compares it cell by cell with the expected raster. */
   private def assertRoundTrip(root: String, relPath: String, expected: Tile): Unit = {
     val data = ZArray.open(Paths.get(root, relPath)).read()
@@ -181,13 +175,6 @@ class ZarrWriterTest {
     val y = assertArray(readNode(root, "y"), util.Arrays.asList(rows), util.Arrays.asList(rows), util.Arrays.asList("y"), "NaN")
     assertEquals("float64", y.get("data_type"))
     assertEquals(rows * 8, readChunk(root, "y", 0).length)
-  }
-
-  private def bytesPerValue(dataType: String): Int = dataType match {
-    case "int8" | "uint8" => 1
-    case "int16" | "uint16" => 2
-    case "int32" | "float32" => 4
-    case "int64" | "float64" => 8
   }
 
   @Test
@@ -451,29 +438,6 @@ class ZarrWriterTest {
   }
 
   @Test
-  def testShardingDisabled(@TempDir tempDir: Path): Unit = {
-    val layoutCols = 4
-    val layoutRows = 2
-    val intImage = LayerFixtures.createTextImage(layoutCols * 256, layoutRows * 256)
-    val tile = IntArrayTile(intImage.map(_.toInt), layoutCols * 256, layoutRows * 256)
-    val rdd = TileLayerRDDBuilders.createMultibandTileLayerRDD(ZarrWriterTest.sc, MultibandTile(tile), TileLayout(layoutCols, layoutRows, 256, 256), LatLng)
-
-    val options = new ZarrOptions
-    options.setShardingEnabled(false)
-    val filename = (tempDir / "unsharded.zarr").toString()
-    zarr.ZarrWriter.saveZarrGeneric(rdd, filename, options)
-
-    assertArray(readNode(filename, "unsharded"), util.Arrays.asList(512, 1024), util.Arrays.asList(256, 256),
-      util.Arrays.asList("y", "x"), Int.MinValue, innerChunks = None)
-    val expectedChunks = (for (r <- 0 until layoutRows; c <- 0 until layoutCols) yield s"$r/$c").toSet
-    assertEquals(expectedChunks, listChunkFiles(filename, "unsharded"))
-    for (row <- 0 until layoutRows; col <- 0 until layoutCols) {
-      readChunkIfPresent(filename, "unsharded", row, col).foreach(c => assertEquals(256 * 256 * 4, c.length))
-    }
-    assertRoundTrip(filename, "unsharded", tile)
-  }
-
-  @Test
   def testCustomShardAndChunkSizeSpatial(@TempDir tempDir: Path): Unit = {
     val layoutCols = 8
     val layoutRows = 4
@@ -589,18 +553,6 @@ class ZarrWriterTest {
       util.Arrays.asList("y", "x"), Int.MinValue, innerChunks = Some(util.Arrays.asList(512, 512)))
     assertEquals(Set("0/0"), listChunkFiles(fileLarger, "largerChunks"))
     assertRoundTrip(fileLarger, "largerChunks", tile)
-
-    // Case 3: unsharded with custom chunk_size different from tileSize
-    val optsUnshardedCustom = new ZarrOptions
-    optsUnshardedCustom.setShardingEnabled(false)
-    optsUnshardedCustom.setChunkSize(128, 512)
-    val fileUnsharded = (tempDir / "unshardedCustom.zarr").toString()
-    zarr.ZarrWriter.saveZarrGeneric(rdd, fileUnsharded, optsUnshardedCustom)
-
-    assertArray(readNode(fileUnsharded, "unshardedCustom"), util.Arrays.asList(rows, cols), util.Arrays.asList(128, 512),
-      util.Arrays.asList("y", "x"), Int.MinValue, innerChunks = None)
-    assertEquals((for (r <- 0 until 4; c <- 0 until 2) yield s"$r/$c").toSet, listChunkFiles(fileUnsharded, "unshardedCustom"))
-    assertRoundTrip(fileUnsharded, "unshardedCustom", tile)
   }
 
   @Test
@@ -632,17 +584,17 @@ class ZarrWriterTest {
     val defaultOpts = new ZarrOptions
     val (outerLarge, innerLarge) = zarr.ZarrWriter.resolveBlockLayout(Array(10, 10000, 12000), 256, 256, hasTemp = true, defaultOpts, "float32")
     assertArrayEquals(Array(1, 4096, 4096), outerLarge)
-    assertArrayEquals(Array(1, 256, 256), innerLarge.get)
+    assertArrayEquals(Array(1, 256, 256), innerLarge)
 
     // Small non-aligned array clamps shard size to ceil(dim / chunk) * chunk
     val (outerSmall, innerSmall) = zarr.ZarrWriter.resolveBlockLayout(Array(300, 200), 256, 256, hasTemp = false, defaultOpts, "float32")
     assertArrayEquals(Array(512, 256), outerSmall)
-    assertArrayEquals(Array(256, 256), innerSmall.get)
+    assertArrayEquals(Array(256, 256), innerSmall)
 
     // Unusual tile size that does not divide 4096 rounds default shard size down to a valid multiple
     val (outerOdd, innerOdd) = zarr.ZarrWriter.resolveBlockLayout(Array(10000, 10000), 300, 300, hasTemp = false, defaultOpts, "int16")
     assertArrayEquals(Array(3900, 3900), outerOdd)
-    assertArrayEquals(Array(300, 300), innerOdd.get)
+    assertArrayEquals(Array(300, 300), innerOdd)
 
     // "time" alias is normalized to "t"
     val aliasOpts = new ZarrOptions
@@ -650,7 +602,7 @@ class ZarrWriterTest {
     aliasOpts.setChunkSize(Map[String, Integer]("time" -> 2, "y" -> 256, "x" -> 256).asJava)
     val (outerAlias, innerAlias) = zarr.ZarrWriter.resolveBlockLayout(Array(10, 1024, 1024), 256, 256, hasTemp = true, aliasOpts, "float32")
     assertArrayEquals(Array(4, 512, 512), outerAlias)
-    assertArrayEquals(Array(2, 256, 256), innerAlias.get)
+    assertArrayEquals(Array(2, 256, 256), innerAlias)
   }
 
   @Test
