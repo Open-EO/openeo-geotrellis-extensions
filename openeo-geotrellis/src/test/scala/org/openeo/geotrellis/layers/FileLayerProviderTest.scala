@@ -1172,6 +1172,109 @@ class FileLayerProviderTest extends RasterMatchers {
     assertTrue(tiles.nonEmpty, "Expected non-empty tiles from MODIS h26v06 HDF4 file")
   }
 
+  @Test
+  def testHDFRasterSourceProviderPerBandScaling(): Unit = {
+    val date = LocalDateTime.of(2026, 4, 6, 0, 0).atZone(UTC)
+    val endDate = LocalDateTime.of(2026, 4, 6, 23, 59).atZone(UTC)
+
+    val dirModis = "eodata/Terra/MODIS/MOD10A1.061/2026/04/06/MOD10A1.A2026096.h26v06.061.2026098032156/"
+    val fileName = "MOD10A1.A2026096.h26v06.061.2026098032156.hdf"
+    val hdfFile = Paths.get("../testdata").resolve(dirModis).resolve(fileName)
+
+    val h26v06LatLngExtent = Extent(92.0, 25.0, 92.2, 25.2)
+    val utm46n = CRS.fromEpsgCode(32646)
+    val box = ProjectedExtent(h26v06LatLngExtent.reproject(LatLng, utm46n), utm46n)
+
+    def readLayer(links: Array[Link], bands: NonEmptyList[String]) = {
+      val feature = OpenSearchResponses.Feature(
+        id = "MOD10A1",
+        bbox = Extent(85.0, 20.0, 105.0, 30.0),
+        nominalDate = date,
+        links = links,
+        resolution = Some(500.0),
+        collectionId = "modis-terra-mod10a1",
+      )
+      val client = new FixedFeaturesOpenSearchClient()
+      client.addFeature(feature)
+      val provider = FileLayerProvider(
+        client,
+        "MODIS",
+        openSearchLinkTitles = bands,
+        rootPath = hdfFile.getParent.toString,
+        CellSize(500, 500),
+        SplitYearMonthDayPathDateExtractor,
+        layoutScheme = FloatingLayoutScheme(256),
+        experimental = false,
+      )
+      val params = new DataCubeParameters
+      params.layoutScheme = "FloatingLayoutScheme"
+      params.globalExtent = Some(box)
+      provider.readMultibandTileLayer(
+        from = date,
+        to = endDate,
+        boundingBox = box,
+        polygons = Array(MultiPolygon(box.extent.toPolygon())),
+        polygons_crs = utm46n,
+        zoom = 0,
+        sc = sc,
+        datacubeParams = Some(params),
+      )
+    }
+
+    val rawLayer = readLayer(
+      Array(
+        Link(href = hdfFile.toAbsolutePath.toUri, title = Some("data"), bandNames = Some(Seq("NDSI", "NDSI_Snow_Cover")))
+      ),
+      NonEmptyList.of("NDSI", "NDSI_Snow_Cover"),
+    )
+    val scaledLayer = readLayer(
+      Array(
+        Link(href = hdfFile.toAbsolutePath.toUri, title = Some("data"), bandNames = Some(Seq("NDSI")), pixelValueScale = Some(0.0001), pixelValueOffset = Some(0.0)),
+        Link(href = hdfFile.toAbsolutePath.toUri, title = Some("data"), bandNames = Some(Seq("NDSI_Snow_Cover")), pixelValueScale = Some(1.0), pixelValueOffset = Some(0.0)),
+      ),
+      NonEmptyList.of("NDSI", "NDSI_Snow_Cover"),
+    )
+
+    assertEquals(FloatConstantNoDataCellType, scaledLayer.metadata.cellType)
+    val rawTiles = rawLayer.collect().toMap
+    val scaledTiles = scaledLayer.collect().toMap
+    assertEquals(rawTiles.keySet, scaledTiles.keySet)
+    assertTrue(scaledTiles.nonEmpty)
+
+    var checkedValidNdsi = 0
+    var checkedNoDataNdsi = 0
+    var checkedValidSnow = 0
+    for ((k, rawTile) <- rawTiles) {
+      val scaledTile = scaledTiles(k)
+      assertEquals(2, scaledTile.bandCount)
+      val rawNdsi = rawTile.band(0)
+      val scaledNdsi = scaledTile.band(0)
+      val rawSnow = rawTile.band(1)
+      val scaledSnow = scaledTile.band(1)
+      for (col <- 0 until rawNdsi.cols; row <- 0 until rawNdsi.rows) {
+        val rv = rawNdsi.getDouble(col, row)
+        val sv = scaledNdsi.getDouble(col, row)
+        if (rv.isNaN) {
+          assertTrue(sv.isNaN, s"NoData in NDSI must remain NaN at ($col,$row)")
+          checkedNoDataNdsi += 1
+        } else {
+          assertEquals(rv * 0.0001, sv, 1e-5, s"NDSI scaling mismatch at ($col,$row)")
+          checkedValidNdsi += 1
+        }
+        val rsv = rawSnow.getDouble(col, row)
+        val ssv = scaledSnow.getDouble(col, row)
+        if (rsv.isNaN) {
+          assertTrue(ssv.isNaN, s"NoData in NDSI_Snow_Cover must remain NaN at ($col,$row)")
+        } else {
+          assertEquals(rsv, ssv, 1e-5, s"Unscaled NDSI_Snow_Cover mismatch at ($col,$row)")
+          checkedValidSnow += 1
+        }
+      }
+    }
+    assertTrue(checkedValidNdsi > 0, "Expected at least one valid NDSI pixel")
+    assertTrue(checkedValidSnow > 0, "Expected at least one valid NDSI_Snow_Cover pixel")
+  }
+
   @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasMTDAData")
   @Test
   def testSinglePoint(): Unit = {

@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - NetCDF export: normalize band names containing spaces, slashes, or other characters unsupported in NetCDF variable names (such as MODIS band labels like `250m 16 days EVI` or `VH/VV`) and deduplicate collisions instead of failing with a `NullPointerException` ([#1062](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1062), [#323](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/323)).
+- Pixel scaling/offset: preserve fractional offsets as `float32` and widen unsigned integer bands with negative offsets (such as MODIS view angle bands with `offset = -65` and `nodata = 255`) safely to avoid overflow and nodata collisions ([#1064](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1064)).
 
 
 ## 2026-12-07
