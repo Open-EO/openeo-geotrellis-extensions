@@ -163,6 +163,10 @@ object NetCDFRDDWriter {
 
     val (netcdfType: DataType, nodata: Option[Number]) = netCdfDataType(cellType)
 
+    val timeDimName = if (dimensionNames != null) dimensionNames.getOrDefault(TIME, TIME) else TIME
+    val reservedNames = if (dates.nonEmpty) Set(X, Y, timeDimName, "crs") else Set(X, Y, "crs")
+    var resolvedBandNames: Seq[String] = resolveBandVariableNames(bandNames.asScala.toSeq, reservedNames)
+
     for(tuple <- cachedRDD.toLocalIterator){
 
       val timeDimIndex =
@@ -195,6 +199,7 @@ object NetCDFRDDWriter {
 
 
       if(netcdfFile == null){
+        resolvedBandNames = resolveBandVariableNames(actualBandNames.asScala.toSeq, reservedNames)
         netcdfFile = setupNetCDF(intermediatePath, rasterExtent, null, actualBandNames, preProcessedRdd.metadata.crs, netcdfType, nodata, dimensionNames, temporalResolution, attributes, bandsMetadata, zLevel, writeTimeDimension = dates.nonEmpty)
       }
 
@@ -212,7 +217,7 @@ object NetCDFRDDWriter {
             }else{
               scala.Array( gridExtent.rowMin.toInt, gridExtent.colMin.toInt)
             }
-            val variable = actualBandNames.get(bandIndex)
+            val variable = resolvedBandNames(bandIndex)
 
             var tile = multibandTile.band(bandIndex)
             tile = safeConvert(tile, cellType)
@@ -226,7 +231,8 @@ object NetCDFRDDWriter {
               writeTile(variable, origin, tile, netcdfType, netcdfFile)
             } catch {
               case e: IOException =>
-                logger.error("Failed to write subtile: " + gridExtent + " to variable: " + variable + " with shape: " + netcdfFile.findVariable(variable).getShape.mkString("Array(", ", ", ")"), e)
+                val shapeStr = Option(netcdfFile.findVariable(variable)).map(_.getShape.mkString("Array(", ", ", ")")).getOrElse("unknown")
+                logger.error("Failed to write subtile: " + gridExtent + " to variable: " + variable + " with shape: " + shapeStr, e)
             }
           }
         }
@@ -251,7 +257,6 @@ object NetCDFRDDWriter {
     val bandsStatsisticsMap = bandStatistics.map { case (name, stats) => name -> convertStatsToMap(stats) }
 
     if(dates.nonEmpty) {
-      val timeDimName = if(dimensionNames!=null) dimensionNames.getOrDefault(TIME,TIME) else TIME
       writeTime(timeDimName, netcdfFile, dates)
     }
 
@@ -282,7 +287,7 @@ object NetCDFRDDWriter {
     val (startDatetime, endDatetime) =
       if (zonedDates != null) (formatDate(zonedDates.head), formatDate(zonedDates.last))
       else temporalExtent.getOrElse((null, null))
-    val asset = Asset(finalPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandsStatsisticsMap,
+    val asset = Asset(finalPath, cellType, MediaType.NetCDF, resolvedBandNames, bandsStatsisticsMap,
       shape = Array(gridBounds.height, gridBounds.width))
     val item = Item(id = UUID.randomUUID().toString, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
       assets = Collections.singletonMap("openEO", asset),
@@ -334,7 +339,11 @@ object NetCDFRDDWriter {
         case t: DoubleArrayTile => ucar.ma2.Array.factory(netcdfType, shape, t.array)
       }
 
-    netcdfFile.write(variable, origin, bandArray)
+    val ncVar = netcdfFile.findVariable(variable)
+    if (ncVar == null) {
+      throw new IllegalArgumentException(s"NetCDF variable '$variable' not found when writing tile.")
+    }
+    netcdfFile.write(ncVar, origin, bandArray)
   }
 
   def saveSamples(rdd: MultibandTileLayerRDD[SpaceTimeKey],
@@ -389,7 +398,9 @@ object NetCDFRDDWriter {
         logger.info(s"Writing $name with dates $dates.")
 
         val rasters = sorted.map(_._2)
-        val bandStatistics = statisticsFromRaster(rasters, bandNames, addBandsStatistics)
+        val timeDimName = if (dimensionNames != null) dimensionNames.getOrDefault(TIME, TIME) else TIME
+        val resolvedBandNames = resolveBandVariableNames(bandNames.asScala.toSeq, Set(X, Y, timeDimName, "crs"))
+        val bandStatistics = statisticsFromRaster(rasters, resolvedBandNames, addBandsStatistics)
 
         val cellType = safeBitCellType(rdd.metadata.cellType)
 
@@ -410,7 +421,7 @@ object NetCDFRDDWriter {
 
         }
 
-        val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics,
+        val asset = Asset(assetPath, cellType, MediaType.NetCDF, resolvedBandNames, bandStatistics,
           Array(rasters.head.rows, rasters.head.cols))
         val croppedBbox = fixBboxLargerThanWorld(tiles.head._3, crs)
         Item(id = UUID.randomUUID().toString, datetime = null , projectedExtent = ProjectedExtent(croppedBbox, crs),
@@ -500,7 +511,8 @@ object NetCDFRDDWriter {
         val sample: Raster[MultibandTile] = stitchAndCropTiles(tiles, extent, layout)
         val rasters = Seq(sample)
 
-        val bandStatistics = statisticsFromRaster(rasters, bandNames, addBandsStatistics)
+        val resolvedBandNames = resolveBandVariableNames(bandNames.asScala.toSeq, Set(X, Y, "crs"))
+        val bandStatistics = statisticsFromRaster(rasters, resolvedBandNames, addBandsStatistics)
         val cellType = safeBitCellType(rdd.metadata.cellType)
 
         val assetPath = try {
@@ -508,7 +520,7 @@ object NetCDFRDDWriter {
         } catch {
           case e: IOException => handleSampleWriteError(e, name, outputAsPath)
         }
-        val asset = Asset(assetPath, cellType, MediaType.NetCDF, bandNames.asScala.toSeq, bandStatistics,
+        val asset = Asset(assetPath, cellType, MediaType.NetCDF, resolvedBandNames, bandStatistics,
           Array(rasters.head.rows, rasters.head.cols))
         val bbox = fixBboxLargerThanWorld(extent.extent, crs)
         Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(bbox, crs),
@@ -574,12 +586,16 @@ object NetCDFRDDWriter {
         Duration.between(fixedTimeOffset, time).getSeconds % secondsPerDay != 0
     }) TemporalResolution.days else TemporalResolution.seconds
 
+    val timeDimName = if (dimensionNames != null) dimensionNames.getOrDefault(TIME, TIME) else TIME
+    val reservedNames = if (dates != null) Set(X, Y, timeDimName, "crs") else Set(X, Y, "crs")
+    val resolvedBandNames = resolveBandVariableNames(bandNames.asScala.toSeq, reservedNames)
+
     val netcdfFile: NetcdfFileWriter = setupNetCDF(intermediatePath, rasterExtent, dates, bandNames, crs, netcdfType, nodata, dimensionNames, temporalResolution, attributes, bandsMetadata, writeTimeDimension = dates != null)
     try{
 
-      for (bandIndex <- bandNames.asScala.indices) {
+      for (bandIndex <- resolvedBandNames.indices) {
         for (i <- equalRasters.indices) {
-          writeTile(bandNames.get(bandIndex),  if(dates!=null)  scala.Array(i , 0, 0) else scala.Array( 0, 0), equalRasters(i).tile.band(bandIndex).convert(cellType), netcdfType, netcdfFile)
+          writeTile(resolvedBandNames(bandIndex),  if(dates!=null)  scala.Array(i , 0, 0) else scala.Array( 0, 0), equalRasters(i).tile.band(bandIndex).convert(cellType), netcdfType, netcdfFile)
         }
         netcdfFile.flush()
       }
@@ -682,11 +698,13 @@ object NetCDFRDDWriter {
     bandDimension.add(yDimension)
     bandDimension.add(xDimension)
 
-    for (bandName <- bandNames.asScala) {
-      val varName = bandName.replace("/","_")
-      addNetcdfVariable(netcdfFile, bandDimension, varName, netcdfType, null, varName, "", null, Some(nodata.getOrElse(0)), null)
-      if (bandsMetadata!=null) addNetcdfBandsMetadata(netcdfFile,varName,bandsMetadata.getOrDefault(bandName, java.util.Collections.emptyMap[String,String]()))
-      netcdfFile.addVariableAttribute(varName, "grid_mapping", "crs")
+    val reservedNames = if (writeTimeDimension) Set(X, Y, timeDimName, "crs") else Set(X, Y, "crs")
+    val varNames = resolveBandVariableNames(bandNames.asScala.toSeq, reservedNames, logChanges = true)
+
+    for ((bandName, varName) <- bandNames.asScala.zip(varNames)) {
+      val variable = addNetcdfVariable(netcdfFile, bandDimension, varName, netcdfType, null, bandName, "", null, Some(nodata.getOrElse(0)), null)
+      if (bandsMetadata!=null) addNetcdfBandsMetadata(netcdfFile, variable, bandsMetadata.getOrDefault(bandName, java.util.Collections.emptyMap[String,String]()))
+      netcdfFile.addVariableAttribute(variable, new Attribute("grid_mapping", "crs"))
       if(rasterExtent.cols>256 && rasterExtent.rows>256){
         val chunking = new ArrayInt.D1(if(writeTimeDimension) 3 else 2,false)
         if(writeTimeDimension){
@@ -697,7 +715,7 @@ object NetCDFRDDWriter {
           chunking.set(0,256)
           chunking.set(1,256)
         }
-        netcdfFile.addVariableAttribute(varName, new Attribute("_ChunkSizes", chunking))
+        netcdfFile.addVariableAttribute(variable, new Attribute("_ChunkSizes", chunking))
       }
 
     }
@@ -733,24 +751,61 @@ object NetCDFRDDWriter {
   import java.io.IOException
   import java.util
 
-  private def addNetcdfVariable(netcdfFile: NetcdfFileWriter, dimensions: util.ArrayList[Dimension], variableName: String, dataType: DataType, standardName: String, longName: String, units: String, axis: String, fillValue: Option[Number] = None, coordinates: String = null): Unit = {
-    netcdfFile.addVariable(variableName, dataType, dimensions)
-    if (standardName != null) netcdfFile.addVariableAttribute(variableName, "standard_name", standardName)
-    if (longName != null) netcdfFile.addVariableAttribute(variableName, "long_name", longName)
-    if (units != null) netcdfFile.addVariableAttribute(variableName, "units", units)
-    if (axis != null) netcdfFile.addVariableAttribute(variableName, "axis", axis)
-    fillValue.foreach(v => if (v.intValue() != Integer.MIN_VALUE) netcdfFile.addVariableAttribute(variableName, "_FillValue", v))
-    if (coordinates != null) netcdfFile.addVariableAttribute(variableName, "coordinates", coordinates)
+  private[netcdf] def sanitizeVariableName(bandName: String): String = {
+    val trimmed = Option(bandName).getOrElse("").trim
+    val replaced = trimmed.flatMap { c =>
+      if (c < 0x20 || c == 0x7F) ""
+      else if (c.isWhitespace || c == '/' || c == '.' || c == '\\' || c == ':') "_"
+      else c.toString
+    }
+    if (replaced.isEmpty) "band"
+    else {
+      val cp = replaced.codePointAt(0)
+      val validLeading = cp > 0x7F || ('A' <= cp && cp <= 'Z') || ('a' <= cp && cp <= 'z') || ('0' <= cp && cp <= '9') || cp == '_'
+      if (validLeading) replaced else s"band_$replaced"
+    }
   }
 
-  private def addNetcdfBandsMetadata(netcdfFile: NetcdfFileWriter, variableName: String, bandsMetadata:java.util.Map[String,String]): Unit = {
-    if (bandsMetadata.containsKey("SCALE")) netcdfFile.addVariableAttribute(variableName,"scale_factor",bandsMetadata.get("SCALE").toFloat)
-    if (bandsMetadata.containsKey("OFFSET")) netcdfFile.addVariableAttribute(variableName,"add_offset",bandsMetadata.get("OFFSET").toFloat)
+  private[netcdf] def resolveBandVariableNames(bandNames: Seq[String], reservedNames: Set[String], logChanges: Boolean = false): Seq[String] = {
+    val used = scala.collection.mutable.HashSet[String](reservedNames.toSeq: _*)
+    bandNames.map { bandName =>
+      val base = sanitizeVariableName(bandName)
+      var candidate = base
+      var suffix = 1
+      while (used.contains(candidate)) {
+        candidate = s"${base}_$suffix"
+        suffix += 1
+      }
+      used += candidate
+      if (logChanges && candidate != bandName) {
+        logger.info(s"Normalized NetCDF variable name for band '$bandName' to '$candidate'")
+      }
+      candidate
+    }
   }
 
-  private def statisticsFromRaster(rasters: Seq[Raster[MultibandTile]], bandNames: ArrayList[String], addBandsStats: Boolean): Map[String, util.HashMap[String, Any]] = {
+  private def addNetcdfVariable(netcdfFile: NetcdfFileWriter, dimensions: util.ArrayList[Dimension], variableName: String, dataType: DataType, standardName: String, longName: String, units: String, axis: String, fillValue: Option[Number] = None, coordinates: String = null): Variable = {
+    val variable = netcdfFile.addVariable(variableName, dataType, dimensions)
+    if (variable == null) {
+      throw new IllegalArgumentException(s"Failed to add NetCDF variable '$variableName' (duplicate or unsupported variable name).")
+    }
+    if (standardName != null) netcdfFile.addVariableAttribute(variable, new Attribute("standard_name", standardName))
+    if (longName != null) netcdfFile.addVariableAttribute(variable, new Attribute("long_name", longName))
+    if (units != null) netcdfFile.addVariableAttribute(variable, new Attribute("units", units))
+    if (axis != null) netcdfFile.addVariableAttribute(variable, new Attribute("axis", axis))
+    fillValue.foreach(v => if (v.intValue() != Integer.MIN_VALUE) netcdfFile.addVariableAttribute(variable, new Attribute("_FillValue", v)))
+    if (coordinates != null) netcdfFile.addVariableAttribute(variable, new Attribute("coordinates", coordinates))
+    variable
+  }
+
+  private def addNetcdfBandsMetadata(netcdfFile: NetcdfFileWriter, variable: Variable, bandsMetadata:java.util.Map[String,String]): Unit = {
+    if (bandsMetadata.containsKey("SCALE")) netcdfFile.addVariableAttribute(variable, new Attribute("scale_factor", bandsMetadata.get("SCALE").toFloat))
+    if (bandsMetadata.containsKey("OFFSET")) netcdfFile.addVariableAttribute(variable, new Attribute("add_offset", bandsMetadata.get("OFFSET").toFloat))
+  }
+
+  private def statisticsFromRaster(rasters: Seq[Raster[MultibandTile]], bandNames: Seq[String], addBandsStats: Boolean): Map[String, util.HashMap[String, Any]] = {
     if (addBandsStats) {
-      bandNames.asScala.zipWithIndex.map { case (name, bandId) =>
+      bandNames.zipWithIndex.map { case (name, bandId) =>
         name -> convertStatsToMap(rasters.map(raster => computeStatsTile(raster.tile.band(bandId))).reduce(combineStats))
       }.toMap
     } else Map.empty
