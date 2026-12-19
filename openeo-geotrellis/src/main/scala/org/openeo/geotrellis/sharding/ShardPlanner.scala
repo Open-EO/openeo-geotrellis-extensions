@@ -61,7 +61,22 @@ object ShardPlanner {
     }
 
     new ShardPlan(outputExtent, rows, cols, tileRows, tileCols, metadata.crs,
-      tileOffset(metadata.layout, outputExtent).isDefined, shards, shardHeightPixels, shardWidthPixels)
+      pixelOffset(metadata.layout, outputExtent).isDefined, shards, shardHeightPixels, shardWidthPixels)
+  }
+
+  /**
+   * Position (row, column), in pixels, of the upper left corner of the layout in the pixel grid starting at the
+   * upper left corner of the output; None if the pixels of the layout are not on that grid.
+   */
+  def pixelOffset(layout: LayoutDefinition, outputExtent: Extent): Option[(Int, Int)] = {
+    val colOffset = (layout.extent.xmin - outputExtent.xmin) / layout.cellSize.width
+    val rowOffset = (outputExtent.ymax - layout.extent.ymax) / layout.cellSize.height
+    val tolerance = 1e-6
+    if (math.abs(colOffset - math.rint(colOffset)) < tolerance && math.abs(rowOffset - math.rint(rowOffset)) < tolerance) {
+      Some((math.rint(rowOffset).toInt, math.rint(colOffset).toInt))
+    } else {
+      None
+    }
   }
 
   /**
@@ -91,7 +106,7 @@ object ShardPlanner {
       case kb: KeyBounds[SpaceTimeKey] => Some(kb)
       case _ => None
     }
-    val offset = plan.tileOffset(rdd.metadata.layout)
+    val offset = plan.pixelOffset(rdd.metadata.layout)
 
     OpenEOProcesses.findPartitionerKeys(rdd) match {
       case Some(keys) if keys.nonEmpty =>
@@ -101,10 +116,11 @@ object ShardPlanner {
               k.col >= kb.minKey.col && k.col <= kb.maxKey.col &&
               k.row >= kb.minKey.row && k.row <= kb.maxKey.row
           }
-          val inPlan = offset.forall { case (rowOffset, colOffset) =>
-            val globalCol = k.col + colOffset
-            val globalRow = k.row + rowOffset
-            globalCol >= 0 && globalCol < plan.tileGridCols && globalRow >= 0 && globalRow < plan.tileGridRows
+          val inPlan = offset.forall { case (pixelRowOffset, pixelColOffset) =>
+            val tileY0 = k.row * plan.tileRows + pixelRowOffset
+            val tileX0 = k.col * plan.tileCols + pixelColOffset
+            tileY0 + plan.tileRows > 0 && tileY0 < plan.rows &&
+              tileX0 + plan.tileCols > 0 && tileX0 < plan.cols
           }
           inBounds && inPlan
         }

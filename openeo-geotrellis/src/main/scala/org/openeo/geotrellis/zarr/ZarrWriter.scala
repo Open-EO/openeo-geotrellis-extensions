@@ -131,7 +131,8 @@ object ZarrWriter {
       val (blockY, blockX) = if (hasTemp) (shardShape(1), shardShape(2)) else (shardShape(0), shardShape(1))
       val spatialBlocks = math.max(1L, ((rows + blockY - 1) / blockY).toLong * ((cols + blockX - 1) / blockX))
       writeBlocks(rdd, path, bandNames, rows, cols, tileRows, tileCols, shape, shardShape, hasTemp,
-        cellType, zarrType, fillValue, timeValues, rowOffset = 0, colOffset = 0, spatialBlockCount = spatialBlocks, counter = None)
+        cellType, zarrType, fillValue, timeValues, pixelRowOffset = 0, pixelColOffset = 0,
+        clipY0 = 0, clipX0 = 0, clipY1 = rows, clipX1 = cols, spatialBlockCount = spatialBlocks, counter = None)
 
       writeRootGroup(path, nodeNames)
 
@@ -238,34 +239,65 @@ object ZarrWriter {
     val plan = zarrOptions.shardPlan.getOrElse(throw new IllegalArgumentException("save_result zarr: no shard plan was set"))
     val shard = zarrOptions.shard.getOrElse(throw new IllegalArgumentException("save_result zarr: no shard was set"))
     val metadata = inputRdd.metadata
+    if (metadata.crs != plan.crs) {
+      throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has CRS ${metadata.crs}, but ${plan.crs} was planned")
+    }
     if (metadata.tileCols != plan.tileCols || metadata.tileRows != plan.tileRows) {
       throw new IllegalStateException(s"save_result zarr: shard ${shard.index} has ${metadata.tileCols}x${metadata.tileRows} pixel tiles, but ${plan.tileCols}x${plan.tileRows} was planned")
     }
-    val (rowOffset, colOffset) = plan.tileOffset(metadata.layout).getOrElse(
+    val (pixelRowOffset, pixelColOffset) = plan.pixelOffset(metadata.layout).getOrElse(
       throw new IllegalStateException(s"save_result zarr: the layout ${metadata.layout.extent} of shard ${shard.index} is not aligned with the output grid at ${plan.outputExtent}"))
 
     val effectiveOptions = alignOptionsToPlan(zarrOptions, plan)
     val bandNames = bandNamesOf(path, effectiveOptions)
     val cellType = metadata.cellType
     val (zarrType: String, fillValue: Option[Number]) = toZarrType(cellType)
-    logger.info(s"Writing Zarr shard ${shard.index} (tiles ${shard.tileBounds}, offset ($rowOffset, $colOffset)) with cellType: $cellType, zarrType: $zarrType, fillValue: $fillValue")
+    logger.info(s"Writing Zarr shard ${shard.index} (tiles ${shard.tileBounds}, pixelOffset ($pixelRowOffset, $pixelColOffset)) with cellType: $cellType, zarrType: $zarrType, fillValue: $fillValue")
 
     val tileRows = metadata.tileRows
     val tileCols = metadata.tileCols
     val tileLayout = metadata.tileLayout
     val chunkBounds = shard.tileBounds
+    val shardY0 = chunkBounds.rowMin * tileRows
+    val shardX0 = chunkBounds.colMin * tileCols
+    val shardY1 = math.min((chunkBounds.rowMax + 1) * tileRows, plan.rows)
+    val shardX1 = math.min((chunkBounds.colMax + 1) * tileCols, plan.cols)
+    val tileAligned = pixelRowOffset % tileRows == 0 && pixelColOffset % tileCols == 0
 
-    // like the unsharded save: whatever lies beyond the output extent becomes nodata, so border shards are identical
-    val shardRdd = inputRdd
-      .crop(plan.outputExtent, Options(force = false))
-      // only the tiles of the shard, by their position in the output tile grid
-      .filter { case (k, _) =>
-        val spatialKey = spatialKeyOf(k)
-        chunkBounds.contains(spatialKey.col + colOffset, spatialKey.row + rowOffset)
-      }
-      .map { case (k, multibandTile) =>
-        // tiles are kept at their full size, also at the border of the extent
-        (k, multibandTile.mapBands((_: Int, t: Tile) => CroppedTile(t, GridBounds(0, 0, tileLayout.tileCols - 1, tileLayout.tileRows - 1))))
+    val shardRdd =
+      if (tileAligned) {
+        val rowOffset = pixelRowOffset / tileRows
+        val colOffset = pixelColOffset / tileCols
+        // like the unsharded save: whatever lies beyond the output extent becomes nodata, so border shards are identical
+        inputRdd
+          .crop(plan.outputExtent, Options(force = false))
+          // only the tiles of the shard, by their position in the output tile grid
+          .filter { case (k, _) =>
+            val spatialKey = spatialKeyOf(k)
+            chunkBounds.contains(spatialKey.col + colOffset, spatialKey.row + rowOffset)
+          }
+          .map { case (k, multibandTile) =>
+            // tiles are kept at their full size, also at the border of the extent
+            (k, multibandTile.mapBands((_: Int, t: Tile) => CroppedTile(t, GridBounds(0, 0, tileLayout.tileCols - 1, tileLayout.tileRows - 1))))
+          }
+      } else {
+        // Layout is pixel-aligned rather than tile-aligned: avoid RDD.crop(outputExtent), which would shift
+        // top/left partial tiles; writeAssembledBlocks clips each tile to [shardY0, shardY1) x [shardX0, shardX1)
+        // (a subset of [0, plan.rows) x [0, plan.cols)) and leaves pixels beyond the output extent at fillValue.
+        inputRdd
+          .filter { case (k, _) =>
+            val spatialKey = spatialKeyOf(k)
+            val tileY0 = spatialKey.row * tileRows + pixelRowOffset
+            val tileX0 = spatialKey.col * tileCols + pixelColOffset
+            tileY0 + tileRows > shardY0 && tileY0 < shardY1 &&
+              tileX0 + tileCols > shardX0 && tileX0 < shardX1
+          }
+          .map { case (k, multibandTile) =>
+            (k, multibandTile.mapBands((_: Int, t: Tile) =>
+              if (t.cols == tileCols && t.rows == tileRows) t
+              else CroppedTile(t, GridBounds(0, 0, tileLayout.tileCols - 1, tileLayout.tileRows - 1))
+            ))
+          }
       }
     val tileCounter = inputRdd.sparkContext.longAccumulator(s"zarr tiles of shard ${shard.index}")
 
@@ -288,7 +320,8 @@ object ZarrWriter {
           inputRdd.sparkContext.register(instantAcc, s"zarr instants of shard ${shard.index}")
           val stagingPath = childPath(path, StagingDirName)
           writeBlocks(shardRdd, stagingPath, bandNames, plan.rows, plan.cols, tileRows, tileCols, shape, shardShape,
-            hasTemp = true, cellType, zarrType, fillValue, Map.empty, rowOffset, colOffset,
+            hasTemp = true, cellType, zarrType, fillValue, Map.empty, pixelRowOffset, pixelColOffset,
+            shardY0, shardX0, shardY1, shardX1,
             spatialBlockCount = 1L, counter = Some(tileCounter), stagedInstants = Some(instantAcc))
           val shardInstants = instantAcc.value.asScala.toArray.sorted
           new ZarrShardResult(reference.cellType, reference.bandNames, hasTimeDimension = true, shardInstants,
@@ -305,7 +338,8 @@ object ZarrWriter {
                 s"but the output was initialised with ${reference.shardShape.mkString("[", ", ", "]")}")
           }
           writeBlocks(shardRdd, path, bandNames, plan.rows, plan.cols, tileRows, tileCols, shape, shardShape,
-            reference.hasTimeDimension, cellType, zarrType, fillValue, reference.timeIndex, rowOffset, colOffset,
+            reference.hasTimeDimension, cellType, zarrType, fillValue, reference.timeIndex, pixelRowOffset, pixelColOffset,
+            shardY0, shardX0, shardY1, shardX1,
             spatialBlockCount = 1L, counter = Some(tileCounter))
           new ZarrShardResult(reference.cellType, reference.bandNames, reference.hasTimeDimension, reference.timeAxis,
             initialisedOutput = false, tileCounter.sum, reference.nodeNames, stagedContext = None,
@@ -327,7 +361,8 @@ object ZarrWriter {
             val (nodeNames, shardShape, innerChunkShape) = writeStoreStructure(path, metadata, effectiveOptions, plan.outputExtent, plan.rows, plan.cols, bandNames, timeAxis, timeAxisInAttributes = true)
             val timeValues: Map[Long, Int] = timeAxis.map(_.zipWithIndex.toMap).getOrElse(Map.empty)
             writeBlocks(shardRdd, path, bandNames, plan.rows, plan.cols, tileRows, tileCols, shape, shardShape,
-              hasTemp, cellType, zarrType, fillValue, timeValues, rowOffset, colOffset,
+              hasTemp, cellType, zarrType, fillValue, timeValues, pixelRowOffset, pixelColOffset,
+              shardY0, shardX0, shardY1, shardX1,
               spatialBlockCount = 1L, counter = Some(tileCounter))
             new ZarrShardResult(cellType, bandNames, hasTemp, timeAxis.getOrElse(Array.emptyLongArray),
               initialisedOutput = true, tileCounter.sum, nodeNames.toArray, stagedContext = None,
@@ -864,8 +899,12 @@ object ZarrWriter {
     zarrType: String,
     fillValue: Option[Number],
     timeValues: Map[Long, Int],
-    rowOffset: Int,
-    colOffset: Int,
+    pixelRowOffset: Int,
+    pixelColOffset: Int,
+    clipY0: Int,
+    clipX0: Int,
+    clipY1: Int,
+    clipX1: Int,
     spatialBlockCount: Long,
     counter: Option[LongAccumulator],
     stagedInstants: Option[InstantSetAccumulator] = None
@@ -874,14 +913,17 @@ object ZarrWriter {
       if (hasTemp) (shardShape(0), shardShape(1), shardShape(2))
       else (1, shardShape(0), shardShape(1))
 
-    if (blockT == 1 && blockY == tileRows && blockX == tileCols) {
+    val tileAligned = pixelRowOffset % tileRows == 0 && pixelColOffset % tileCols == 0
+    if (tileAligned && blockT == 1 && blockY == tileRows && blockX == tileCols) {
       // Each GeoTrellis tile maps 1:1 to a single Zarr shard: write directly without shuffling.
-      writeTiles(rdd, path, bandNames, tileRows, tileCols, cellType, zarrType, timeValues, rowOffset, colOffset, counter, stagedInstants)
+      writeTiles(rdd, path, bandNames, tileRows, tileCols, cellType, zarrType, timeValues,
+        pixelRowOffset / tileRows, pixelColOffset / tileCols, counter, stagedInstants)
     } else {
       writeAssembledBlocks(
         rdd, path, bandNames, rows, cols, tileRows, tileCols,
         shape, shardShape, blockT, blockY, blockX, hasTemp,
-        cellType, zarrType, fillValue, timeValues, rowOffset, colOffset, spatialBlockCount, counter, stagedInstants
+        cellType, zarrType, fillValue, timeValues, pixelRowOffset, pixelColOffset,
+        clipY0, clipX0, clipY1, clipX1, spatialBlockCount, counter, stagedInstants
       )
     }
   }
@@ -933,8 +975,12 @@ object ZarrWriter {
     zarrType: String,
     fillValue: Option[Number],
     timeValues: Map[Long, Int],
-    rowOffset: Int,
-    colOffset: Int,
+    pixelRowOffset: Int,
+    pixelColOffset: Int,
+    clipY0: Int,
+    clipX0: Int,
+    clipY1: Int,
+    clipX1: Int,
     spatialBlockCount: Long,
     counter: Option[LongAccumulator],
     stagedInstants: Option[InstantSetAccumulator] = None
@@ -971,18 +1017,17 @@ object ZarrWriter {
       if (bandCount != expectedBandCount) {
         throw new Exception(s"save_result zarr: the expected number of band is $expectedBandCount, but was $bandCount")
       }
-      counter.foreach(_.add(1L))
-
-      val tileY0 = (spatialKey.row + rowOffset) * tileRows
-      val tileX0 = (spatialKey.col + colOffset) * tileCols
-      val activeY0 = math.max(0, tileY0)
-      val activeX0 = math.max(0, tileX0)
-      val activeY1 = math.min(tileY0 + tileRows, rows)
-      val activeX1 = math.min(tileX0 + tileCols, cols)
+      val tileY0 = spatialKey.row * tileRows + pixelRowOffset
+      val tileX0 = spatialKey.col * tileCols + pixelColOffset
+      val activeY0 = math.max(clipY0, tileY0)
+      val activeX0 = math.max(clipX0, tileX0)
+      val activeY1 = math.min(clipY1, tileY0 + tileRows)
+      val activeX1 = math.min(clipX1, tileX0 + tileCols)
 
       if (activeY0 >= activeY1 || activeX0 >= activeX1) {
         Iterator.empty
       } else {
+        counter.foreach(_.add(1L))
         val firstBy = activeY0 / blockY
         val lastBy = (activeY1 - 1) / blockY
         val firstBx = activeX0 / blockX
