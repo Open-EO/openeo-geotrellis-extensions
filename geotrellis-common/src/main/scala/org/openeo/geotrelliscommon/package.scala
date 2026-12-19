@@ -49,20 +49,43 @@ package object geotrelliscommon {
 
   }
 
-  class ByTileSpacetimePartitioner(val theKeys: Option[Array[SpatialKey]] = Option.empty) extends PartitionerIndex[SpaceTimeKey] with SpatialKeysProvider {
+  class ByTileSpacetimePartitioner(
+    val theKeys: Option[Array[SpatialKey]] = Option.empty,
+    val indexReduction: Int = 0
+  ) extends PartitionerIndex[SpaceTimeKey] with SpatialKeysProvider {
+    require(indexReduction >= 0, s"indexReduction must be non-negative, got $indexReduction")
+
     private def toZ(key: SpaceTimeKey): Z2 = Z2(key.col, key.row)
 
-    def toIndex(key: SpaceTimeKey): BigInt = toZ(key).z
+    def toIndex(key: SpaceTimeKey): BigInt = BigInt(toZ(key).z) >> indexReduction
 
     def indexRanges(keyRange: (SpaceTimeKey, SpaceTimeKey)): Seq[(BigInt, BigInt)] = {
-      if(theKeys.isDefined) {
-        theKeys.get.map(k => Z2(k.col,k.row).z).map(k => (BigInt(k),BigInt(k))).toIndexedSeq
-      }else{
-        val z1:Z2 = toZ(keyRange._1)
-        val z2:Z2 = toZ(keyRange._2)
-        val range: ZRange = ZRange(z1, z2)
-        val s: Seq[IndexRange] = Z2.zranges(range)
-        Z2.zranges(ZRange(z1, z2)).map(r => (BigInt(r.lower), BigInt(r.upper)))
+      theKeys match {
+        case Some(keys) =>
+          val indices =
+            if (indexReduction == 0) keys.map(k => BigInt(Z2(k.col, k.row).z))
+            else keys.map(k => BigInt(Z2(k.col, k.row).z) >> indexReduction).distinct
+          indices.map(i => (i, i)).toIndexedSeq
+        case None =>
+          val (minKey, maxKey) = keyRange
+          val originalRanges = Z2.zranges(ZRange(toZ(minKey), toZ(maxKey)))
+            .map(r => (BigInt(r.lower), BigInt(r.upper)))
+          if (indexReduction == 0) {
+            originalRanges
+          } else {
+            val shifted = originalRanges
+              .map { case (start, end) => (start >> indexReduction, end >> indexReduction) }
+              .sortBy { case (start, _) => start }
+            shifted.foldLeft(Vector.empty[(BigInt, BigInt)]) {
+              case (acc, (start, end)) =>
+                acc.lastOption match {
+                  case Some((prevStart, prevEnd)) if start <= prevEnd + 1 =>
+                    acc.updated(acc.length - 1, (prevStart, prevEnd max end))
+                  case _ =>
+                    acc :+ (start, end)
+                }
+            }
+          }
       }
     }
 
@@ -70,7 +93,9 @@ package object geotrelliscommon {
       theKeys
     }
 
-    override def toString = s"ByTileSpacetimePartitioner ${theKeys.map(_.length).getOrElse(0)}"
+    override def toString: String =
+      if (indexReduction == 0) s"ByTileSpacetimePartitioner ${theKeys.map(_.length).getOrElse(0)}"
+      else s"ByTileSpacetimePartitioner ${theKeys.map(_.length).getOrElse(0)} with indexReduction $indexReduction"
   }
 
   object SparseSpaceOnlyPartitioner {

@@ -15,11 +15,10 @@ import geotrellis.vector.Extent
  * @param tileRows     tile height in pixels
  * @param tileCols     tile width in pixels
  * @param crs          CRS of the output
- * @param aligned      whether the tile edges of the planned layer's layout coincide with those of the output grid: the
- *                     upper left corner of the layout is a whole number of tiles away from that of the output (see
- *                     [[ShardPlanner.tileOffset]]). Only then can each tile of a shard be written as exactly one tile of
- *                     the output, without retiling. It is false if the output is cropped (e.g. by `filter_bbox`) at a
- *                     pixel that is not on a tile edge of the layout; such an output can not be computed shard by shard.
+ * @param aligned      whether the pixel grid of the planned layer's layout coincides with that of the output: the
+ *                     upper left corner of the layout is a whole number of pixels away from that of the output (see
+ *                     [[ShardPlanner.pixelOffset]]). Shards can then place their pixels directly into their output
+ *                     shard blocks without resampling/retiling. It is false only on sub-pixel misalignment.
  */
 class ShardPlan(val outputExtent: Extent,
                 val rows: Int,
@@ -45,6 +44,19 @@ class ShardPlan(val outputExtent: Extent,
 
   /** See [[ShardPlanner.tileOffset]]. */
   def tileOffset(layout: LayoutDefinition): Option[(Int, Int)] = ShardPlanner.tileOffset(layout, outputExtent)
+
+  /** See [[ShardPlanner.pixelOffset]]; returns None if the layout's cell size does not match this plan. */
+  def pixelOffset(layout: LayoutDefinition): Option[(Int, Int)] = {
+    val expectedCellWidth = outputExtent.width / cols
+    val expectedCellHeight = outputExtent.height / rows
+    val cellTolerance = 1e-6
+    if (math.abs(layout.cellSize.width - expectedCellWidth) <= expectedCellWidth * cellTolerance &&
+      math.abs(layout.cellSize.height - expectedCellHeight) <= expectedCellHeight * cellTolerance) {
+      ShardPlanner.pixelOffset(layout, outputExtent)
+    } else {
+      None
+    }
+  }
 
   override def toString = s"ShardPlan($outputExtent, ${rows}x$cols pixels, ${tileRows}x$tileCols pixel tiles, ${shardRows}x$shardCols pixel shards, ${shards.size()} shards)"
 }

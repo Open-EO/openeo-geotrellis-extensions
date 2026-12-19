@@ -52,6 +52,8 @@ object OpenEOProcesses{
 
   private val logger = LoggerFactory.getLogger(classOf[OpenEOProcesses])
   private val DEFAULT_MAX_PARTITION_SIZE_IN_MB = 500.0
+  private val BY_TILE_TARGET_PARTITION_SIZE_IN_MB = 64.0
+  private val MAX_BY_TILE_INDEX_REDUCTION = 6
   private val DEFAULT_BAND_COUNT = 6
   private val DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT = 10
   /** Exit code used by [[OpenEOProcesses#failOnce]] to kill an executor. */
@@ -171,8 +173,10 @@ object OpenEOProcesses{
       case byTile: ByTileSpacetimePartitioner =>
         byTile.theKeys.map { keys =>
           // a SpacePartitioner numbers its partitions by the position of their region, so keep the order of theKeys
-          val indices = keys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = 0))
-          new SparseSpatialPartitioner(indices, 0, Some(keys.distinct))
+          val indices =
+            if (byTile.indexReduction == 0) keys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = 0))
+            else keys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = byTile.indexReduction)).distinct
+          new SparseSpatialPartitioner(indices, byTile.indexReduction, Some(keys.distinct))
         }
       case _ => None
     }
@@ -323,7 +327,7 @@ class OpenEOProcesses extends Serializable {
               }
             new SparseSpaceOnlyPartitioner(spatialKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = 0)).distinct.sorted, indexReduction = reduction, findPartitionerKeys(datacube))
           case None =>
-            new ByTileSpacetimePartitioner()
+            new ByTileSpacetimePartitioner(indexReduction = computeByTileIndexReduction(datacube))
         }
         logger.info(f"Regrouping data cube along the time dimension, with index $spatiallyGroupingIndex. Cube metadata: ${datacube.metadata}")
         val partitioner: Partitioner = new SpacePartitioner[SpaceTimeKey](datacube.metadata.bounds)(implicitly, implicitly, spatiallyGroupingIndex)
@@ -352,6 +356,37 @@ class OpenEOProcesses extends Serializable {
   }
 
 
+
+  /**
+   * Computes a conservative Z2 `indexReduction` for [[ByTileSpacetimePartitioner]] when regrouping a dense cube
+   * along the time dimension without a sparse key list. Groups multiple spatial tiles per partition (up to
+   * `2^MAX_BY_TILE_INDEX_REDUCTION`) while bounding worst-case per-partition memory to
+   * `BY_TILE_TARGET_PARTITION_SIZE_IN_MB` so `mapPartitions(_.toSeq.groupBy(...))` avoids both OOM and
+   * tens-of-thousands of tiny tasks.
+   */
+  private[geotrellis] def computeByTileIndexReduction(datacube: MultibandTileLayerRDD[SpaceTimeKey]): Int = {
+    val metadata = datacube.metadata
+    val bandCount = maybeBandCount(datacube).getOrElse(DEFAULT_BAND_COUNT)
+    val tileSizeInMb = (bandCount.toDouble * metadata.tileLayout.tileSize * metadata.cellType.bytes) / (1024 * 1024)
+    if (tileSizeInMb <= 0.0) {
+      0
+    } else {
+      val estimatedInstantsPerKey: Double = metadata.bounds match {
+        case KeyBounds(minKey, maxKey) =>
+          val minTime = minKey.time
+          val maxTime = maxKey.time
+          val days = math.max(1L, java.time.Duration.between(minTime, maxTime).toDays + 1L)
+          val subDaily = minTime.getHour != 0 || minTime.getMinute != 0 || minTime.getSecond != 0 ||
+            maxTime.getHour != 0 || maxTime.getMinute != 0 || maxTime.getSecond != 0
+          if (subDaily) days.toDouble * 24.0 else days.toDouble
+        case _ =>
+          DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT.toDouble
+      }
+      val maxSpatialKeysPerPartition = BY_TILE_TARGET_PARTITION_SIZE_IN_MB / (tileSizeInMb * estimatedInstantsPerKey)
+      if (maxSpatialKeysPerPartition < 2.0) 0
+      else math.min((math.log(maxSpatialKeysPerPartition) / math.log(2)).toInt, MAX_BY_TILE_INDEX_REDUCTION)
+    }
+  }
 
   /**
    * apply_dimension, over time dimension
@@ -1489,9 +1524,10 @@ class OpenEOProcesses extends Serializable {
         case (index: ByTileSpacetimePartitioner, _, _) if index.theKeys.isDefined =>
           rightKeys match {
             case Some(rk) =>
-              val extra = rk.distinct.filterNot(index.theKeys.get.toSet)
-              if (extra.isEmpty) sp else withIndex(new ByTileSpacetimePartitioner(Some(index.theKeys.get ++ extra)))
-            case None => withIndex(new ByTileSpacetimePartitioner())
+              val existingKeys = index.theKeys.get
+              val extra = rk.distinct.filterNot(existingKeys.toSet)
+              if (extra.isEmpty) sp else withIndex(new ByTileSpacetimePartitioner(Some(existingKeys ++ extra), index.indexReduction))
+            case None => withIndex(new ByTileSpacetimePartitioner(indexReduction = index.indexReduction))
           }
         case (index @ (_: ByTileSpacetimePartitioner | _: ConfigurableSpaceTimePartitioner | SpaceTimeByMonthPartitioner), _, _) =>
           withIndex(index)
@@ -1510,7 +1546,7 @@ class OpenEOProcesses extends Serializable {
       case _ if a eq b => true
       case (x: SparseSpaceTimePartitioner, y: SparseSpaceTimePartitioner) => x.indexReduction == y.indexReduction
       case (x: SparseSpaceOnlyPartitioner, y: SparseSpaceOnlyPartitioner) => x.indexReduction == y.indexReduction
-      case (_: ByTileSpacetimePartitioner, _: ByTileSpacetimePartitioner) => true
+      case (x: ByTileSpacetimePartitioner, y: ByTileSpacetimePartitioner) => x.indexReduction == y.indexReduction
       case _ => false
     }
     rdd.partitioner match {

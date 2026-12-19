@@ -509,7 +509,7 @@ object TileRDDReproject {
         new ConfigurableSpatialPartitioner(configurable.indexReduction + (indexReductionIncrease + 1) / 2)
       case configurable: ConfigurableSpatialPartitionerReduceZ =>
         new ConfigurableSpatialPartitionerReduceZ(configurable.indexReduction + indexReductionIncrease)
-      case byTile: ByTileSpacetimePartitioner => new ByTileSpacetimePartitioner(byTile.theKeys.map(remapSpatialKeys))
+      case byTile: ByTileSpacetimePartitioner => new ByTileSpacetimePartitioner(byTile.theKeys.map(remapSpatialKeys), byTile.indexReduction)
       case boundsBased => boundsBased // derives its partitions from the (target) bounds
     }
 

@@ -64,8 +64,38 @@ class ShardPlannerTest {
   @Test
   def testCropBoundsOffTheTileGrid(): Unit = {
     val plan = ShardPlanner.planShards(metadata, Extent(100, 0, 640, 640), 128)
-    assertFalse(plan.aligned)
+    // 100 m = 50 pixels: pixel-aligned (shardable), though not tile-aligned
+    assertTrue(plan.aligned)
     assertEquals(None, plan.tileOffset(metadata.layout))
+    assertEquals(Some((0, -50)), plan.pixelOffset(metadata.layout))
+  }
+
+  @Test
+  def testPixelOffsetAndNonTileAlignedLayout(): Unit = {
+    // Belgium-like layout: FloatingLayoutScheme anchored 2228 pixels north of metadata.extent
+    val layout = LayoutDefinition(Extent(468000, 5483280, 758560, 5730320), TileLayout(227, 193, 128, 128))
+    val meta = TileLayerMetadata(
+      FloatConstantNoDataCellType,
+      layout,
+      Extent(468000, 5484000, 740040, 5708040),
+      CRS.fromEpsgCode(32631),
+      KeyBounds(SpatialKey(0, 17), SpatialKey(212, 192))
+    )
+    val plan = ShardPlanner.planShards(meta, null, 4096)
+    assertTrue(plan.aligned)
+    assertEquals(42, plan.shardCount)
+    assertEquals(22404, plan.rows)
+    assertEquals(27204, plan.cols)
+    assertEquals(None, plan.tileOffset(layout))
+    assertEquals(Some((-2228, 0)), plan.pixelOffset(layout))
+
+    // sub-pixel shift is not aligned
+    val subPixel = layout.copy(extent = layout.extent.translate(2.5, 0.0))
+    assertEquals(None, plan.pixelOffset(subPixel))
+
+    // mismatched cell size is not aligned
+    val wrongCellSize = LayoutDefinition(layout.extent, TileLayout(227, 193, 64, 64))
+    assertEquals(None, plan.pixelOffset(wrongCellSize))
   }
 
   @Test
