@@ -85,6 +85,44 @@ final case class RasterRegionContext(
 
 object FileLayerProvider {
 
+  private def nextPowerOfTwo(n: Int): Int =
+    if (n <= 0) 1
+    else 1 << (32 - Integer.numberOfLeadingZeros(n - 1))
+
+  private[geotrellis] def selectLayoutScheme(
+    layoutScheme: LayoutScheme,
+    extent: ProjectedExtent,
+    maxSpatialResolution: CellSize,
+    multiplePolygons: Boolean,
+    datacubeParams: Option[DataCubeParameters],
+    experimental: Boolean,
+  ): LayoutScheme =
+    layoutScheme match {
+      case _: FloatingLayoutScheme =>
+        if (extent.extent.width <= maxSpatialResolution.width || extent.extent.height <= maxSpatialResolution.height) {
+          FloatingLayoutScheme(32)
+        } else {
+          val rasterExtent = RasterExtent(
+            datacubeParams.flatMap(_.globalExtent).map(_.reproject(extent.crs)).getOrElse(extent.extent),
+            maxSpatialResolution,
+          )
+          val minTiles = math.min(math.floor(rasterExtent.rows / 256), math.floor(rasterExtent.cols / 256)).toInt
+          val tileSize: Int = datacubeParams.map(_.tileSize).filter(_ != 256).getOrElse {
+            if (rasterExtent.cols < 256 && rasterExtent.rows < 256) {
+              math.max(16, math.max(nextPowerOfTwo(rasterExtent.cols), nextPowerOfTwo(rasterExtent.rows)))
+            } else if (experimental && !multiplePolygons && minTiles >= 8) {
+              1024
+            } else if (!multiplePolygons && minTiles >= 2) {
+              512
+            } else {
+              256
+            }
+          }
+          FloatingLayoutScheme(tileSize)
+        }
+      case _ => layoutScheme
+    }
+
   private[geotrellis] def refineFeatureGeometry(f: Feature): Feature = {
       f.geometry match {
         case None => f
@@ -801,32 +839,10 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     else 1 << (32 - Integer.numberOfLeadingZeros(n - 1))
   }
 
-  def selectLayoutScheme(extent: ProjectedExtent, multiple_polygons_flag: Boolean, datacubeParams: Option[DataCubeParameters]) = {
-    val selectedLayoutScheme = if (layoutScheme.isInstanceOf[FloatingLayoutScheme]) {
-      if( (extent.extent.width <= maxSpatialResolution.width) || (extent.extent.height <= maxSpatialResolution.height ) ){
-        FloatingLayoutScheme(32)
-      }else{
-        val rasterExtent = RasterExtent(datacubeParams.map(_.globalExtent.getOrElse(extent).reproject(extent.crs)).getOrElse(extent.extent), maxSpatialResolution)
-        val minTiles = math.min(math.floor(rasterExtent.rows / 256), math.floor(rasterExtent.cols / 256)).toInt
-        val tileSize: Int = datacubeParams.map(_.tileSize).filter(_ != 256).getOrElse {
-          if (rasterExtent.cols < 256 && rasterExtent.rows < 256) {
-            math.max(16, math.max(nextPowerOfTwo(rasterExtent.cols), nextPowerOfTwo(rasterExtent.rows))).toInt
-          } else if (experimental && !multiple_polygons_flag && minTiles >= 8) {
-            1024
-          } else if (!multiple_polygons_flag && minTiles >= 2) {
-            512
-          } else {
-            256
-          }
-        }
-        FloatingLayoutScheme(tileSize)
-      }
-
-    } else {
-      layoutScheme
-    }
-    selectedLayoutScheme
-  }
+  def selectLayoutScheme(extent: ProjectedExtent, multiple_polygons_flag: Boolean, datacubeParams: Option[DataCubeParameters]): LayoutScheme =
+    FileLayerProvider.selectLayoutScheme(
+      layoutScheme, extent, maxSpatialResolution, multiple_polygons_flag, datacubeParams, experimental
+    )
 
   def readMultibandTileLayer(
     from: ZonedDateTime,
