@@ -84,9 +84,22 @@ class PyramidFactory(val openSearchClient: OpenSearchClient,
   //noinspection ScalaUnusedSymbol
   def empty_datacube_seq(polygons: ProjectedPolygons, from_date: String, to_date: String,
                          dataCubeParameters: DataCubeParameters) : Seq[(Int, MultibandTileLayerRDD[SpaceTimeKey])] = {
+    val params = Option(dataCubeParameters)
+    val fullBBox = ProjectedExtent(polygons.polygons.toSeq.extent, polygons.crs)
+    val multiplePolygons = polygons.polygons.length > 1
+    val baseLayoutScheme = FloatingLayoutScheme(params.map(_.tileSize).getOrElse(256))
+    val selectedLayoutScheme = FileLayerProvider.selectLayoutScheme(
+      baseLayoutScheme, fullBBox, maxSpatialResolution, multiplePolygons, params, experimental
+    )
     Seq(
-      emptyLayer(ProjectedExtent(polygons.polygons.toSeq.extent, polygons.crs), from_date, to_date, zoom = 0,
-        FloatingLayoutScheme(dataCubeParameters.tileSize)
+      emptyLayer(
+        fullBBox,
+        from_date,
+        to_date,
+        zoom = 0,
+        selectedLayoutScheme,
+        globalBounds = params.flatMap(_.globalExtent),
+        multiplePolygons = multiplePolygons,
       )
     )
   }
@@ -102,7 +115,9 @@ class PyramidFactory(val openSearchClient: OpenSearchClient,
   }
 
   private def emptyLayer(projectedExtent: ProjectedExtent, from_date: String, to_date: String, zoom: Int,
-                         layoutScheme: LayoutScheme): (Int, MultibandTileLayerRDD[SpaceTimeKey]) = {
+                         layoutScheme: LayoutScheme,
+                         globalBounds: Option[ProjectedExtent] = None,
+                         multiplePolygons: Boolean = false): (Int, MultibandTileLayerRDD[SpaceTimeKey]) = {
     val sc = SparkContext.getOrCreate()
 
     val metadata = DatacubeSupport.layerMetadata(
@@ -113,7 +128,8 @@ class PyramidFactory(val openSearchClient: OpenSearchClient,
       FloatConstantNoDataCellType,
       layoutScheme,
       maxSpatialResolution,
-      globalBounds = None,
+      globalBounds = globalBounds,
+      multiple_polygons_flag = multiplePolygons,
     )
 
     zoom -> MultibandTileLayerRDD(sc.emptyRDD, metadata)

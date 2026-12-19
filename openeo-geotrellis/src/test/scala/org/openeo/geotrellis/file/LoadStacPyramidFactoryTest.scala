@@ -8,7 +8,7 @@ import geotrellis.spark.util.SparkUtils
 import geotrellis.vector.io.json.GeoJson
 import geotrellis.vector._
 import org.apache.spark.SparkContext
-import org.junit.jupiter.api.Assertions.{assertFalse, assertTrue}
+import org.junit.jupiter.api.Assertions.{assertEquals, assertFalse, assertTrue}
 import org.junit.jupiter.api.condition.EnabledIf
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.{AfterAll, BeforeAll, Test}
@@ -172,5 +172,108 @@ class LoadStacPyramidFactoryTest {
     )
 
     assertFalse(baseLayer.isEmpty(), "baseLayer should not be empty")
+  }
+
+  @Test
+  def testEmptyDatacubeSeqMatchesDatacubeSeqLayout(@TempDir tempDir: Path): Unit = {
+    import LoadStacPyramidFactoryTest.writeTiff
+    import org.openeo.geotrellis.sharding.ShardPlanner
+
+    val crs = CRS.fromEpsgCode(32631)
+    val assetExtent = Extent(468000.0, 5483280.0, 500000.0, 5515280.0)
+    val assetPath = tempDir.resolve("s2_sample.tif")
+    writeTiff(assetPath, value = 100, cols = 320, rows = 320, assetExtent, crs)
+
+    val bandNames = Seq("B04")
+    val requestedExtent = Extent(470000.0, 5484000.0, 490000.0, 5504000.0)
+    val projectedPolygons = ProjectedPolygons.fromExtent(requestedExtent, "EPSG:32631")
+
+    val openSearchClient = new FixedFeaturesOpenSearchClient
+    val latLonExtent = assetExtent.reproject(crs, LatLng)
+    openSearchClient.addFeature(Feature(
+      id = "S2_SAMPLE",
+      bbox = latLonExtent,
+      nominalDate = ZonedDateTime.parse("2024-06-25T00:00:00Z"),
+      links = Array(Link(
+        URI.create(s"file:${assetPath.toAbsolutePath}"),
+        title = None,
+        bandNames = Some(bandNames),
+      )),
+      resolution = Some(10),
+      geometry = Some(latLonExtent.toPolygon()),
+      crs = Some(crs),
+      rasterExtent = Some(assetExtent),
+    ))
+
+    val pyramidFactory = new PyramidFactory(
+      openSearchClient,
+      openSearchCollectionId = "S2_SAMPLE",
+      openSearchLinkTitles = bandNames.asJava,
+      rootPath = "",
+      maxSpatialResolution = CellSize(10, 10),
+      experimental = false,
+    )
+
+    // Case 1: explicit tileSize=128 + globalExtent offset (mimics Belgium/Europe sharding)
+    val params = new DataCubeParameters
+    params.tileSize = 128
+    params.setFixedLayout(true)
+    params.setGlobalExtent(468000.0, 5483280.0, 500000.0, 5515280.0, "EPSG:32631")
+
+    val Seq((_, realLayer)) = pyramidFactory.datacube_seq(
+      projectedPolygons,
+      from_date = "2024-06-20T00:00:00Z",
+      to_date = "2024-07-05T00:00:00Z",
+      metadata_properties = Collections.emptyMap(),
+      correlationId = "test",
+      params,
+    )
+    val Seq((_, emptyLayer)) = pyramidFactory.empty_datacube_seq(
+      projectedPolygons,
+      from_date = "2024-06-20T00:00:00Z",
+      to_date = "2024-07-05T00:00:00Z",
+      params,
+    )
+
+    assertTrue(emptyLayer.isEmpty())
+    assertEquals(realLayer.metadata.layout, emptyLayer.metadata.layout)
+    assertEquals(realLayer.metadata.extent, emptyLayer.metadata.extent)
+    assertEquals(realLayer.metadata.crs, emptyLayer.metadata.crs)
+
+    val realPlan = ShardPlanner.planShards(realLayer.metadata, null, 1024, 1024)
+    val emptyPlan = ShardPlanner.planShards(emptyLayer.metadata, null, 1024, 1024)
+    assertEquals(realPlan.outputExtent, emptyPlan.outputExtent)
+    assertEquals(realPlan.rows, emptyPlan.rows)
+    assertEquals(realPlan.cols, emptyPlan.cols)
+    assertEquals(realPlan.epsg, emptyPlan.epsg)
+    assertEquals(realPlan.aligned, emptyPlan.aligned)
+    assertEquals(realPlan.shardCount, emptyPlan.shardCount)
+    assertEquals(realPlan.shards.asScala.map(_.toString), emptyPlan.shards.asScala.map(_.toString))
+
+    // Case 2: default tileSize=256 on a small extent (<256 px) selects the same shrunk tileSize
+    val smallExtent = Extent(470000.0, 5484000.0, 471000.0, 5485000.0)
+    val smallPolygons = ProjectedPolygons.fromExtent(smallExtent, "EPSG:32631")
+    val defaultTileParams = new DataCubeParameters
+    defaultTileParams.setFixedLayout(true)
+    defaultTileParams.setGlobalExtent(470000.0, 5484000.0, 471000.0, 5485000.0, "EPSG:32631")
+
+    val Seq((_, realSmall)) = pyramidFactory.datacube_seq(
+      smallPolygons,
+      from_date = "2024-06-20T00:00:00Z",
+      to_date = "2024-07-05T00:00:00Z",
+      metadata_properties = Collections.emptyMap(),
+      correlationId = "test-small",
+      defaultTileParams,
+    )
+    val Seq((_, emptySmall)) = pyramidFactory.empty_datacube_seq(
+      smallPolygons,
+      from_date = "2024-06-20T00:00:00Z",
+      to_date = "2024-07-05T00:00:00Z",
+      defaultTileParams,
+    )
+
+    assertEquals(realSmall.metadata.layout, emptySmall.metadata.layout)
+    assertEquals(realSmall.metadata.extent, emptySmall.metadata.extent)
+    assertEquals(realSmall.metadata.crs, emptySmall.metadata.crs)
   }
 }
