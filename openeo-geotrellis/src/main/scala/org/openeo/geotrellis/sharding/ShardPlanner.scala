@@ -59,7 +59,22 @@ object ShardPlanner {
     }
 
     new ShardPlan(outputExtent, rows, cols, tileRows, tileCols, metadata.crs,
-      tileOffset(metadata.layout, outputExtent).isDefined, shards, shardHeightPixels, shardWidthPixels)
+      pixelOffset(metadata.layout, outputExtent).isDefined, shards, shardHeightPixels, shardWidthPixels)
+  }
+
+  /**
+   * Position (row, column), in pixels, of the upper left corner of the layout in the pixel grid starting at the
+   * upper left corner of the output; None if the pixels of the layout are not on that grid.
+   */
+  def pixelOffset(layout: LayoutDefinition, outputExtent: Extent): Option[(Int, Int)] = {
+    val colOffset = (layout.extent.xmin - outputExtent.xmin) / layout.cellSize.width
+    val rowOffset = (outputExtent.ymax - layout.extent.ymax) / layout.cellSize.height
+    val tolerance = 1e-6
+    if (math.abs(colOffset - math.rint(colOffset)) < tolerance && math.abs(rowOffset - math.rint(rowOffset)) < tolerance) {
+      Some((math.rint(rowOffset).toInt, math.rint(colOffset).toInt))
+    } else {
+      None
+    }
   }
 
   /**

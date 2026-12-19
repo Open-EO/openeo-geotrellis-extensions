@@ -1715,4 +1715,101 @@ class OpenEOProcessesSpec extends RasterMatchers {
       s"Overlap should not increase indexReduction: ${idxWithOverlap.indexReduction} <= ${idxNoOverlap.indexReduction}")
   }
 
+  @Test
+  def testByTileSpacetimePartitionerIndexReduction(): Unit = {
+    val t1 = ZonedDateTime.parse("2024-06-20T00:00:00Z")
+    val t2 = ZonedDateTime.parse("2024-07-04T00:00:00Z")
+    val bounds = KeyBounds(SpaceTimeKey(0, 17, t1), SpaceTimeKey(212, 192, t2))
+
+    val unreduced = new ByTileSpacetimePartitioner()
+    val reduced = new ByTileSpacetimePartitioner(indexReduction = 5)
+    val unreducedPartitioner = SpacePartitioner[SpaceTimeKey](bounds)(implicitly, implicitly, unreduced)
+    val reducedPartitioner = SpacePartitioner[SpaceTimeKey](bounds)(implicitly, implicitly, reduced)
+
+    assertTrue(unreducedPartitioner.numPartitions > 30000,
+      s"Expected unreduced Belgium bounds to have >30k partitions, got ${unreducedPartitioner.numPartitions}")
+    assertTrue(reducedPartitioner.numPartitions < 1500,
+      s"Expected indexReduction=5 to shrink partitions below 1500, got ${reducedPartitioner.numPartitions}")
+
+    val ranges = reduced.indexRanges((bounds.minKey, bounds.maxKey))
+    assertTrue(ranges.zip(ranges.tail).forall { case ((_, prevEnd), (nextStart, _)) => prevEnd + 1 < nextStart },
+      "Reduced indexRanges must be strictly sorted and non-overlapping/coalesced")
+
+    for (col <- Seq(0, 1, 50, 212); row <- Seq(17, 18, 100, 192)) {
+      val p1 = reducedPartitioner.getPartition(SpaceTimeKey(col, row, t1))
+      val p2 = reducedPartitioner.getPartition(SpaceTimeKey(col, row, t2))
+      assertEquals(p1, p2, s"All timestamps for SpatialKey($col, $row) must land in the same partition")
+      assertTrue(p1 >= 0 && p1 < reducedPartitioner.numPartitions)
+    }
+  }
+
+  @Test
+  def testComputeByTileIndexReduction(): Unit = {
+    val processes = new OpenEOProcesses()
+    def mockCube(minTime: ZonedDateTime, maxTime: ZonedDateTime, bands: Seq[String], cellType: CellType = ShortConstantNoDataCellType): MultibandTileLayerRDD[SpaceTimeKey] = {
+      val layout = LayoutDefinition(Extent(0, 0, 25600, 25600), TileLayout(20, 20, 128, 128))
+      val bounds = KeyBounds(SpaceTimeKey(0, 0, minTime), SpaceTimeKey(19, 19, maxTime))
+      val metadata = TileLayerMetadata(cellType, layout, layout.extent, CRS.fromEpsgCode(32631), bounds)
+      val rdd = ContextRDD(OpenEOProcessesSpec.sc.emptyRDD[(SpaceTimeKey, MultibandTile)], metadata)
+      val wrapped = processes.wrapCube(rdd)
+      wrapped.openEOMetadata.setBandNames(bands.asJava)
+      wrapped
+    }
+
+    // 15-day 3-band 128x128 int16 (Belgium benchmark): ~0.094 MB/tile * 15 = ~1.41 MB/spatialKey -> 64/1.41 = 45 -> reduction 5 (32 tiles/partition)
+    val belgiumCube = mockCube(ZonedDateTime.parse("2024-06-20T00:00:00Z"), ZonedDateTime.parse("2024-07-04T00:00:00Z"), Seq("B04", "B03", "B02"))
+    assertEquals(5, processes.computeByTileIndexReduction(belgiumCube))
+
+    // 1-year 10-band 128x128 int16: ~0.31 MB/tile * 366 = ~114 MB/spatialKey -> falls back safely to reduction 0
+    val yearCube = mockCube(ZonedDateTime.parse("2024-01-01T00:00:00Z"), ZonedDateTime.parse("2024-12-31T00:00:00Z"), (1 to 10).map(i => s"B$i"))
+    assertEquals(0, processes.computeByTileIndexReduction(yearCube))
+
+    // Sub-daily 15-day 3-band cube (non-midnight timestamps): conservative 24x factor keeps reduction at 0
+    val hourlyCube = mockCube(ZonedDateTime.parse("2024-06-20T06:00:00Z"), ZonedDateTime.parse("2024-07-04T18:00:00Z"), Seq("B04", "B03", "B02"))
+    assertEquals(0, processes.computeByTileIndexReduction(hourlyCube))
+  }
+
+  @Test
+  def testTransformTimeDimensionReducesTasksForDenseCube(): Unit = {
+    val dates = Seq("2024-06-20T00:00:00Z", "2024-06-25T00:00:00Z", "2024-07-04T00:00:00Z").map(ZonedDateTime.parse)
+    val tileSize = 128
+    val grid = 8 // 8x8 = 64 spatial tiles
+    val layout = LayoutDefinition(Extent(0, 0, grid * tileSize * 10.0, grid * tileSize * 10.0), TileLayout(grid, grid, tileSize, tileSize))
+    val bounds = KeyBounds(SpaceTimeKey(0, 0, dates.head), SpaceTimeKey(grid - 1, grid - 1, dates.last))
+    val metadata = TileLayerMetadata(ShortConstantNoDataCellType, layout, layout.extent, CRS.fromEpsgCode(32631), bounds)
+    val partitioner = SpacePartitioner[SpaceTimeKey](bounds)(implicitly, implicitly, new ConfigurableSpaceTimePartitioner(11))
+
+    val entries = for {
+      col <- 0 until grid
+      row <- 0 until grid
+      (date, idx) <- dates.zipWithIndex
+    } yield {
+      val v = (col * 100 + row * 10 + idx + 1).toShort
+      val band = ShortArrayTile.fill(v, tileSize, tileSize)
+      (SpaceTimeKey(col, row, date), MultibandTile(band, band, band))
+    }
+
+    val processes = new OpenEOProcesses()
+    val rdd = ContextRDD(OpenEOProcessesSpec.sc.parallelize(entries).partitionBy(partitioner), metadata)
+    val cube = processes.wrapCube(rdd)
+    cube.openEOMetadata.setBandNames(util.Arrays.asList("B04", "B03", "B02"))
+
+    val reduced = processes.reduceTimeDimension(
+      cube,
+      TestOpenEOProcessScriptBuilder.createMax(ShortConstantNoDataCellType),
+      util.Collections.emptyMap()
+    )
+
+    // With indexReduction=5 (32 spatial tiles/partition), 64 spatial tiles fit in 2 partitions instead of 64
+    assertTrue(reduced.getNumPartitions <= 4,
+      s"Expected reduced partition count <= 4 for 64 spatial tiles, got ${reduced.getNumPartitions}")
+
+    val results = reduced.collect().toMap
+    assertEquals(grid * grid, results.size)
+    for (col <- 0 until grid; row <- 0 until grid) {
+      val expectedMax = col * 100 + row * 10 + 3
+      assertEquals(expectedMax, results(SpatialKey(col, row)).band(0).get(0, 0))
+    }
+  }
+
 }

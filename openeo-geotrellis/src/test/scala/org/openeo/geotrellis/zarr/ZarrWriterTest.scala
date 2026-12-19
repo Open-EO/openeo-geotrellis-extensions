@@ -4,7 +4,7 @@ import better.files.File.apply
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.luben.zstd.Zstd
 import dev.zarr.zarrjava.v3.{Array => ZArray}
-import geotrellis.layer.{KeyBounds, LayoutDefinition, SpaceTimeKey}
+import geotrellis.layer.{KeyBounds, LayoutDefinition, SpaceTimeKey, SpatialKey, TileLayerMetadata}
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.raster.{CellSize, BitArrayTile, ByteArrayTile, DoubleArrayTile, FloatArrayTile, FloatConstantNoDataCellType, IntArrayTile, IntUserDefinedNoDataCellType, MultibandTile, NoNoData, ShortArrayTile, Tile, TileLayout, UByteArrayTile, UShortArrayTile}
 import geotrellis.spark._
@@ -853,12 +853,104 @@ class ZarrWriterTest {
     val exception = assertThrows(classOf[Exception], () => zarr.ZarrWriter.saveZarrShard(shardOf(otherDates, plan, plan.shards.get(1), shardLocalLayout = false), filename, wrongDate))
     assertTrue(Iterator.iterate[Throwable](exception)(_.getCause).takeWhile(_ != null).exists(_.getMessage.contains("time axis")), exception.toString)
 
-    // a layout that is not aligned with the plan
-    val shifted = ContextRDD(full.filter(_ => true), full.metadata.copy(layout = full.metadata.layout.copy(extent = full.metadata.layout.extent.translate(10.0, 0.0))))
+    // a layout that is sub-pixel misaligned with the plan
+    val halfPixel = full.metadata.layout.cellSize.width * 0.5
+    val shifted = ContextRDD(full.filter(_ => true), full.metadata.copy(layout = full.metadata.layout.copy(extent = full.metadata.layout.extent.translate(halfPixel, 0.0))))
     val misaligned = new ZarrOptions
     misaligned.setShard(plan, plan.shards.get(1))
     misaligned.setReference(leader)
     assertThrows(classOf[IllegalStateException], () => zarr.ZarrWriter.saveZarrShard(shardOf(shifted, plan, plan.shards.get(1), shardLocalLayout = false), filename, misaligned))
+
+    // a shard in a different CRS than the plan
+    val wrongCrsLayer = ContextRDD(full.filter(_ => true), full.metadata.copy(crs = CRS.fromEpsgCode(32632)))
+    val wrongCrs = new ZarrOptions
+    wrongCrs.setShard(plan, plan.shards.get(1))
+    wrongCrs.setReference(leader)
+    val crsException = assertThrows(classOf[IllegalStateException], () => zarr.ZarrWriter.saveZarrShard(shardOf(wrongCrsLayer, plan, plan.shards.get(1), shardLocalLayout = false), filename, wrongCrs))
+    assertTrue(crsException.getMessage.contains("CRS"), crsException.getMessage)
+  }
+
+  @Test
+  def testShardedWriteWithPixelAlignedLayoutOffsetEqualsSingleWrite(@TempDir tempDir: Path): Unit = {
+    val dates = List(ZonedDateTime.parse("1990-01-02T00:00:00Z"), ZonedDateTime.parse("1990-01-04T00:00:00Z"))
+    // 4x4 tiles of 64x64 pixels at 2m resolution (512m x 512m)
+    val layoutExtent = Extent(564388, 6659412, 564388 + 512, 6659412 + 512)
+    val full = LayerFixtures.randomNoiseLayer(PixelType.Float, layoutExtent, CRS.fromName("EPSG:3857"), dates = Some(dates))
+
+    // Output extent offset by 17 px horizontally (34m) and 52 px vertically (104m): pixel-aligned, not tile-aligned
+    val croppedExtent = Extent(564388 + 34, 6659412 + 20, 564388 + 512 - 18, 6659412 + 512 - 104)
+
+    // 1) Temporal cube with explicit non-tile-aligned cropBounds, both shardSize > tileSize (128) and shardSize == tileSize (64)
+    for (shardSize <- Seq(128, 64)) {
+      val name = s"pixel_aligned_temporal_$shardSize"
+      val singleFile = Files.createDirectories(tempDir.resolve(s"single_$name")).resolve(s"$name.zarr").toString
+      val singleOptions = new ZarrOptions
+      singleOptions.setCropBounds(croppedExtent)
+      singleOptions.setShardSize(shardSize, shardSize)
+      zarr.ZarrWriter.saveZarr(full, singleFile, singleOptions)
+
+      val shardedFile = (tempDir / s"$name.zarr").toString()
+      val plan = ShardPlanner.planShards(full.metadata, croppedExtent, shardSize)
+      assertTrue(plan.aligned)
+      assertEquals(None, plan.tileOffset(full.metadata.layout))
+      assertEquals(Some((-52, -17)), plan.pixelOffset(full.metadata.layout))
+
+      var leader: Option[ZarrShardResult] = None
+      plan.shards.asScala.foreach { shard =>
+        val opts = new ZarrOptions
+        opts.setShard(plan, shard)
+        opts.setShardSize(shardSize, shardSize)
+        leader.foreach(opts.setReference)
+        // Simulate each shard loading all tiles from the common layout that intersect shard.extent
+        val shardKeyBounds = full.metadata.layout.mapTransform.extentToBounds(shard.extent)
+        val shardRdd = ContextRDD(
+          full.filter { case (k, _) => shardKeyBounds.contains(k.col, k.row) },
+          full.metadata.copy(extent = shard.extent)
+        )
+        val res = zarr.ZarrWriter.saveZarrShard(shardRdd, shardedFile, opts)
+        if (leader.isEmpty && res.initialisedOutput) leader = Some(res)
+      }
+      zarr.ZarrWriter.finalizeZarr(shardedFile, leader.get)
+
+      assertSameStore(Paths.get(singleFile), Paths.get(shardedFile))
+    }
+
+    // 2) Spatial cube where metadata.extent itself is offset from layout.extent (cropBounds = null, as in multi-UTM Belgium)
+    val spatialRdd: MultibandTileLayerRDD[SpatialKey] = ContextRDD(
+      full.filter { case (k, _) => k.instant == dates.head.toInstant.toEpochMilli }.map { case (k, v) => (k.spatialKey, v) },
+      TileLayerMetadata(
+        full.metadata.cellType,
+        full.metadata.layout,
+        croppedExtent,
+        full.metadata.crs,
+        KeyBounds(full.metadata.bounds.get.minKey.spatialKey, full.metadata.bounds.get.maxKey.spatialKey)
+      )
+    )
+    val singleSpatial = Files.createDirectories(tempDir.resolve("single_pixel_aligned_spatial")).resolve("spatial.zarr").toString
+    val singleSpatialOpts = new ZarrOptions
+    singleSpatialOpts.setShardSize(128, 128)
+    zarr.ZarrWriter.saveZarrSpatial(spatialRdd, singleSpatial, singleSpatialOpts)
+
+    val shardedSpatial = (tempDir / "spatial.zarr").toString()
+    val spatialPlan = ShardPlanner.planShards(spatialRdd.metadata, null, 128)
+    assertTrue(spatialPlan.aligned)
+    var spatialLeader: Option[ZarrShardResult] = None
+    spatialPlan.shards.asScala.foreach { shard =>
+      val opts = new ZarrOptions
+      opts.setShard(spatialPlan, shard)
+      opts.setShardSize(128, 128)
+      spatialLeader.foreach(opts.setReference)
+      val shardKeyBounds = spatialRdd.metadata.layout.mapTransform.extentToBounds(shard.extent)
+      val shardCube = ContextRDD(
+        spatialRdd.filter { case (k, _) => shardKeyBounds.contains(k.col, k.row) },
+        spatialRdd.metadata.copy(extent = shard.extent)
+      )
+      val res = zarr.ZarrWriter.saveZarrShardSpatial(shardCube, shardedSpatial, opts)
+      if (spatialLeader.isEmpty && res.initialisedOutput) spatialLeader = Some(res)
+    }
+    zarr.ZarrWriter.finalizeZarr(shardedSpatial, spatialLeader.get)
+
+    assertSameStore(Paths.get(singleSpatial), Paths.get(shardedSpatial))
   }
 
   @Test
