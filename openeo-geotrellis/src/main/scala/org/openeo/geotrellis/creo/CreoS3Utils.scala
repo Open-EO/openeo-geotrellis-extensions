@@ -222,15 +222,10 @@ object CreoS3Utils {
 
   private val creoS3ClientCache = new ConcurrentHashMap[(Region, URI), S3Client]()
 
-  private def getCachedCreoS3Client(region: Region): S3Client = {
-    val (endpointURI, _) = creoEndpointAndCredentials(region)
-    creoS3ClientCache.computeIfAbsent((region, endpointURI), (_: (Region, URI)) => getCreoS3Client(region))
-  }
-
   def getS3Client(uri: AmazonS3URI): S3Client = {
     val proxy = getProxyS3Client(uri.getBucket)
     if (proxy != null) proxy
-    else getCachedCreoS3Client(if (uri.getBucket == "eodata") eodataRegion else cloudFerroRegion)
+    else getCreoS3Client(if (uri.getBucket == "eodata") eodataRegion else cloudFerroRegion)
   }
 
   /** Opens the S3 object. Returns null if the key does not exist. Caller must close the stream. */
@@ -261,9 +256,13 @@ object CreoS3Utils {
     (endpointURI, credProvider)
   }
 
-  //Prefer using getS3Client with an S3 URI
+  // Prefer using getS3Client with an S3 URI. Returns a shared cached client; callers must not close it.
   def getCreoS3Client(region: Region = cloudFerroRegion): S3Client = {
     val (endpointURI, credProvider) = creoEndpointAndCredentials(region)
+    creoS3ClientCache.computeIfAbsent((region, endpointURI), _ => buildCreoS3Client(region, endpointURI, credProvider))
+  }
+
+  private def buildCreoS3Client(region: Region, endpointURI: URI, credProvider: AwsCredentialsProvider): S3Client = {
     S3Client.builder()
       .credentialsProvider(credProvider)
       .serviceConfiguration(S3Configuration.builder().checksumValidationEnabled(false).build())
@@ -624,7 +623,7 @@ object CreoS3Utils {
         .key(s3Uri.getKey)
         .build
       val response = getS3Client(s3Uri).getObject(objectRequest)
-      val content = response.readAllBytes()
+      val content = try response.readAllBytes() finally response.close()
       new String(content)
     } else {
       Files.readString(Path.of(path))

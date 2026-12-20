@@ -80,5 +80,6 @@ class CreoS3UtilsTest {
     val second = CreoS3Utils.getS3Client(new AmazonS3URI("s3://another-bucket/key2.zarr"))
     assertNotEquals(proxyEndpoint, first.serviceClientConfiguration().endpointOverride().get().toString)
     assertSame(first, second)
+    assertSame(first, CreoS3Utils.getCreoS3Client())
   }
 }
