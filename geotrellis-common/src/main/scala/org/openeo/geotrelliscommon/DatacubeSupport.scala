@@ -10,6 +10,7 @@ import geotrellis.util.GetComponent
 import geotrellis.vector.{Extent, MultiPolygon, ProjectedExtent}
 import org.apache.spark.Partitioner
 import org.apache.spark.rdd.{CoGroupedRDD, RDD, ShuffledRDD}
+import org.locationtech.sfcurve.zorder.Z2
 import org.openeo.geotrelliscommon.zcurve.SfCurveZSpaceTimeKeyIndex
 import org.slf4j.LoggerFactory
 
@@ -23,6 +24,9 @@ object DatacubeSupport {
   private val logger = LoggerFactory.getLogger(classOf[OpenEORasterCubeMetadata])
 
   val MIN_OPTIMIZED_TILE_SIZE = 128
+  val DEFAULT_BY_TILE_TARGET_PARTITION_SIZE_IN_MB: Double = 64.0
+  val MAX_BY_TILE_INDEX_REDUCTION: Int = 6
+  val DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT: Int = 10
 
   /**
    * Find best CRS, can be location dependent (UTM)
@@ -172,10 +176,45 @@ object DatacubeSupport {
     computeReductionForTileSize(metadata.layout.tileLayout.tileCols, metadata.layout.tileLayout.tileRows, metadata.cellType.bits, bandCount, maxPartitionSizeMb)
   }
 
+  /**
+   * Computes a conservative Z2 `indexReduction` for [[ByTileSpacetimePartitioner]] when partitioning a dense cube
+   * spatially across all timestamps without a sparse key list. Groups multiple spatial tiles per partition (up to
+   * `2^MAX_BY_TILE_INDEX_REDUCTION`) while bounding worst-case per-partition memory to `targetPartitionSizeInMb`
+   * so downstream temporal operations (`mapPartitions(_.toSeq.groupBy(...))`) avoid both OOM and tiny tasks.
+   */
+  def computeByTileIndexReduction(
+    metadata: TileLayerMetadata[SpaceTimeKey],
+    bandCount: Int,
+    targetPartitionSizeInMb: Double = DEFAULT_BY_TILE_TARGET_PARTITION_SIZE_IN_MB
+  ): Int = {
+    val tileSizeInMb = (bandCount.toDouble * metadata.tileLayout.tileSize * metadata.cellType.bytes) / (1024 * 1024)
+    if (tileSizeInMb <= 0.0) {
+      0
+    } else {
+      val estimatedInstantsPerKey: Double = metadata.bounds match {
+        case KeyBounds(minKey, maxKey) =>
+          val minTime = minKey.time
+          val maxTime = maxKey.time
+          val days = math.max(1L, java.time.Duration.between(minTime, maxTime).toDays + 1L)
+          val subDaily = minTime.getHour != 0 || minTime.getMinute != 0 || minTime.getSecond != 0 ||
+            maxTime.getHour != 0 || maxTime.getMinute != 0 || maxTime.getSecond != 0
+          if (subDaily) days.toDouble * 24.0 else days.toDouble
+        case _ =>
+          DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT.toDouble
+      }
+      val maxSpatialKeysPerPartition = targetPartitionSizeInMb / (tileSizeInMb * estimatedInstantsPerKey)
+      if (maxSpatialKeysPerPartition < 2.0) 0
+      else math.min((math.log(maxSpatialKeysPerPartition) / math.log(2)).toInt, MAX_BY_TILE_INDEX_REDUCTION)
+    }
+  }
+
   def createPartitioner(datacubeParams: Option[DataCubeParameters], requiredSpacetimeKeys: RDD[SpaceTimeKey],  metadata: TileLayerMetadata[SpaceTimeKey], bandCount: Int = 6): Some[SpacePartitioner[SpaceTimeKey]] = {
     // The sparse partitioner will split the final RDD into a single partition for every SpaceTimeKey.
 
-    val reduction: Int = datacubeParams.map(_.partitionerIndexReduction).getOrElse(Option.empty).getOrElse(computeReduction(datacubeParams, metadata, bandCount))
+    val explicitReduction: Option[Int] = datacubeParams.flatMap(_.partitionerIndexReduction)
+    val reduction: Int = explicitReduction.getOrElse(computeReduction(datacubeParams, metadata, bandCount))
+    val isSpatialOnly: Boolean = datacubeParams.exists(p => p.partitionerTemporalResolution != "ByDay" && p.partitionerTemporalResolution != "ByMonth")
+    val byTileTargetMb: Double = datacubeParams.flatMap(_.maxPartitionSize).map(_.toDouble).getOrElse(DEFAULT_BY_TILE_TARGET_PARTITION_SIZE_IN_MB)
     logger.debug(f"Partitioning with index reduction: $reduction")
     val partitionerIndex: PartitionerIndex[SpaceTimeKey] = {
       val cached = requiredSpacetimeKeys // Caching seems to lead to memory leak
@@ -193,7 +232,21 @@ object DatacubeSupport {
           if (isSparse) {
             val keys = cached.distinct().collect()
 
-            if (keys.length < 40 || datacubeParams.exists(_.partitionerTemporalResolution != "ByDay")) {
+            if (isSpatialOnly) {
+              val (spatialOnlyReduction, indices) = explicitReduction match {
+                case Some(r) =>
+                  (r, keys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = r)).distinct.sorted)
+                case None =>
+                  optimalSpatialOnlyReductionForSparseKeys(
+                    ArraySeq.unsafeWrapArray(keys),
+                    byTileTargetMb.toInt,
+                    metadata.tileCols * metadata.tileRows,
+                    metadata.cellType.bits,
+                    bandCount
+                  )
+              }
+              new SparseSpaceOnlyPartitioner(indices, spatialOnlyReduction, theKeys = Some(keys))
+            } else if (keys.length < 40) {
               val indices = keys.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = reduction)).distinct.sorted
               new SparseSpaceOnlyPartitioner(indices, reduction, theKeys = Some(keys))
             } else {
@@ -201,15 +254,18 @@ object DatacubeSupport {
               new SparseSpaceTimePartitioner(indices, indexReduction, theKeys = Some(keys))
             }
           } else {
-            if (datacubeParams.exists(_.partitionerTemporalResolution != "ByDay")) {
-              val indices = cached.map(SparseSpaceOnlyPartitioner.toIndex(_, indexReduction = reduction)).distinct().collect().sorted
-              new SparseSpaceOnlyPartitioner(indices, reduction)
+            if (isSpatialOnly) {
+              val byTileReduction = explicitReduction.getOrElse(computeByTileIndexReduction(metadata, bandCount, byTileTargetMb))
+              new ByTileSpacetimePartitioner(indexReduction = byTileReduction)
             } else {
               new ConfigurableSpaceTimePartitioner(reduction)
             }
           }
         }
 
+      } else if (isSpatialOnly) {
+        val byTileReduction = explicitReduction.getOrElse(computeByTileIndexReduction(metadata, bandCount, byTileTargetMb))
+        new ByTileSpacetimePartitioner(indexReduction = byTileReduction)
       } else {
         new ConfigurableSpaceTimePartitioner(reduction)
       }
@@ -374,6 +430,63 @@ object DatacubeSupport {
           indexReduction -= 1
           break()
         }
+      }
+    }
+    (indexReduction, indices.sorted)
+  }
+
+  /**
+   * Finds the largest Z2 `indexReduction` for [[SparseSpaceOnlyPartitioner]] that keeps every partition's total
+   * `SpaceTimeKey` record count (across all timestamps of the grouped spatial keys) within `maxPartitionSizeInMb`
+   * (and at most 2,048 records), while falling back to `indexReduction = 0` (one spatial key per partition) if a
+   * single spatial key's time series already exceeds the budget.
+   */
+  def optimalSpatialOnlyReductionForSparseKeys(
+    sparseKeys: Seq[SpaceTimeKey],
+    maxPartitionSizeInMb: Int,
+    tileSize: Int,
+    cellTypeBits: Int,
+    bandCount: Int
+  ): (Int, Array[BigInt]) = {
+    if (sparseKeys.isEmpty) {
+      return (0, Array.empty[BigInt])
+    }
+    val tileSizeInMb: Double = (bandCount.toLong * tileSize * cellTypeBits).toDouble / (8L * 1024L * 1024L)
+    val maxRecordsPerPartition: Double =
+      if (tileSizeInMb <= 0.0) 2048.0
+      else math.min(maxPartitionSizeInMb / tileSizeInMb, 2048.0)
+
+    val spatialZCounts: Array[(Long, Int)] = sparseKeys
+      .groupBy(_.spatialKey)
+      .iterator
+      .map { case (spatialKey, keysForTile) => (Z2(spatialKey.col, spatialKey.row).z, keysForTile.size) }
+      .toArray
+
+    def groupAt(indexReduction: Int): (Array[BigInt], Int) = {
+      val counts = scala.collection.mutable.HashMap.empty[Long, Int]
+      var maxCount = 0
+      var i = 0
+      while (i < spatialZCounts.length) {
+        val (z, count) = spatialZCounts(i)
+        val bucket = z >> indexReduction
+        val updated = counts.getOrElse(bucket, 0) + count
+        counts.update(bucket, updated)
+        if (updated > maxCount) maxCount = updated
+        i += 1
+      }
+      (counts.keysIterator.map(BigInt(_)).toArray, maxCount)
+    }
+
+    var indexReduction = 0
+    var (indices, _) = groupAt(0)
+    while (indices.length > 1 && indexReduction < 62) {
+      val nextReduction = indexReduction + 1
+      val (nextIndices, nextMaxCount) = groupAt(nextReduction)
+      if (nextMaxCount <= maxRecordsPerPartition) {
+        indexReduction = nextReduction
+        indices = nextIndices
+      } else {
+        return (indexReduction, indices.sorted)
       }
     }
     (indexReduction, indices.sorted)
