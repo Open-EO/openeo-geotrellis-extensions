@@ -263,4 +263,73 @@ class DataCubeSupportSpec {
     assertTrue(reduction3 > reduction1, s"Expected higher reduction for tiny tiles ($reduction3) > ($reduction1)")
   }
 
+  @Test
+  def optimalSpatialOnlyReductionBoundsDenseCluster(): Unit = {
+    val start = ZonedDateTime.parse("2024-01-01T00:00:00Z")
+    val dates = (0 until 50).map(i => start.plusDays(i.toLong))
+    val keys = for {
+      col <- 0 until 8
+      row <- 0 until 8
+      date <- dates
+    } yield SpaceTimeKey(col, row, date)
+
+    // 4-band uint16 256x256 tile = 0.5 MB -> 64 MB budget = 128 tiles/partition = at most 2 spatial keys * 50 dates
+    val (indexReduction, indices) =
+      DatacubeSupport.optimalSpatialOnlyReductionForSparseKeys(keys, maxPartitionSizeInMb = 64, tileSize = 256 * 256, cellTypeBits = 16, bandCount = 4)
+
+    assertEquals(1, indexReduction)
+    val maxKeysPerPartition = keys
+      .groupBy(k => SparseSpaceOnlyPartitioner.toIndex(k, indexReduction))
+      .values.map(_.size).max
+    assertTrue(maxKeysPerPartition <= 128, s"Expected <= 128 tiles/partition, got $maxKeysPerPartition")
+    assertEquals(32, indices.length)
+    for (i <- 1 until indices.length) {
+      assertTrue(indices(i) > indices(i - 1))
+    }
+  }
+
+  @Test
+  def optimalSpatialOnlyReductionMergesSparseParcels(): Unit = {
+    val crs = CRS.fromEpsgCode(32631)
+    val layout = LayoutDefinition(Extent(467580.0, 5613200.0, 699260.0, 5707920.0), TileLayout(181, 74, 128, 128))
+    val json = scala.io.Source.fromFile("../testdata/org/openeo/geotrelliscommon/DataCubeSupportSpec/test_10000.geojson", "UTF-8").mkString
+    val polygons = geotrellis.vector.io.json.GeoJson.parse[geotrellis.vector.io.json.JsonFeatureCollection](json).getAllPolygons()
+
+    val spatialKeys: Seq[SpatialKey] = polygons
+      .flatMap(p => layout.mapTransform.keysForGeometry(geotrellis.vector.reproject.Reproject(p, LatLng, crs)))
+      .distinct
+    val start = ZonedDateTime.parse("2026-03-02T00:00:00Z")
+    val dates = (0 until 68).map(i => start.plusDays(i * 211L / 67))
+    val keys = for { date <- dates; k <- spatialKeys } yield SpaceTimeKey(k.col, k.row, date)
+
+    val (indexReduction, indices) =
+      DatacubeSupport.optimalSpatialOnlyReductionForSparseKeys(keys, maxPartitionSizeInMb = 64, tileSize = 128 * 128, cellTypeBits = 8, bandCount = 1)
+
+    val maxKeysPerPartition = keys
+      .groupBy(k => SparseSpaceOnlyPartitioner.toIndex(k, indexReduction))
+      .values.map(_.size).max
+    assertTrue(indexReduction > 0, s"Expected sparse parcels to merge buckets, got indexReduction=$indexReduction")
+    assertTrue(maxKeysPerPartition <= 2048, s"Expected <= 2048 tiles/partition, got $maxKeysPerPartition")
+    assertTrue(indices.length < spatialKeys.size, s"Expected fewer partitions (${indices.length}) than spatial keys (${spatialKeys.size})")
+    for (i <- 1 until indices.length) {
+      assertTrue(indices(i) > indices(i - 1))
+    }
+  }
+
+  @Test
+  def optimalSpatialOnlyReductionSingleHugeTimeseriesAndEmpty(): Unit = {
+    val (emptyReduction, emptyIndices) =
+      DatacubeSupport.optimalSpatialOnlyReductionForSparseKeys(Seq.empty, maxPartitionSizeInMb = 64, tileSize = 256 * 256, cellTypeBits = 16, bandCount = 4)
+    assertEquals(0, emptyReduction)
+    assertEquals(0, emptyIndices.length)
+
+    // Single spatial key with 200 dates * 0.5 MB = 100 MB > 64 MB budget: stays at reduction 0
+    val start = ZonedDateTime.parse("2024-01-01T00:00:00Z")
+    val keys = (0 until 200).map(i => SpaceTimeKey(5, 7, start.plusDays(i.toLong)))
+    val (reduction, indices) =
+      DatacubeSupport.optimalSpatialOnlyReductionForSparseKeys(keys, maxPartitionSizeInMb = 64, tileSize = 256 * 256, cellTypeBits = 16, bandCount = 4)
+    assertEquals(0, reduction)
+    assertEquals(1, indices.length)
+  }
+
 }

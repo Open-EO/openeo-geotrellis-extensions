@@ -12,7 +12,7 @@ import geotrellis.spark._
 import geotrellis.spark.clip.ClipToGrid
 import geotrellis.spark.clip.ClipToGrid.clipFeatureToExtent
 import geotrellis.spark.join.VectorJoin
-import geotrellis.spark.partition.SpacePartitioner
+import geotrellis.spark.partition.{PartitionerIndex, SpacePartitioner}
 import geotrellis.vector
 import geotrellis.vector.Extent.toPolygon
 import geotrellis.vector._
@@ -26,7 +26,7 @@ import org.openeo.geotrellis.file.{AbstractPyramidFactory, FixedFeaturesOpenSear
 import org.openeo.geotrellis.layers.provider._
 import org.openeo.geotrellis.layers.raster_source.{BandSelectionRasterSource, IndexedRasterSource, NoDataRasterSource, ValueOffsetRasterSource}
 import org.openeo.geotrelliscommon.DatacubeSupport.prepareMask
-import org.openeo.geotrelliscommon.{BatchJobMetadataTracker, CloudFilterStrategy, ConfigurableSpatialPartitioner, DataCubeParameters, DatacubeSupport, SCLConvolutionFilterStrategy, SpaceTimeByMonthPartitioner, SparseSpaceTimePartitioner, autoUtmEpsg}
+import org.openeo.geotrelliscommon.{BatchJobMetadataTracker, ByTileSpacetimePartitioner, CloudFilterStrategy, ConfigurableSpatialPartitioner, DataCubeParameters, DatacubeSupport, SCLConvolutionFilterStrategy, SpaceTimeByMonthPartitioner, SparseSpaceTimePartitioner, autoUtmEpsg}
 import org.openeo.opensearch.OpenSearchClient
 import org.openeo.opensearch.OpenSearchResponses.{Feature, Link}
 import org.slf4j.{Logger, LoggerFactory}
@@ -362,11 +362,11 @@ object FileLayerProvider {
     } else Some((link, bandIndex, bandName))
   }
 
-  def createPartitioner(datacubeParams: Option[DataCubeParameters], requiredSpatialKeys: RDD[(SpatialKey, Iterable[Geometry])], filteredSources: RDD[LayoutTileSource[SpaceTimeKey]], metadata: TileLayerMetadata[SpaceTimeKey]): Some[SpacePartitioner[SpaceTimeKey]] = {
+  def createPartitioner(datacubeParams: Option[DataCubeParameters], requiredSpatialKeys: RDD[(SpatialKey, Iterable[Geometry])], filteredSources: RDD[LayoutTileSource[SpaceTimeKey]], metadata: TileLayerMetadata[SpaceTimeKey], bandCount: Int = 6): Some[SpacePartitioner[SpaceTimeKey]] = {
     val requiredSpacetimeKeys: RDD[SpaceTimeKey] = filteredSources.flatMap(_.keys).map {
       key => (key.spatialKey, key)
     }.rightOuterJoin(requiredSpatialKeys).flatMap { case (_, (maybeSpaceTimeKey, _)) => maybeSpaceTimeKey }
-    DatacubeSupport.createPartitioner(datacubeParams, requiredSpacetimeKeys, metadata)
+    DatacubeSupport.createPartitioner(datacubeParams, requiredSpacetimeKeys, metadata, bandCount = bandCount)
   }
 
 
@@ -1003,17 +1003,36 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     metadata: TileLayerMetadata[SpaceTimeKey],
     sources: Seq[(RasterSource, Feature)]
   ): Option[SpacePartitioner[SpaceTimeKey]] = {
+    val isSpatialOnly = datacubeParams.exists(p => p.partitionerTemporalResolution != "ByDay" && p.partitionerTemporalResolution != "ByMonth")
+    val bandCount = math.max(1, openSearchLinkTitlesWithBandId.size)
     val maxKeys = (spatialBounds.maxKey.col - spatialBounds.minKey.col + 1) * (spatialBounds.maxKey.row - spatialBounds.minKey.row + 1)
     if (maxKeys > 4) {
-      DatacubeSupport.createPartitioner(datacubeParams, spaceTimeKeys, metadata)
+      if (isSpatialOnly) {
+        DatacubeSupport.createPartitioner(datacubeParams, spaceTimeKeys, metadata, bandCount = bandCount)
+      } else {
+        // Keep the default band count for ByDay/ByMonth so 1-band masks (e.g. SCL) keep enough partitions
+        // for Spark's defaultPartitioner to reuse their partitioner when joining with multi-band cubes.
+        DatacubeSupport.createPartitioner(datacubeParams, spaceTimeKeys, metadata)
+      }
     } else {
       //for low number of spatial keys, we can construct sparse partitioner in a cheaper way
-      val reduction: Int = datacubeParams.map(_.partitionerIndexReduction).getOrElse(Option.empty).getOrElse(SpaceTimeByMonthPartitioner.DEFAULT_INDEX_REDUCTION)
       val keys = metadata.keysForGeometry(toPolygon(metadata.extent))
-      val dates = sources.map(_._2.nominalDate.toLocalDate.atStartOfDay(ZoneId.of("UTC"))).distinct
-      val allKeys: Set[SpaceTimeKey] = for {x <- keys; y <- dates} yield SpaceTimeKey(x, TemporalKey(y))
-      val indices = allKeys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = reduction)).toArray.sorted
-      Some(SpacePartitioner(metadata.bounds)(SpaceTimeKey.Boundable, ClassTag(classOf[SpaceTimeKey]), new SparseSpaceTimePartitioner(indices, reduction, theKeys = Some(allKeys.toArray))))
+      val index: PartitionerIndex[SpaceTimeKey] =
+        if (isSpatialOnly) {
+          val spatialKeys = keys.toArray.distinct
+          val byTileTargetMb = datacubeParams.flatMap(_.maxPartitionSize).map(_.toDouble).getOrElse(DatacubeSupport.DEFAULT_BY_TILE_TARGET_PARTITION_SIZE_IN_MB)
+          val byTileReduction = datacubeParams
+            .flatMap(_.partitionerIndexReduction)
+            .getOrElse(DatacubeSupport.computeByTileIndexReduction(metadata, bandCount, byTileTargetMb))
+          new ByTileSpacetimePartitioner(if (spatialKeys.nonEmpty) Some(spatialKeys) else None, indexReduction = byTileReduction)
+        } else {
+          val reduction: Int = datacubeParams.flatMap(_.partitionerIndexReduction).getOrElse(SpaceTimeByMonthPartitioner.DEFAULT_INDEX_REDUCTION)
+          val dates = sources.map { case (_, feature) => feature.nominalDate.toLocalDate.atStartOfDay(ZoneId.of("UTC")) }.distinct
+          val allKeys: Set[SpaceTimeKey] = for {x <- keys; y <- dates} yield SpaceTimeKey(x, TemporalKey(y))
+          val indices = allKeys.map(SparseSpaceTimePartitioner.toIndex(_, indexReduction = reduction)).toArray.sorted
+          new SparseSpaceTimePartitioner(indices, reduction, theKeys = Some(allKeys.toArray))
+        }
+      Some(SpacePartitioner(metadata.bounds)(SpaceTimeKey.Boundable, ClassTag(classOf[SpaceTimeKey]), index))
     }
   }
 

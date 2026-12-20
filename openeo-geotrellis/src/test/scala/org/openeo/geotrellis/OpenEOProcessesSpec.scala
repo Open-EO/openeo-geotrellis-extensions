@@ -21,7 +21,7 @@ import org.apache.commons.io.{FileUtils, IOUtils}
 import org.apache.hadoop.hdfs.HdfsConfiguration
 import org.apache.hadoop.security.UserGroupInformation
 import org.apache.spark.rdd.RDD
-import org.apache.spark.{SparkConf, SparkContext}
+import org.apache.spark.{ShuffleDependency, SparkConf, SparkContext}
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.api.{AfterAll, BeforeAll, DisplayName, Test}
@@ -37,7 +37,7 @@ import org.openeo.geotrellis.file.Sentinel2RadiometryPyramidFactory
 import org.openeo.geotrellis.geotiff.{ContextSeq, saveRDD, saveRDDTemporal}
 import org.openeo.geotrellis.layers.FileLayerProviderTest
 import org.openeo.geotrellis.testutil.stac._
-import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitionerReduceZ, DatacubeSupport, SpaceTimeByMonthPartitioner, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner}
+import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, ConfigurableSpatialPartitionerReduceZ, DataCubeParameters, DatacubeSupport, SpaceTimeByMonthPartitioner, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner}
 import org.openeo.sparklisteners.GetInfoSparkListener
 
 import java.io.File
@@ -1809,6 +1809,106 @@ class OpenEOProcessesSpec extends RasterMatchers {
     for (col <- 0 until grid; row <- 0 until grid) {
       val expectedMax = col * 100 + row * 10 + 3
       assertEquals(expectedMax, results(SpatialKey(col, row)).band(0).get(0, 0))
+    }
+  }
+
+  @Test
+  def testCreatePartitionerSpatialOnlySkipsShuffleInReduceTimeDimension(): Unit = {
+    def countShuffleDependenciesUntil(rdd: RDD[_], stopAt: RDD[_]): Int = {
+      if (rdd eq stopAt) 0
+      else rdd.dependencies.map {
+        case dep: ShuffleDependency[_, _, _] => 1 + countShuffleDependenciesUntil(dep.rdd, stopAt)
+        case dep => countShuffleDependenciesUntil(dep.rdd, stopAt)
+      }.sum
+    }
+
+    val dates = Seq("2024-06-20T00:00:00Z", "2024-06-25T00:00:00Z", "2024-07-04T00:00:00Z").map(ZonedDateTime.parse)
+    val tileSize = 128
+    val grid = 8
+    val layout = LayoutDefinition(Extent(0, 0, grid * tileSize * 10.0, grid * tileSize * 10.0), TileLayout(grid, grid, tileSize, tileSize))
+    val bounds = KeyBounds(SpaceTimeKey(0, 0, dates.head), SpaceTimeKey(grid - 1, grid - 1, dates.last))
+    val metadata = TileLayerMetadata(ShortConstantNoDataCellType, layout, layout.extent, CRS.fromEpsgCode(32631), bounds)
+
+    val params = new DataCubeParameters()
+    params.setPartitionerTemporalResolution("None")
+
+    val entries = for {
+      col <- 0 until grid
+      row <- 0 until grid
+      (date, idx) <- dates.zipWithIndex
+    } yield {
+      val v = (col * 100 + row * 10 + idx + 1).toShort
+      val band = ShortArrayTile.fill(v, tileSize, tileSize)
+      (SpaceTimeKey(col, row, date), MultibandTile(band, band, band))
+    }
+    val baseRdd = OpenEOProcessesSpec.sc.parallelize(entries)
+
+    // 1. Dense cube -> ByTileSpacetimePartitioner with temporal-depth-aware indexReduction, zero extra shuffle in reduceTimeDimension
+    val densePartitioner = DatacubeSupport.createPartitioner(Some(params), baseRdd.keys, metadata, bandCount = 3).get
+    densePartitioner.index match {
+      case byTile: ByTileSpacetimePartitioner => assertEquals(5, byTile.indexReduction)
+      case other => fail(s"Expected ByTileSpacetimePartitioner for dense spatial-only cube, got $other")
+    }
+
+    val processes = new OpenEOProcesses()
+    val partitionedRdd = baseRdd.partitionBy(densePartitioner)
+    val cube = processes.wrapCube(ContextRDD(partitionedRdd, metadata))
+    cube.openEOMetadata.setBandNames(util.Arrays.asList("B04", "B03", "B02"))
+
+    val reduced = processes.reduceTimeDimension(
+      cube,
+      TestOpenEOProcessScriptBuilder.createMax(ShortConstantNoDataCellType),
+      util.Collections.emptyMap()
+    )
+    assertEquals(0, countShuffleDependenciesUntil(reduced, partitionedRdd),
+      "reduceTimeDimension should not shuffle when input already uses ByTileSpacetimePartitioner")
+
+    val results = reduced.collect().toMap
+    assertEquals(grid * grid, results.size)
+    for (col <- 0 until grid; row <- 0 until grid) {
+      assertEquals(col * 100 + row * 10 + 3, results(SpatialKey(col, row)).band(0).get(0, 0))
+    }
+
+    // 2. Sparse cube (cluster of 4x4 spatial keys across 50 dates inside a 20x20 grid) -> SparseSpaceOnlyPartitioner bounded by temporal depth
+    val sparseStart = ZonedDateTime.parse("2024-01-01T00:00:00Z")
+    val sparseDates = (0 until 50).map(i => sparseStart.plusDays(i.toLong))
+    val sparseLayout = LayoutDefinition(Extent(0, 0, 20 * 256 * 10.0, 20 * 256 * 10.0), TileLayout(20, 20, 256, 256))
+    val sparseBounds = KeyBounds(SpaceTimeKey(0, 0, sparseDates.head), SpaceTimeKey(19, 19, sparseDates.last))
+    val sparseMetadata = TileLayerMetadata(ShortConstantNoDataCellType, sparseLayout, sparseLayout.extent, CRS.fromEpsgCode(32631), sparseBounds)
+    val sparseKeys = for {
+      col <- 0 until 4
+      row <- 0 until 4
+      date <- sparseDates
+    } yield SpaceTimeKey(col, row, date)
+
+    val sparsePartitioner = DatacubeSupport.createPartitioner(Some(params), OpenEOProcessesSpec.sc.parallelize(sparseKeys), sparseMetadata, bandCount = 4).get
+    sparsePartitioner.index match {
+      case sparse: SparseSpaceOnlyPartitioner =>
+        assertEquals(1, sparse.indexReduction)
+      case other =>
+        fail(s"Expected SparseSpaceOnlyPartitioner for sparse spatial-only cube, got $other")
+    }
+
+    // 3. Small spatial bounds (maxKeys <= 4) with temporalResolution="None" -> ByTileSpacetimePartitioner
+    val smallBounds = KeyBounds(SpaceTimeKey(0, 0, dates.head), SpaceTimeKey(1, 1, dates.last))
+    val smallMetadata = metadata.copy(bounds = smallBounds)
+    val smallPartitioner = DatacubeSupport.createPartitioner(Some(params), OpenEOProcessesSpec.sc.emptyRDD[SpaceTimeKey], smallMetadata, bandCount = 3).get
+    smallPartitioner.index match {
+      case _: ByTileSpacetimePartitioner =>
+      case other => fail(s"Expected ByTileSpacetimePartitioner for small spatial-only cube, got $other")
+    }
+
+    // 4. Explicit partitionerIndexReduction override is honored
+    val explicitParams = new DataCubeParameters()
+    explicitParams.setPartitionerTemporalResolution("None")
+    explicitParams.setPartitionerIndexReduction(2)
+    DatacubeSupport.createPartitioner(Some(explicitParams), baseRdd.keys, metadata, bandCount = 3).get.index match {
+      case byTile: ByTileSpacetimePartitioner => assertEquals(2, byTile.indexReduction)
+      case other => fail(s"Expected ByTileSpacetimePartitioner, got $other")
+    }
+    DatacubeSupport.createPartitioner(Some(explicitParams), OpenEOProcessesSpec.sc.parallelize(sparseKeys), sparseMetadata, bandCount = 4).get.index match {
+      case sparse: SparseSpaceOnlyPartitioner => assertEquals(2, sparse.indexReduction)
+      case other => fail(s"Expected SparseSpaceOnlyPartitioner, got $other")
     }
   }
 

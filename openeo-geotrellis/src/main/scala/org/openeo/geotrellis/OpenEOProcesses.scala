@@ -52,10 +52,8 @@ object OpenEOProcesses{
 
   private val logger = LoggerFactory.getLogger(classOf[OpenEOProcesses])
   private val DEFAULT_MAX_PARTITION_SIZE_IN_MB = 500.0
-  private val BY_TILE_TARGET_PARTITION_SIZE_IN_MB = 64.0
-  private val MAX_BY_TILE_INDEX_REDUCTION = 6
   private val DEFAULT_BAND_COUNT = 6
-  private val DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT = 10
+  private val DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT = DatacubeSupport.DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT
   /** Exit code used by [[OpenEOProcesses#failOnce]] to kill an executor. */
   val FailOnceExitCode = 42
 
@@ -372,35 +370,9 @@ class OpenEOProcesses extends Serializable {
 
 
 
-  /**
-   * Computes a conservative Z2 `indexReduction` for [[ByTileSpacetimePartitioner]] when regrouping a dense cube
-   * along the time dimension without a sparse key list. Groups multiple spatial tiles per partition (up to
-   * `2^MAX_BY_TILE_INDEX_REDUCTION`) while bounding worst-case per-partition memory to
-   * `BY_TILE_TARGET_PARTITION_SIZE_IN_MB` so `mapPartitions(_.toSeq.groupBy(...))` avoids both OOM and
-   * tens-of-thousands of tiny tasks.
-   */
   private[geotrellis] def computeByTileIndexReduction(datacube: MultibandTileLayerRDD[SpaceTimeKey]): Int = {
-    val metadata = datacube.metadata
     val bandCount = maybeBandCount(datacube).getOrElse(DEFAULT_BAND_COUNT)
-    val tileSizeInMb = (bandCount.toDouble * metadata.tileLayout.tileSize * metadata.cellType.bytes) / (1024 * 1024)
-    if (tileSizeInMb <= 0.0) {
-      0
-    } else {
-      val estimatedInstantsPerKey: Double = metadata.bounds match {
-        case KeyBounds(minKey, maxKey) =>
-          val minTime = minKey.time
-          val maxTime = maxKey.time
-          val days = math.max(1L, java.time.Duration.between(minTime, maxTime).toDays + 1L)
-          val subDaily = minTime.getHour != 0 || minTime.getMinute != 0 || minTime.getSecond != 0 ||
-            maxTime.getHour != 0 || maxTime.getMinute != 0 || maxTime.getSecond != 0
-          if (subDaily) days.toDouble * 24.0 else days.toDouble
-        case _ =>
-          DEFAULT_DISTINCT_TEMPORAL_KEY_COUNT.toDouble
-      }
-      val maxSpatialKeysPerPartition = BY_TILE_TARGET_PARTITION_SIZE_IN_MB / (tileSizeInMb * estimatedInstantsPerKey)
-      if (maxSpatialKeysPerPartition < 2.0) 0
-      else math.min((math.log(maxSpatialKeysPerPartition) / math.log(2)).toInt, MAX_BY_TILE_INDEX_REDUCTION)
-    }
+    DatacubeSupport.computeByTileIndexReduction(datacube.metadata, bandCount)
   }
 
   /**
