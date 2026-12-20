@@ -2,12 +2,13 @@ package org.openeo.geotrellis.zarr
 
 import com.fasterxml.jackson.databind.{ObjectMapper, SerializationFeature}
 import dev.zarr.zarrjava.core.Attributes
-import dev.zarr.zarrjava.store.FilesystemStore
+import dev.zarr.zarrjava.store.{FilesystemStore, S3Store, Store}
 import dev.zarr.zarrjava.v3.{Array => ZArray, DataType => ZDataType}
 import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
 import geotrellis.raster.crop.Crop.Options
 import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType, ByteUserDefinedNoDataCellType, CellType, CroppedTile, DoubleArrayTile, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatArrayTile, FloatCellType, FloatConstantNoDataCellType, FloatUserDefinedNoDataCellType, GridBounds, IntCellType, IntConstantNoDataCellType, IntUserDefinedNoDataCellType, MultibandTile, NODATA, ShortCellType, ShortConstantNoDataCellType, ShortUserDefinedNoDataCellType, Tile, UByteCellType, UByteConstantNoDataCellType, UByteUserDefinedNoDataCellType, UShortCellType, UShortConstantNoDataCellType, UShortUserDefinedNoDataCellType, byteNODATA, doubleNODATA, floatNODATA, shortNODATA, ubyteNODATA, ushortNODATA}
 import geotrellis.spark._
+import geotrellis.store.s3.AmazonS3URI
 import geotrellis.vector.{Extent, ProjectedExtent}
 import org.apache.spark.HashPartitioner
 import org.apache.spark.rdd.RDD
@@ -15,11 +16,13 @@ import org.apache.spark.storage.StorageLevel
 import org.apache.spark.util.LongAccumulator
 import org.openeo.geotrellis.GeneralUtils.fixBboxLargerThanWorld
 import org.openeo.geotrellis.OutputPreprocessing
+import org.openeo.geotrellis.creo.CreoS3Utils
 import org.openeo.geotrellis.sharding.ShardPlan
 import org.openeo.geotrellis.stac.{Asset, Item, MediaType, formatDate}
 import org.slf4j.LoggerFactory
+import software.amazon.awssdk.services.s3.S3Client
 
-import java.nio.file.{Files, Path, Paths}
+import java.nio.ByteBuffer
 import java.time.{Instant, ZoneOffset, ZonedDateTime}
 import java.util.{Collections, UUID}
 import scala.reflect.ClassTag
@@ -42,6 +45,31 @@ object ZarrWriter {
   val MetadataFileName: String = "zarr.json"
 
   private lazy val objectMapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT)
+
+  private[zarr] var s3ClientProvider: AmazonS3URI => S3Client = CreoS3Utils.getS3Client
+
+  private[zarr] def normalizeStorePath(path: String): String =
+    path.replaceFirst("(?i)^s3:/(?!/)", "s3://")
+
+  private[zarr] def parseS3Path(path: String): Option[(AmazonS3URI, String, String)] = {
+    val normalized = normalizeStorePath(path)
+    if (normalized.regionMatches(true, 0, "s3://", 0, 5)) {
+      val s3Uri = new AmazonS3URI(normalized)
+      val bucket = s3Uri.getBucket
+      val prefix = Option(s3Uri.getKey).map(_.stripPrefix("/").stripSuffix("/")).filter(_.nonEmpty).orNull
+      Some((s3Uri, bucket, prefix))
+    } else {
+      None
+    }
+  }
+
+  private[zarr] def openStore(path: String): Store =
+    parseS3Path(path) match {
+      case Some((s3Uri, bucket, prefix)) =>
+        new S3Store(s3ClientProvider(s3Uri), bucket, prefix)
+      case None =>
+        new FilesystemStore(path)
+    }
 
   def saveZarr(rdd: MultibandTileLayerRDD[SpaceTimeKey], path: String, zarrOptions: ZarrOptions): Item = {
     saveZarrGeneric(rdd, path, zarrOptions)
@@ -89,7 +117,7 @@ object ZarrWriter {
       Item(id = UUID.randomUUID().toString, datetime = null,
         projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(croppedExtent, metadata.crs), metadata.crs),
         // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
-        assets = Collections.singletonMap("openEO", Asset(path, cellType, MediaType.Zarr)),
+        assets = Collections.singletonMap("openEO", Asset(normalizeStorePath(path), cellType, MediaType.Zarr)),
         startDatetime = startDatetime, endDatetime = endDatetime)
     } finally {
       rdd.unpersist(blocking = false)
@@ -476,10 +504,13 @@ object ZarrWriter {
    * zarr-java does not write consolidated metadata, so it is assembled from the nodes' zarr.json files.
    */
   private def writeRootGroup(path: String, nodeNames: Seq[String]): Unit = {
+    val store = openStore(path)
     val consolidated = new java.util.TreeMap[String, Object]()
     nodeNames.foreach { name =>
-      consolidated.put(name, objectMapper.readValue(Paths.get(path, name, MetadataFileName).toFile,
-        classOf[java.util.LinkedHashMap[String, Object]]))
+      val buf = store.resolve(name, MetadataFileName).readNonNull()
+      val bytes = new Array[Byte](buf.remaining())
+      buf.get(bytes)
+      consolidated.put(name, objectMapper.readValue(bytes, classOf[java.util.LinkedHashMap[String, Object]]))
     }
     val consolidatedMetadata = new java.util.LinkedHashMap[String, Object]()
     consolidatedMetadata.put("kind", "inline")
@@ -491,7 +522,7 @@ object ZarrWriter {
     root.put("node_type", "group")
     root.put("attributes", new java.util.LinkedHashMap[String, Object]())
     root.put("consolidated_metadata", consolidatedMetadata)
-    writeJson(Paths.get(path), root, MetadataFileName)
+    writeJson(store, path, root, MetadataFileName)
   }
 
   /** Creates an array node (writes its zarr.json). */
@@ -515,7 +546,7 @@ object ZarrWriter {
         .withDimensionNames(attributes.dimensionNames: _*)
         .withAttributes(attributeMap)
         .build()
-      ZArray.create(new FilesystemStore(path).resolve(name), arrayMetadata, true)
+      ZArray.create(openStore(path).resolve(name), arrayMetadata, true)
     } catch {
       case t: Throwable =>
         logger.error(s"save_result zarr: Failed to create array $name in $path : ${t.getMessage}", t)
@@ -523,14 +554,13 @@ object ZarrWriter {
     }
   }
 
-  private def writeJson(dir: Path, content: Object, fileName: String): Unit = {
-    val file = dir.resolve(fileName)
+  private def writeJson(store: Store, path: String, content: Object, fileName: String): Unit = {
     try {
-      Files.createDirectories(dir)
-      objectMapper.writeValue(file.toFile, content)
+      val bytes = objectMapper.writeValueAsBytes(content)
+      store.resolve(fileName).set(ByteBuffer.wrap(bytes))
     } catch {
       case t: Throwable =>
-        logger.error(s"save_result zarr: Failed to write to $file : ${t.getMessage}", t)
+        logger.error(s"save_result zarr: Failed to write $fileName in $path : ${t.getMessage}", t)
         throw t
     }
   }
@@ -645,7 +675,7 @@ object ZarrWriter {
     rdd.foreachPartition { partition =>
       if (partition.hasNext) {
         // Array handles are not serializable: open them once per partition.
-        val store = new FilesystemStore(path)
+        val store = openStore(path)
         val arrays = bandNames.map(name => ZArray.open(store.resolve(name)))
         partition.foreach { case (key, multibandTile) =>
           writeData(multibandTile, key, arrays, tileRows, tileCols, cellType, zarrType, timeValues, rowOffset, colOffset)
@@ -767,7 +797,7 @@ object ZarrWriter {
       .repartitionAndSortWithinPartitions(new HashPartitioner(numPartitions))
       .foreachPartition { iter =>
         if (iter.hasNext) {
-          val store = new FilesystemStore(path)
+          val store = openStore(path)
           val arrays = new Array[ZArray](bandNames.length)
           val ma2Type = zarrDataType(zarrType).getMA2DataType
 
@@ -838,8 +868,8 @@ object ZarrWriter {
   }
 
   private def getGroupName(path: String): String = {
-    val split = path.split("/").last
-    split.substring(0, split.length - 5)
+    val split = path.stripSuffix("/").split("/").last
+    if (split.endsWith(".zarr")) split.dropRight(5) else split
   }
 
   private def checkBandNames(bandNames: Array[String]): Unit = {

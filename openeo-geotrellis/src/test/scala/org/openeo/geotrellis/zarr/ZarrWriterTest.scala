@@ -1079,4 +1079,131 @@ class ZarrWriterTest {
     // 2 temporal shards x 2 y-shards x 1 x-shard = 4 shard files total
     assertEquals(Set("0/0/0", "0/1/0", "1/0/0", "1/1/0"), listChunkFiles(shardedFile, "rect"))
   }
+
+  @Test
+  def testParseS3Path(): Unit = {
+    val Some((_, bucket1, prefix1)) = zarr.ZarrWriter.parseS3Path("s3://my-bucket/batch_jobs/j-1/out.zarr")
+    assertEquals("my-bucket", bucket1)
+    assertEquals("batch_jobs/j-1/out.zarr", prefix1)
+
+    val Some((_, bucket2, prefix2)) = zarr.ZarrWriter.parseS3Path("s3:/my-bucket/batch_jobs/j-1/out.zarr/")
+    assertEquals("my-bucket", bucket2)
+    assertEquals("batch_jobs/j-1/out.zarr", prefix2)
+
+    val Some((_, bucket3, prefix3)) = zarr.ZarrWriter.parseS3Path("s3://my-bucket")
+    assertEquals("my-bucket", bucket3)
+    assertNull(prefix3)
+
+    assertEquals(None, zarr.ZarrWriter.parseS3Path("/batch_jobs/j-1/out.zarr"))
+  }
+
+  @Test
+  def testSaveZarrAndShardedToS3Store(@TempDir tempDir: Path): Unit = {
+    import java.io.ByteArrayInputStream
+    import java.lang.reflect.{InvocationHandler, Method, Proxy}
+    import java.util.concurrent.ConcurrentHashMap
+    import dev.zarr.zarrjava.store.S3Store
+    import dev.zarr.zarrjava.v3.{Array => ZArray}
+    import software.amazon.awssdk.core.ResponseInputStream
+    import software.amazon.awssdk.core.sync.RequestBody
+    import software.amazon.awssdk.http.{AbortableInputStream, SdkHttpResponse}
+    import software.amazon.awssdk.services.s3.S3Client
+    import software.amazon.awssdk.services.s3.model._
+
+    val objects = new ConcurrentHashMap[String, Array[Byte]]()
+    val okHttpResponse = SdkHttpResponse.builder().statusCode(200).build()
+
+    val fakeClient = Proxy.newProxyInstance(
+      classOf[S3Client].getClassLoader,
+      Array[Class[_]](classOf[S3Client]),
+      new InvocationHandler {
+        override def invoke(proxy: Any, method: Method, args: Array[AnyRef]): AnyRef = method.getName match {
+          case "putObject" =>
+            val req = args(0).asInstanceOf[PutObjectRequest]
+            val body = args(1).asInstanceOf[RequestBody]
+            val is = body.contentStreamProvider().newStream()
+            val bytes = try is.readAllBytes() finally is.close()
+            objects.put(s"${req.bucket()}/${req.key()}", bytes)
+            PutObjectResponse.builder().sdkHttpResponse(okHttpResponse).build()
+          case "getObject" =>
+            val req = args(0).asInstanceOf[GetObjectRequest]
+            val fullKey = s"${req.bucket()}/${req.key()}"
+            Option(objects.get(fullKey)) match {
+              case Some(data) =>
+                val slice = Option(req.range()) match {
+                  case Some(r) if r.startsWith("bytes=") =>
+                    val parts = r.stripPrefix("bytes=").split("-", -1)
+                    val start = parts(0).toInt
+                    val end = if (parts(1).isEmpty) data.length - 1 else math.min(parts(1).toInt, data.length - 1)
+                    java.util.Arrays.copyOfRange(data, start, end + 1)
+                  case _ => data
+                }
+                val respBuilder = GetObjectResponse.builder().contentLength(slice.length.toLong)
+                respBuilder.sdkHttpResponse(okHttpResponse)
+                new ResponseInputStream[GetObjectResponse](respBuilder.build(), AbortableInputStream.create(new ByteArrayInputStream(slice)))
+              case None =>
+                throw NoSuchKeyException.builder().statusCode(404).message(s"No such key: $fullKey").build()
+            }
+          case "headObject" =>
+            val req = args(0).asInstanceOf[HeadObjectRequest]
+            val fullKey = s"${req.bucket()}/${req.key()}"
+            Option(objects.get(fullKey)) match {
+              case Some(data) =>
+                HeadObjectResponse.builder().contentLength(data.length.toLong).sdkHttpResponse(okHttpResponse).build()
+              case None =>
+                throw NoSuchKeyException.builder().statusCode(404).message(s"No such key: $fullKey").build()
+            }
+          case "deleteObject" =>
+            val req = args(0).asInstanceOf[DeleteObjectRequest]
+            objects.remove(s"${req.bucket()}/${req.key()}")
+            DeleteObjectResponse.builder().sdkHttpResponse(okHttpResponse).build()
+          case other =>
+            throw new UnsupportedOperationException(s"Unexpected S3Client call: $other")
+        }
+      }
+    ).asInstanceOf[S3Client]
+
+    val dates = List(ZonedDateTime.parse("2024-06-25T00:00:00Z"), ZonedDateTime.parse("2024-06-30T00:00:00Z"))
+    val extent = Extent(564388, 6659412, 564388 + 512, 6659412 + 512)
+    val full = LayerFixtures.randomNoiseLayer(PixelType.Float, extent, CRS.fromName("EPSG:3857"), dates = Some(dates))
+
+    def mkOpts(): ZarrOptions = {
+      val opts = new ZarrOptions
+      opts.setShardSize(128, 128)
+      opts.setChunkSize(64, 64)
+      opts
+    }
+
+    val localFile = Files.createDirectories(tempDir.resolve("local")).resolve("out.zarr").toString
+    zarr.ZarrWriter.saveZarr(full, localFile, mkOpts())
+
+    val origProvider = zarr.ZarrWriter.s3ClientProvider
+    zarr.ZarrWriter.s3ClientProvider = _ => fakeClient
+    try {
+      val singleS3 = "s3://test-bucket/batch_jobs/j-1/single/out.zarr"
+      val item = zarr.ZarrWriter.saveZarr(full, singleS3, mkOpts())
+      assertEquals(singleS3, item.assets.get("openEO").href)
+
+      val shardedS3 = "s3://test-bucket/batch_jobs/j-1/sharded/out.zarr"
+      val plan = ShardPlanner.planShards(full.metadata, null, 128, 128)
+      assertEquals(4, plan.shardCount)
+      writeSharded(full, shardedS3, plan, shardLocalLayout = true, options = mkOpts)
+
+      assertTrue(objects.containsKey("test-bucket/batch_jobs/j-1/single/out.zarr/zarr.json"))
+      assertTrue(objects.containsKey("test-bucket/batch_jobs/j-1/sharded/out.zarr/zarr.json"))
+      assertTrue(objects.containsKey("test-bucket/batch_jobs/j-1/sharded/out.zarr/out/zarr.json"))
+      // Verify no malformed double-slash keys
+      assertTrue(objects.keySet().asScala.forall(k => !k.contains("//")))
+
+      // Compare data read back from S3Store against local FilesystemStore
+      def toDoubles(arr: ucar.ma2.Array): Array[Double] = Array.tabulate(arr.getSize.toInt)(i => arr.getDouble(i))
+      val localData = toDoubles(ZArray.open(Paths.get(localFile, "out")).read())
+      val singleS3Data = toDoubles(ZArray.open(new S3Store(fakeClient, "test-bucket", "batch_jobs/j-1/single/out.zarr").resolve("out")).read())
+      val shardedS3Data = toDoubles(ZArray.open(new S3Store(fakeClient, "test-bucket", "batch_jobs/j-1/sharded/out.zarr").resolve("out")).read())
+      assertArrayEquals(localData, singleS3Data, 0.0)
+      assertArrayEquals(localData, shardedS3Data, 0.0)
+    } finally {
+      zarr.ZarrWriter.s3ClientProvider = origProvider
+    }
+  }
 }
