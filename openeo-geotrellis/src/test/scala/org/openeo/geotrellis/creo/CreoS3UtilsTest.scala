@@ -1,7 +1,7 @@
 package org.openeo.geotrellis.creo
 
 import geotrellis.store.s3.AmazonS3URI
-import org.junit.jupiter.api.Assertions.{assertEquals, assertNotEquals}
+import org.junit.jupiter.api.Assertions.{assertEquals, assertNotEquals, assertSame}
 import org.junit.jupiter.api.{BeforeAll, Test}
 import org.junitpioneer.jupiter.SetEnvironmentVariable
 
@@ -72,5 +72,14 @@ class CreoS3UtilsTest {
   def getAsyncClientDoesNotUseProxyForOtherBucket(): Unit = {
     val client = CreoS3Utils.getAsyncClient(new AmazonS3URI("s3://other-bucket/some/key.tif"))
     assertNotEquals(proxyEndpoint, client.serviceClientConfiguration().endpointOverride().get().toString)
+  }
+
+  @Test
+  def getS3ClientCachesFallbackClient(): Unit = {
+    val first = CreoS3Utils.getS3Client(new AmazonS3URI("s3://other-bucket/key1.zarr"))
+    val second = CreoS3Utils.getS3Client(new AmazonS3URI("s3://another-bucket/key2.zarr"))
+    assertNotEquals(proxyEndpoint, first.serviceClientConfiguration().endpointOverride().get().toString)
+    assertSame(first, second)
+    assertSame(first, CreoS3Utils.getCreoS3Client())
   }
 }

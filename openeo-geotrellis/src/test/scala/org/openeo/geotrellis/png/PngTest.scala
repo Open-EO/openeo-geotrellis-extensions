@@ -140,17 +140,15 @@ class PngTest {
 
     try {
       val s3Client = CreoS3Utils.getCreoS3Client()
-      try {
-        val createBucket = CreateBucketRequest.builder().bucket(bucket).build()
-        s3Client.createBucket(createBucket)
+      val createBucket = CreateBucketRequest.builder().bucket(bucket).build()
+      s3Client.createBucket(createBucket)
 
-        val item = savePngToS3()
-        assertPngAsset(item, s"s3://$bucket/$key")
+      val item = savePngToS3()
+      assertPngAsset(item, s"s3://$bucket/$key")
 
-        val in = s3Client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build())
-        try new PngReader(in) // will throw on faulty PNG
-        finally in.close()
-      } finally s3Client.close()
+      val in = s3Client.getObject(GetObjectRequest.builder().bucket(bucket).key(key).build())
+      try new PngReader(in) // will throw on faulty PNG
+      finally in.close()
     } finally s3.shutdown
   }
 }
