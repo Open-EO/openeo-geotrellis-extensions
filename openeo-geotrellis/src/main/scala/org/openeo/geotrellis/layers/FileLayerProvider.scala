@@ -747,68 +747,80 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     if (isUTM && datacubeParams.forall(_.resolveTileOverlap)) {
       //only for utm is just a safeguard to limit to Sentinel-1/2 for now
       //try to resolve overlap before actually reading the data
+      val tileWidth = metadata.layout.cellSize.width * metadata.layout.tileCols
+      val tileHeight = metadata.layout.cellSize.height * metadata.layout.tileRows
+      val bufferDistance = -1.5 * math.max(tileWidth, tileHeight)
       requiredSpacetimeKeys = requiredSpacetimeKeys
-        .groupByKey().flatMap { case (key, sources) =>
-          lazy val return_original = sources.map(source => (key, source))
-
-          if (sources.size == 1)
-            return_original
-          else {
-            val keyExtent = metadata.keyToExtent(key.spatialKey)
-
-            val distances = sources.map { case source @ vector.Feature(_, (_, feature)) =>
-              //try to detect tiles that are on the edge of the footprint
+        .groupByKey().mapPartitions { partition =>
+          // Reprojecting and buffering each feature's footprint is expensive and identical across all keys in the partition.
+          val footprintCache = mutable.HashMap.empty[(String, Extent), (Geometry, Geometry, Extent, Point)]
+          def cachedFootprint(feature: Feature): (Geometry, Geometry, Extent, Point) =
+            footprintCache.getOrElseUpdate((feature.id, feature.bbox), {
               val sourceFootprint = feature.geometry.getOrElse(feature.bbox.toPolygon()).reproject(LatLng, targetCRS)
               /**-
                * Effect of buffer multiplication factor:
                *  - larger buffer -> shrink source footprint more -> tiles close to edge get discarded faster, this matters for scl_dilation
                */
-              val fullyContained = sourceFootprint.contains(keyExtent)
+              val shrunkSourceFootprint = sourceFootprint.buffer(bufferDistance)
+              (sourceFootprint, shrunkSourceFootprint, sourceFootprint.extent, sourceFootprint.getCentroid)
+            })
 
-              val shrunkSourceFootprint = sourceFootprint.buffer(-1.5 * math.max(keyExtent.width, keyExtent.height))
-              val distanceToFootprint =
-                if (shrunkSourceFootprint.isEmpty)
-                  if (fullyContained) keyExtent.distance(sourceFootprint.getCentroid)
-                  else keyExtent.distance(sourceFootprint.getCentroid) + 0.00001 //avoid that distance become zero
-                else
-                  keyExtent.distance(shrunkSourceFootprint)
+          partition.flatMap { case (key, sources) =>
+            lazy val return_original = sources.map(source => (key, source))
 
-              val sourceExtent = sourceFootprint.extent
-              val distanceBetweenCenters = keyExtent.center.distance(sourceExtent.center)
-              ((distanceBetweenCenters, distanceToFootprint, fullyContained), source)
-            }
+            if (sources.size == 1)
+              return_original
+            else {
+              val keyExtent = metadata.keyToExtent(key.spatialKey)
 
-            val smallestDistanceToFootprint = distances
-              .map { case ((_, distanceToFootprint, _ ), _) => distanceToFootprint }.min
+              val distances = sources.map { case source @ vector.Feature(_, (_, feature)) =>
+                //try to detect tiles that are on the edge of the footprint
+                val (sourceFootprint, shrunkSourceFootprint, sourceExtent, centroid) = cachedFootprint(feature)
+                val fullyContained = sourceFootprint.contains(keyExtent)
 
-            if (smallestDistanceToFootprint > 0) {
-              val fullyContained = distances
-                .filter { case ((_, _, contains), _) => contains }
-                .map { case (_, source) => (key, source) }
+                val distanceToFootprint =
+                  if (shrunkSourceFootprint.isEmpty)
+                    if (fullyContained) keyExtent.distance(centroid)
+                    else keyExtent.distance(centroid) + 0.00001 //avoid that distance become zero
+                  else
+                    keyExtent.distance(shrunkSourceFootprint)
 
-              if (fullyContained.nonEmpty) fullyContained
-              else return_original
-            } else {
-
-              /**
-               * In case of overlap, we want to select the extent that is either fully inside the footprint
-               * Or, in case multiple sources satisfy the distance constraint, we prefer the one that has a CRS matching the target CRS
-               *
-               */
-
-              val filteredByDistance = distances.filter { case ((_, distanceToFootprint, _), _) =>
-                distanceToFootprint == 0
+                val distanceBetweenCenters = keyExtent.center.distance(sourceExtent.center)
+                ((distanceBetweenCenters, distanceToFootprint, fullyContained), source)
               }
 
-              val filteredByCRS = filteredByDistance.filter { case (_, vector.Feature(_, (_, feature))) =>
-                feature.crs contains targetCRS
-              }
+              val smallestDistanceToFootprint = distances
+                .map { case ((_, distanceToFootprint, _), _) => distanceToFootprint }.min
 
-              if (filteredByCRS.nonEmpty)
-                filteredByCRS.map { case (_, source) => (key, source) }
-              else
-                Seq(filteredByDistance.minBy { case ((centerDistance, _, _), _) => centerDistance })
+              if (smallestDistanceToFootprint > 0) {
+                val fullyContained = distances
+                  .filter { case ((_, _, contains), _) => contains }
                   .map { case (_, source) => (key, source) }
+
+                if (fullyContained.nonEmpty) fullyContained
+                else return_original
+              } else {
+
+                /**
+                 * In case of overlap, we want to select the extent that is either fully inside the footprint
+                 * Or, in case multiple sources satisfy the distance constraint, we prefer the one that has a CRS matching the target CRS
+                 *
+                 */
+
+                val filteredByDistance = distances.filter { case ((_, distanceToFootprint, _), _) =>
+                  distanceToFootprint == 0
+                }
+
+                val filteredByCRS = filteredByDistance.filter { case (_, vector.Feature(_, (_, feature))) =>
+                  feature.crs contains targetCRS
+                }
+
+                if (filteredByCRS.nonEmpty)
+                  filteredByCRS.map { case (_, source) => (key, source) }
+                else
+                  Seq(filteredByDistance.minBy { case ((centerDistance, _, _), _) => centerDistance })
+                    .map { case (_, source) => (key, source) }
+              }
             }
           }
         }

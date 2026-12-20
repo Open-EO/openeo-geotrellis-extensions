@@ -110,4 +110,47 @@ class OpenEOProcessScriptBuilderTest {
     assertEquals(0, result.map(t => t.getDouble(3, 2)).zipWithIndex.maxBy(_._1)._2)
     assertEquals(2, result.map(t => t.getDouble(3, 3)).zipWithIndex.maxBy(_._1)._2)
   }
+
+  @Test
+  def testMedianIgnoreAndPreserveNoData(): Unit = {
+    import geotrellis.raster.DoubleArrayTile
+    import org.junit.jupiter.api.Assertions.assertTrue
+
+    def runMedian(tiles: List[Tile], ignoreNoData: Boolean): Tile = {
+      val builder = new OpenEOProcessScriptBuilder
+      val args = new util.HashMap[String, AnyRef]()
+      args.put("ignore_nodata", Boolean.box(ignoreNoData))
+      builder.expressionStart("median", args)
+      builder.argumentStart("data")
+      builder.fromParameter("data")
+      builder.argumentEnd()
+      builder.expressionEnd("median", args)
+      builder.generateFunction(Map.empty[String, Any]).apply(tiles).head
+    }
+
+    // 6 pixels covering counts 0, 1, 2, 3, 4, 5 non-NaN values (in unsorted order)
+    val nan = Double.NaN
+    val t0 = DoubleArrayTile(Array(nan, 7.0, 9.0, 10.0, 40.0, 50.0), 3, 2)
+    val t1 = DoubleArrayTile(Array(nan, nan, 3.0,  2.0, 10.0, 10.0), 3, 2)
+    val t2 = DoubleArrayTile(Array(nan, nan, nan,  6.0, 30.0, 30.0), 3, 2)
+    val t3 = DoubleArrayTile(Array(nan, nan, nan,  nan, 20.0, 20.0), 3, 2)
+    val t4 = DoubleArrayTile(Array(nan, nan, nan,  nan,  nan, 40.0), 3, 2)
+    val tiles = List(t0, t1, t2, t3, t4)
+
+    val ignored = runMedian(tiles, ignoreNoData = true)
+    assertTrue(ignored.getDouble(0, 0).isNaN)      // 0 valid -> NaN
+    assertEquals(7.0, ignored.getDouble(1, 0), 0.0) // 1 valid -> 7.0
+    assertEquals(6.0, ignored.getDouble(2, 0), 0.0) // 2 valid (9, 3) -> 6.0
+    assertEquals(6.0, ignored.getDouble(0, 1), 0.0) // 3 valid (10, 2, 6) -> 6.0
+    assertEquals(25.0, ignored.getDouble(1, 1), 0.0) // 4 valid (40, 10, 30, 20) -> 25.0
+    assertEquals(30.0, ignored.getDouble(2, 1), 0.0) // 5 valid (50, 10, 30, 20, 40) -> 30.0
+
+    val preserved = runMedian(tiles, ignoreNoData = false)
+    assertTrue(preserved.getDouble(0, 0).isNaN)
+    assertTrue(preserved.getDouble(1, 0).isNaN)
+    assertTrue(preserved.getDouble(2, 0).isNaN)
+    assertTrue(preserved.getDouble(0, 1).isNaN)
+    assertTrue(preserved.getDouble(1, 1).isNaN)
+    assertEquals(30.0, preserved.getDouble(2, 1), 0.0)
+  }
 }

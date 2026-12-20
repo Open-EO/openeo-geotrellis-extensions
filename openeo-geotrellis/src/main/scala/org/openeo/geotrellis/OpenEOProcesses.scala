@@ -251,9 +251,24 @@ class OpenEOProcesses extends Serializable {
   }
 
 
-  def reduceTimeDimension(datacube:MultibandTileLayerRDD[SpaceTimeKey], scriptBuilder:OpenEOProcessScriptBuilder,context: java.util.Map[String,Any]):MultibandTileLayerRDD[SpatialKey] = {
-    val rdd = transformTimeDimension[SpatialKey](datacube, scriptBuilder, context,reduce = true)
-    ContextRDD(rdd,new TileLayerMetadata[SpatialKey](cellType=scriptBuilder.getOutputCellType(),layout=datacube.metadata.layout, extent=datacube.metadata.extent,crs=datacube.metadata.crs,bounds=datacube.metadata.bounds.get.toSpatial ))
+  def reduceTimeDimension(datacube: MultibandTileLayerRDD[SpaceTimeKey], scriptBuilder: OpenEOProcessScriptBuilder, context: java.util.Map[String, Any]): MultibandTileLayerRDD[SpatialKey] = {
+    datacube.context.setCallSite(s"reduce_dimension target='t' ${maybePartitionerIndex(datacube)}")
+    try {
+      val rdd = transformTimeDimension[SpatialKey](datacube, scriptBuilder, context, reduce = true)
+      val spatialBounds = datacube.metadata.bounds.flatMap(b => KeyBounds(b.minKey.spatialKey, b.maxKey.spatialKey))
+      ContextRDD(
+        rdd,
+        new TileLayerMetadata[SpatialKey](
+          cellType = scriptBuilder.getOutputCellType(),
+          layout = datacube.metadata.layout,
+          extent = datacube.metadata.extent,
+          crs = datacube.metadata.crs,
+          bounds = spatialBounds
+        )
+      )
+    } finally {
+      datacube.context.clearCallSite()
+    }
   }
 
   /**

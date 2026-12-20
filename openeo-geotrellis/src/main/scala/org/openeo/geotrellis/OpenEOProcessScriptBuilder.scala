@@ -198,23 +198,24 @@ object OpenEOProcessScriptBuilder{
     mutableResult.toSeq
   }
 
-  private def multibandReduce(tile: MultibandTile ,f: Seq[Double] => Double, ignoreNoData: Boolean = true): Seq[Tile] = {
-    val mutableResult:MutableArrayTile = tile.bands(0).mutable
-    var i = 0
-    cfor(0)(_ < tile.cols, _ + 1) { col =>
-      cfor(0)(_ < tile.rows, _ + 1) { row =>
-        val bandValues = new ArrayBuffer[Double](tile.bandCount)
-        cfor(0)(_ < tile.bandCount, _ + 1) { band =>
-          val d = tile.bands(band).getDouble(col, row)
-          if(!ignoreNoData || !d.isNaN){
+  private def multibandReduce(tile: MultibandTile, f: Seq[Double] => Double, ignoreNoData: Boolean = true): Seq[Tile] = {
+    val mutableResult: MutableArrayTile = tile.bands(0).mutable
+    val tileBands = tile.bands.toArray
+    val bandCount = tileBands.length
+    val bandValues = new ArrayBuffer[Double](bandCount)
+    cfor(0)(_ < tile.rows, _ + 1) { row =>
+      cfor(0)(_ < tile.cols, _ + 1) { col =>
+        bandValues.clear()
+        cfor(0)(_ < bandCount, _ + 1) { band =>
+          val d = tileBands(band).getDouble(col, row)
+          if (!ignoreNoData || !d.isNaN) {
             bandValues.append(d)
           }
         }
-        if(!bandValues.isEmpty) {
+        if (bandValues.nonEmpty) {
           val resultValues = f(bandValues.toSeq)
-          mutableResult.setDouble(col, row,resultValues)
+          mutableResult.setDouble(col, row, resultValues)
         }
-        i += 1
       }
     }
     Seq(mutableResult)
@@ -230,19 +231,56 @@ object OpenEOProcessScriptBuilder{
   }
 
 
-  private def median(tiles:Seq[Tile]) : Seq[Tile] = {
-    multibandReduce(MultibandTile(tiles),ts => {
-      medianOfDoubles(ts)
-    },true)
-  }
+  private def median(tiles: Seq[Tile]): Seq[Tile] = medianTiles(tiles, ignoreNoData = true)
 
-  private def medianOfDoubles(ts: Seq[Double]) = {
-    val (lower, upper) = ts.sortWith(_ < _).splitAt(ts.size / 2)
-    if (ts.size % 2 == 0) (lower.last + upper.head) / 2.0 else upper.head
-  }
+  private def medianWithNodata(tiles: Seq[Tile]): Seq[Tile] = medianTiles(tiles, ignoreNoData = false)
 
-  private def medianWithNodata(tiles:Seq[Tile]) : Seq[Tile] = {
-    multibandReduce(MultibandTile(tiles),ts => {if(ts.exists(_.isNaN)) Double.NaN else medianOfDoubles(ts)},false)
+  private def medianTiles(tiles: Seq[Tile], ignoreNoData: Boolean): Seq[Tile] = {
+    val bandCount = tiles.size
+    if (bandCount == 0) return Seq.empty
+    val tileArray = tiles.toArray
+    val firstTile = tileArray(0)
+    val cols = firstTile.cols
+    val rows = firstTile.rows
+    val mutableResult: MutableArrayTile = firstTile.mutable
+    val buf = new Array[Double](bandCount)
+
+    cfor(0)(_ < rows, _ + 1) { row =>
+      cfor(0)(_ < cols, _ + 1) { col =>
+        var count = 0
+        var hasNoData = false
+        var b = 0
+        while (b < bandCount && !hasNoData) {
+          val d = tileArray(b).getDouble(col, row)
+          if (java.lang.Double.isNaN(d)) {
+            if (!ignoreNoData) hasNoData = true
+          } else {
+            buf(count) = d
+            count += 1
+          }
+          b += 1
+        }
+        if (hasNoData) {
+          mutableResult.setDouble(col, row, Double.NaN)
+        } else if (count > 0) {
+          val med = count match {
+            case 1 => buf(0)
+            case 2 => (buf(0) + buf(1)) / 2.0
+            case 3 =>
+              val a = buf(0)
+              val b1 = buf(1)
+              val c = buf(2)
+              math.max(math.min(a, b1), math.min(math.max(a, b1), c))
+            case _ =>
+              java.util.Arrays.sort(buf, 0, count)
+              val mid = count / 2
+              if (count % 2 == 0) (buf(mid - 1) + buf(mid)) / 2.0 else buf(mid)
+          }
+          mutableResult.setDouble(col, row, med)
+        }
+      }
+    }
+    Seq(mutableResult)
   }
 
   private def varianceWithNoData(rs: Seq[Tile]): Tile = {
