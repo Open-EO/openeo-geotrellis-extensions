@@ -3,6 +3,7 @@ package org.openeo.geotrellis.zarr
 import com.fasterxml.jackson.databind.{ObjectMapper, SerializationFeature}
 import dev.zarr.zarrjava.core.Attributes
 import dev.zarr.zarrjava.store.{FilesystemStore, S3Store, Store}
+import dev.zarr.zarrjava.utils.MultiArrayUtils
 import dev.zarr.zarrjava.v3.{Array => ZArray, DataType => ZDataType}
 import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
 import geotrellis.raster.crop.Crop.Options
@@ -820,7 +821,7 @@ object ZarrWriter {
                 if (hasTemp) Array(bt, by.toLong, bx.toLong)
                 else Array(by.toLong, bx.toLong)
               val ucarArr = ucar.ma2.Array.factory(ma2Type, outerChunkShape, currentBuf)
-              getArray(b).writeChunk(blockCoords, ucarArr)
+              writeNonEmptyChunk(getArray(b), blockCoords, ucarArr)
             }
           }
 
@@ -863,7 +864,15 @@ object ZarrWriter {
       }
       val converted = if (band.cellType == cellType) band else band.convert(cellType)
       // Shards that only contain the fill value are not written.
-      arrays(b).writeChunk(chunkCoords, toUcarArray(converted, zarrType, shape))
+      writeNonEmptyChunk(arrays(b), chunkCoords, toUcarArray(converted, zarrType, shape))
+    }
+  }
+
+  /** Writes a chunk unless all its values equal the array's fill value, avoiding unnecessary delete calls on S3. */
+  private def writeNonEmptyChunk(array: ZArray, chunkCoords: Array[Long], data: ucar.ma2.Array): Unit = {
+    val fillValue = array.metadata().parsedFillValue()
+    if (fillValue == null || !MultiArrayUtils.allValuesEqual(data, fillValue)) {
+      array.writeChunk(chunkCoords, data)
     }
   }
 

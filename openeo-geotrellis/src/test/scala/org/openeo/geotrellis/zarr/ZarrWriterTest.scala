@@ -1111,6 +1111,7 @@ class ZarrWriterTest {
     import software.amazon.awssdk.services.s3.model._
 
     val objects = new ConcurrentHashMap[String, Array[Byte]]()
+    val deleteCount = new java.util.concurrent.atomic.AtomicInteger(0)
     val okHttpResponse = SdkHttpResponse.builder().statusCode(200).build()
 
     val fakeClient = Proxy.newProxyInstance(
@@ -1154,6 +1155,7 @@ class ZarrWriterTest {
                 throw NoSuchKeyException.builder().statusCode(404).message(s"No such key: $fullKey").build()
             }
           case "deleteObject" =>
+            deleteCount.incrementAndGet()
             val req = args(0).asInstanceOf[DeleteObjectRequest]
             objects.remove(s"${req.bucket()}/${req.key()}")
             DeleteObjectResponse.builder().sdkHttpResponse(okHttpResponse).build()
@@ -1165,7 +1167,17 @@ class ZarrWriterTest {
 
     val dates = List(ZonedDateTime.parse("2024-06-25T00:00:00Z"), ZonedDateTime.parse("2024-06-30T00:00:00Z"))
     val extent = Extent(564388, 6659412, 564388 + 512, 6659412 + 512)
-    val full = LayerFixtures.randomNoiseLayer(PixelType.Float, extent, CRS.fromName("EPSG:3857"), dates = Some(dates))
+    val rawFull = LayerFixtures.randomNoiseLayer(PixelType.Float, extent, CRS.fromName("EPSG:3857"), dates = Some(dates))
+    // Make one quadrant all-NoData to verify all-fillValue chunks are skipped without calling deleteObject on S3.
+    val full: MultibandTileLayerRDD[SpaceTimeKey] = ContextRDD(
+      rawFull.map { case (key, tile) =>
+        if (key.col == 0 && key.row == 0) {
+          val emptyBands = (0 until tile.bandCount).map(_ => FloatArrayTile.empty(tile.cols, tile.rows))
+          (key, MultibandTile(emptyBands))
+        } else (key, tile)
+      },
+      rawFull.metadata
+    )
 
     def mkOpts(): ZarrOptions = {
       val opts = new ZarrOptions
@@ -1192,8 +1204,9 @@ class ZarrWriterTest {
       assertTrue(objects.containsKey("test-bucket/batch_jobs/j-1/single/out.zarr/zarr.json"))
       assertTrue(objects.containsKey("test-bucket/batch_jobs/j-1/sharded/out.zarr/zarr.json"))
       assertTrue(objects.containsKey("test-bucket/batch_jobs/j-1/sharded/out.zarr/out/zarr.json"))
-      // Verify no malformed double-slash keys
+      // Verify no malformed double-slash keys and no unnecessary deleteObject calls for all-NoData chunks
       assertTrue(objects.keySet().asScala.forall(k => !k.contains("//")))
+      assertEquals(0, deleteCount.get())
 
       // Compare data read back from S3Store against local FilesystemStore
       def toDoubles(arr: ucar.ma2.Array): Array[Double] = Array.tabulate(arr.getSize.toInt)(i => arr.getDouble(i))
