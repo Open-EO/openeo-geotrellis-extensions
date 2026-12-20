@@ -1003,14 +1003,20 @@ class FileLayerProvider private(openSearch: OpenSearchClient, openSearchCollecti
     metadata: TileLayerMetadata[SpaceTimeKey],
     sources: Seq[(RasterSource, Feature)]
   ): Option[SpacePartitioner[SpaceTimeKey]] = {
+    val isSpatialOnly = datacubeParams.exists(p => p.partitionerTemporalResolution != "ByDay" && p.partitionerTemporalResolution != "ByMonth")
     val bandCount = math.max(1, openSearchLinkTitlesWithBandId.size)
     val maxKeys = (spatialBounds.maxKey.col - spatialBounds.minKey.col + 1) * (spatialBounds.maxKey.row - spatialBounds.minKey.row + 1)
     if (maxKeys > 4) {
-      DatacubeSupport.createPartitioner(datacubeParams, spaceTimeKeys, metadata, bandCount = bandCount)
+      if (isSpatialOnly) {
+        DatacubeSupport.createPartitioner(datacubeParams, spaceTimeKeys, metadata, bandCount = bandCount)
+      } else {
+        // Keep the default band count for ByDay/ByMonth so 1-band masks (e.g. SCL) keep enough partitions
+        // for Spark's defaultPartitioner to reuse their partitioner when joining with multi-band cubes.
+        DatacubeSupport.createPartitioner(datacubeParams, spaceTimeKeys, metadata)
+      }
     } else {
       //for low number of spatial keys, we can construct sparse partitioner in a cheaper way
       val keys = metadata.keysForGeometry(toPolygon(metadata.extent))
-      val isSpatialOnly = datacubeParams.exists(p => p.partitionerTemporalResolution != "ByDay" && p.partitionerTemporalResolution != "ByMonth")
       val index: PartitionerIndex[SpaceTimeKey] =
         if (isSpatialOnly) {
           val spatialKeys = keys.toArray.distinct
