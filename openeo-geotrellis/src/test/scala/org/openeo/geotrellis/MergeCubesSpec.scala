@@ -18,7 +18,7 @@ import org.junit.jupiter.params.provider.{Arguments, MethodSource, ValueSource}
 import org.openeo.geotrellis.GeneralUtils.safeConvert
 import org.openeo.geotrellis.LayerFixtures._
 import org.openeo.geotrellis.geotiff.saveRDD
-import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, OpenEORasterCube, OpenEORasterCubeMetadata, SparseSpaceTimePartitioner, SparseSpatialPartitioner, SpatialKeysProvider}
+import org.openeo.geotrelliscommon.{ByTileSpacetimePartitioner, ConfigurableSpaceTimePartitioner, OpenEORasterCube, OpenEORasterCubeMetadata, SparseSpaceOnlyPartitioner, SparseSpaceTimePartitioner, SparseSpatialPartitioner, SpatialKeysProvider}
 
 import java.nio.file.{Files, Paths}
 import java.time.ZonedDateTime
@@ -1493,6 +1493,115 @@ class MergeCubesSpec {
       // swapped: x is the spatial cube
       assertEquals(3, tile.band(0).get(0, 0))
     }
+  }
+
+  @Test def testMergeCubesByTileShiftedMergedLayoutPreservesData(): Unit = {
+    // Reproduces WorldCereal merge_cubes(S2, S1): left is a 1x1 layout (SpatialKey(0,0)) with a spatial-only
+    // partitioner carrying explicit keys, right covers a wider extent at 20m so the merged 5x5 layout shifts
+    // the ROI to SpatialKey(1,1). Unremapped partitioner keys previously dropped all tiles in outerJoin.
+    val crs = CRS.fromEpsgCode(32631)
+    val roiExtent = Extent(664200.0, 5611334.0, 664400.0, 5611534.0)
+    val dates = Seq(ZonedDateTime.parse("2020-11-01T00:00:00Z"), ZonedDateTime.parse("2020-12-01T00:00:00Z"))
+
+    val leftLayout = LayoutDefinition(Extent(663810.0, 5610650.0, 665090.0, 5611930.0), TileLayout(1, 1, 128, 128))
+    val leftBounds = KeyBounds(SpaceTimeKey(0, 0, dates.head), SpaceTimeKey(0, 0, dates.last))
+    val leftMd = TileLayerMetadata(ShortConstantNoDataCellType, leftLayout, roiExtent, crs, leftBounds)
+    val leftKeys = dates.map(d => SpaceTimeKey(0, 0, d)).toArray
+    val leftEntries = leftKeys.map(k => (k, MultibandTile(ShortArrayTile.fill(100, 128, 128))))
+
+    val rightLayout = LayoutDefinition(Extent(663800.0, 5606820.0, 668920.0, 5611940.0), TileLayout(1, 1, 256, 256))
+    val rightBounds = KeyBounds(SpaceTimeKey(0, 0, dates.head), SpaceTimeKey(0, 0, dates.last))
+    val rightMd = TileLayerMetadata(ShortConstantNoDataCellType, rightLayout, roiExtent, crs, rightBounds)
+    val rightPart = SpacePartitioner[SpaceTimeKey](rightBounds)(implicitly, implicitly, new ConfigurableSpaceTimePartitioner(7))
+    val rightCube = ContextRDD(
+      sc.parallelize(dates.map(d => (SpaceTimeKey(0, 0, d), MultibandTile(ShortArrayTile.fill(42, 256, 256)))))
+        .partitionBy(rightPart),
+      rightMd
+    )
+
+    val processes = new OpenEOProcesses()
+
+    val byTilePart = SpacePartitioner[SpaceTimeKey](leftBounds)(
+      implicitly, implicitly, new ByTileSpacetimePartitioner(Some(Array(SpatialKey(0, 0))), indexReduction = 0)
+    )
+    val sparseSpaceOnlyPart = SpacePartitioner[SpaceTimeKey](leftBounds)(
+      implicitly, implicitly, new SparseSpaceOnlyPartitioner(Array(BigInt(0)), indexReduction = 0, Some(leftKeys))
+    )
+
+    for ((label, leftPart) <- Seq("ByTileSpacetimePartitioner" -> byTilePart, "SparseSpaceOnlyPartitioner" -> sparseSpaceOnlyPart)) {
+      val leftCube = ContextRDD(sc.parallelize(leftEntries).partitionBy(leftPart), leftMd)
+      val merged = processes.mergeCubes(leftCube, rightCube, operator = null)
+      val tilesByKey = merged.collect().toMap
+
+      for (date <- dates) {
+        val shiftedKey = SpaceTimeKey(1, 1, date)
+        assertTrue(tilesByKey.contains(shiftedKey), s"$label: expected tile at shifted key $shiftedKey, got keys ${tilesByKey.keys}")
+        val tile = tilesByKey(shiftedKey)
+        assertEquals(2, tile.bandCount, s"$label: expected both left and right bands")
+        assertEquals(100, tile.band(0).get(64, 64), s"$label: left band value at $shiftedKey")
+        assertEquals(42, tile.band(1).get(64, 64), s"$label: right band value at $shiftedKey")
+      }
+    }
+  }
+
+  @Test def testMergeCubesByTilePreservesIndexReduction(): Unit = {
+    val idx1 = Seq(SpatialKey(3, 1), SpatialKey(7, 2))
+    val idx2 = Seq(SpatialKey(3, 1), SpatialKey(6, 2), SpatialKey(1, 3))
+    val sparseLayer1 = LayerFixtures.aSparseSpacetimeTileLayerRdd(idx1)
+    val sparseLayer2 = LayerFixtures.aSparseSpacetimeTileLayerRdd(idx2)
+
+    def withByTile(cube: MultibandTileLayerRDD[SpaceTimeKey], keys: Seq[SpatialKey], reduction: Int): MultibandTileLayerRDD[SpaceTimeKey] = {
+      val kb = cube.metadata.bounds
+      val part = SpacePartitioner[SpaceTimeKey](kb)(implicitly, implicitly, new ByTileSpacetimePartitioner(Some(keys.toArray), indexReduction = reduction))
+      ContextRDD(part(cube), cube.metadata)
+    }
+
+    val merged = new OpenEOProcesses().mergeCubes(withByTile(sparseLayer1, idx1, 4), withByTile(sparseLayer2, idx2, 4), operator = null)
+    val localTiles = merged.collect()
+    assertEquals((idx1 ++ idx2).toSet, localTiles.map { case (key, _) => key.spatialKey }.toSet)
+    merged.partitioner match {
+      case Some(sp: SpacePartitioner[_]) =>
+        sp.index match {
+          case byTile: ByTileSpacetimePartitioner =>
+            assertEquals(4, byTile.indexReduction)
+            assertEquals((idx1 ++ idx2).distinct.sorted.toList, byTile.theKeys.map(_.toList).getOrElse(Nil))
+          case other => fail(s"Expected ByTileSpacetimePartitioner, got $other")
+        }
+      case other => fail(s"Expected SpacePartitioner, got $other")
+    }
+  }
+
+  @Test def testMergeCubesByTileDifferentBoundsPreservesRightKeys(): Unit = {
+    val crs = CRS.fromEpsgCode(32631)
+    val date = ZonedDateTime.parse("2020-11-01T00:00:00Z")
+    val layout = LayoutDefinition(Extent(0.0, 0.0, 3 * 128 * 10.0, 3 * 128 * 10.0), TileLayout(3, 3, 128, 128))
+    val sharedIndex = new ByTileSpacetimePartitioner(None, indexReduction = 2)
+
+    val leftBounds = KeyBounds(SpaceTimeKey(0, 0, date), SpaceTimeKey(1, 1, date))
+    val leftMd = TileLayerMetadata(ShortConstantNoDataCellType, layout, layout.extent, crs, leftBounds)
+    val leftPart = SpacePartitioner[SpaceTimeKey](leftBounds)(implicitly, implicitly, sharedIndex)
+    val leftCube = ContextRDD(
+      sc.parallelize(Seq((SpaceTimeKey(0, 0, date), MultibandTile(ShortArrayTile.fill(10, 128, 128))))).partitionBy(leftPart),
+      leftMd
+    )
+
+    val rightBounds = KeyBounds(SpaceTimeKey(0, 0, date), SpaceTimeKey(2, 2, date))
+    val rightMd = TileLayerMetadata(ShortConstantNoDataCellType, layout, layout.extent, crs, rightBounds)
+    val rightPart = SpacePartitioner[SpaceTimeKey](rightBounds)(implicitly, implicitly, sharedIndex)
+    val rightCube = ContextRDD(
+      sc.parallelize(Seq(
+        (SpaceTimeKey(0, 0, date), MultibandTile(ShortArrayTile.fill(20, 128, 128))),
+        (SpaceTimeKey(2, 2, date), MultibandTile(ShortArrayTile.fill(30, 128, 128)))
+      )).partitionBy(rightPart),
+      rightMd
+    )
+
+    val merged = new OpenEOProcesses().mergeCubes(leftCube, rightCube, operator = null)
+    val tilesByKey = merged.collect().toMap
+    assertEquals(Set(SpaceTimeKey(0, 0, date), SpaceTimeKey(2, 2, date)), tilesByKey.keySet)
+    assertEquals(10, tilesByKey(SpaceTimeKey(0, 0, date)).band(0).get(0, 0))
+    assertEquals(20, tilesByKey(SpaceTimeKey(0, 0, date)).band(1).get(0, 0))
+    assertEquals(30, tilesByKey(SpaceTimeKey(2, 2, date)).band(1).get(0, 0))
   }
 
 }

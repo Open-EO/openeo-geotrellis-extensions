@@ -947,14 +947,16 @@ class OpenEOProcesses extends Serializable {
             SpacePartitioner[K](kb)(implicitly, implicitly, newIndex)
           case (ByTileSpatialPartitioner, ByTileSpatialPartitioner) =>
             leftTyped
-          case (leftIdx: ByTileSpacetimePartitioner, rightIdx: ByTileSpacetimePartitioner) if leftIdx == rightIdx =>
+          case (leftIdx: ByTileSpacetimePartitioner, rightIdx: ByTileSpacetimePartitioner)
+              if leftIdx == rightIdx && leftTyped.bounds == kb =>
             leftTyped
           case (leftIdx: ByTileSpacetimePartitioner, rightIdx: ByTileSpacetimePartitioner) =>
+            val reduction = math.min(leftIdx.indexReduction, rightIdx.indexReduction)
             val newIndex: PartitionerIndex[K] = (leftIdx.spatialKeys, rightIdx.spatialKeys) match {
               case (Some(leftKeys), Some(rightKeys)) =>
-                new ByTileSpacetimePartitioner(Some((rightKeys ++ leftKeys).distinct.sorted)).asInstanceOf[PartitionerIndex[K]]
+                new ByTileSpacetimePartitioner(Some((rightKeys ++ leftKeys).distinct.sorted), indexReduction = reduction).asInstanceOf[PartitionerIndex[K]]
               case _ =>
-                new ByTileSpacetimePartitioner().asInstanceOf[PartitionerIndex[K]]
+                new ByTileSpacetimePartitioner(indexReduction = reduction).asInstanceOf[PartitionerIndex[K]]
             }
             SpacePartitioner[K](kb)(implicitly, implicitly, newIndex)
           case (leftIdx: ConfigurableSpaceTimePartitioner, rightIdx) if leftIdx == rightIdx =>
@@ -1134,21 +1136,69 @@ class OpenEOProcesses extends Serializable {
     Some(new SparseSpaceTimePartitioner(indices,indexReduction,Some(spaceTimeKeys)))
   }
 
+  private def remapSpatialKeysToTarget(
+    keys: Array[SpatialKey],
+    dataMetadata: TileLayerMetadata[SpaceTimeKey],
+    targetMetadata: TileLayerMetadata[SpaceTimeKey]
+  ): Array[SpatialKey] = {
+    val remap = org.openeo.geotrellis.reproject.TileRDDReproject.spatialKeyRemapper(
+      dataMetadata.layout, dataMetadata.crs, targetMetadata.layout, targetMetadata.crs
+    )
+    keys.distinct.flatMap(remap).filter(k => k.col >= 0 && k.row >= 0).distinct
+  }
+
   def constructCompatibleTargetPartitioner(dataPartitioner: Option[Partitioner], partitionerTarget: Option[Partitioner], dataMetadata: TileLayerMetadata[SpaceTimeKey], targetMetadata: TileLayerMetadata[SpaceTimeKey]): Option[Partitioner] = {
     partitionerTarget match {
       case Some(targetPart: SpacePartitioner[_]) =>
         val index = targetPart.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
-        val theIndex = index match {
+        val dataIndexOpt: Option[PartitionerIndex[_]] = dataPartitioner.collect {
+          case dataPart: SpacePartitioner[_] => dataPart.index
+        }
+        val theIndex: PartitionerIndex[SpaceTimeKey] = index match {
           case partitioner: SparseSpaceTimePartitioner =>
-            dataPartitioner match {
-              case Some(dataPart: SpacePartitioner[_]) =>
-                dataPart.index match {
-                  case dataIndex: SparseSpaceTimePartitioner =>
-                    transformSparseSpaceTimePartition(dataIndex.theKeys, dataMetadata, targetMetadata, partitioner.indexReduction)
-                      .getOrElse(new ConfigurableSpaceTimePartitioner(partitioner.indexReduction))
-                  case _ => new ConfigurableSpaceTimePartitioner(partitioner.indexReduction)
-                }
+            dataIndexOpt match {
+              case Some(dataIndex: SparseSpaceTimePartitioner) =>
+                transformSparseSpaceTimePartition(dataIndex.theKeys, dataMetadata, targetMetadata, partitioner.indexReduction)
+                  .getOrElse(new ConfigurableSpaceTimePartitioner(partitioner.indexReduction))
               case _ => new ConfigurableSpaceTimePartitioner(partitioner.indexReduction)
+            }
+          case partitioner: ByTileSpacetimePartitioner if partitioner.theKeys.nonEmpty =>
+            val remappedKeys = dataIndexOpt.collect {
+              case provider: SpatialKeysProvider => provider.spatialKeys
+            }.flatten
+              .map(remapSpatialKeysToTarget(_, dataMetadata, targetMetadata))
+              .filter(_.nonEmpty)
+            remappedKeys match {
+              case Some(keys) => new ByTileSpacetimePartitioner(Some(keys), partitioner.indexReduction)
+              case None => new ByTileSpacetimePartitioner(indexReduction = partitioner.indexReduction)
+            }
+          case partitioner: SparseSpaceOnlyPartitioner =>
+            val remappedSpaceTimeKeys = dataIndexOpt.collect {
+              case dataIndex: SparseSpaceOnlyPartitioner => dataIndex.theKeys
+              case dataIndex: SparseSpaceTimePartitioner => dataIndex.theKeys
+            }.flatten.map { keys =>
+              val remappedSpatial = keys.map(_.spatialKey).distinct.map { sk =>
+                sk -> remapSpatialKeysToTarget(Array(sk), dataMetadata, targetMetadata)
+              }.toMap
+              keys.flatMap(k => remappedSpatial(k.spatialKey).map(SpaceTimeKey(_, k.time))).distinct
+            }.filter(_.nonEmpty)
+            remappedSpaceTimeKeys match {
+              case Some(keys) =>
+                val indices = keys.map(SparseSpaceOnlyPartitioner.toIndex(_, partitioner.indexReduction)).distinct.sorted
+                new SparseSpaceOnlyPartitioner(indices, partitioner.indexReduction, Some(keys))
+              case None =>
+                val remappedSpatialKeys = dataIndexOpt.collect {
+                  case provider: SpatialKeysProvider => provider.spatialKeys
+                }.flatten
+                  .map(remapSpatialKeysToTarget(_, dataMetadata, targetMetadata))
+                  .filter(_.nonEmpty)
+                remappedSpatialKeys match {
+                  case Some(keys) =>
+                    val indices = keys.map(SparseSpaceOnlyPartitioner.toIndex(_, partitioner.indexReduction)).distinct.sorted
+                    new SparseSpaceOnlyPartitioner(indices, partitioner.indexReduction, None)
+                  case None =>
+                    new ByTileSpacetimePartitioner(indexReduction = partitioner.indexReduction)
+                }
             }
           case _ =>
             index
