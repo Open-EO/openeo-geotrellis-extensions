@@ -114,6 +114,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val expectedPaths = util.Arrays.asList(s"$targetDir/prefixTest_0.nc", s"$targetDir/prefixTest_1.nc")
 
     assertEquals(expectedPaths, sampleFilenames)
+    assertEquals(Seq("prefixTest_0", "prefixTest_1"), items.asScala.map(_.id).toSeq)
 
     // note: tests first geometry only
     val bandName = "TOC-B04_10M"
@@ -597,6 +598,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val expectedPaths = util.Collections.singletonList("/tmp/stitched.nc")
 
     assertEquals(expectedPaths, sampleFilenames)
+    assertEquals("stitched.nc", items.get(0).id)
     val ds = NetcdfDatasets.openDataset("/tmp/stitched.nc", true, null)
     val b04 = ds.findVariable("TOC-B04_10M")
 

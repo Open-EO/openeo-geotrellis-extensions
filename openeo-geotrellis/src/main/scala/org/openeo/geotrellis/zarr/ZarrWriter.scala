@@ -11,6 +11,7 @@ import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType,
 import geotrellis.spark._
 import geotrellis.store.s3.AmazonS3URI
 import geotrellis.vector.{Extent, ProjectedExtent}
+import org.apache.commons.io.FilenameUtils
 import org.apache.spark.HashPartitioner
 import org.apache.spark.rdd.RDD
 import org.apache.spark.storage.StorageLevel
@@ -25,7 +26,7 @@ import software.amazon.awssdk.services.s3.S3Client
 
 import java.nio.ByteBuffer
 import java.time.{Instant, ZoneOffset, ZonedDateTime}
-import java.util.{Collections, UUID}
+import java.util.Collections
 import scala.reflect.ClassTag
 
 private[zarr] final case class TileSlice(
@@ -115,7 +116,7 @@ object ZarrWriter {
           (formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(timeValues.keys.min), ZoneOffset.UTC)),
             formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(timeValues.keys.max), ZoneOffset.UTC)))
         } else (zarrOptions.startDatetime, zarrOptions.endDatetime)
-      Item(id = UUID.randomUUID().toString, datetime = null,
+      Item(id = FilenameUtils.getName(path.stripSuffix("/")), datetime = null,
         projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(croppedExtent, metadata.crs), metadata.crs),
         // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
         assets = Collections.singletonMap("openEO", Asset(normalizeStorePath(path), cellType, MediaType.Zarr)),

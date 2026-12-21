@@ -10,6 +10,7 @@ import geotrellis.spark.store.hadoop.KeyPartitioner
 import geotrellis.store.s3.AmazonS3URI
 import geotrellis.util._
 import geotrellis.vector._
+import org.apache.commons.io.FilenameUtils
 import org.apache.spark.broadcast.Broadcast
 import org.apache.spark.rdd.RDD
 import org.apache.spark.storage.StorageLevel
@@ -32,7 +33,7 @@ import java.nio.file.{Files, Path, Paths}
 import java.time.format.DateTimeFormatter
 import java.time.{Duration, ZoneOffset, ZonedDateTime}
 import java.util
-import java.util.{ArrayList, Collections, UUID}
+import java.util.{ArrayList, Collections}
 import scala.annotation.nowarn
 import scala.jdk.CollectionConverters._
 import scala.language.postfixOps
@@ -288,7 +289,7 @@ object NetCDFRDDWriter {
       else temporalExtent.getOrElse((null, null))
     val asset = Asset(finalPath, cellType, MediaType.NetCDF, resolvedBandNames, bandsStatsisticsMap,
       shape = Array(gridBounds.height, gridBounds.width))
-    val item = Item(id = UUID.randomUUID().toString, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
+    val item = Item(id = FilenameUtils.getName(path), projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
       assets = Collections.singletonMap("openEO", asset),
       startDatetime = startDatetime, endDatetime = endDatetime)
 
@@ -425,7 +426,7 @@ object NetCDFRDDWriter {
           Array(rasters.head.rows, rasters.head.cols))
         val (_, _, firstExtent) = tiles.head
         val croppedBbox = fixBboxLargerThanWorld(firstExtent, crs)
-        Item(id = UUID.randomUUID().toString, datetime = null , projectedExtent = ProjectedExtent(croppedBbox, crs),
+        Item(id = getSampleItemId(name, outputAsPath, filenamePrefix), datetime = null , projectedExtent = ProjectedExtent(croppedBbox, crs),
           assets = Collections.singletonMap("openEO", asset),
           startDatetime = formatDate(dates.head), endDatetime = formatDate(dates.last))
       }.collect()
@@ -523,7 +524,7 @@ object NetCDFRDDWriter {
         val asset = Asset(assetPath, cellType, MediaType.NetCDF, resolvedBandNames, bandStatistics,
           Array(rasters.head.rows, rasters.head.cols))
         val bbox = fixBboxLargerThanWorld(extent.extent, crs)
-        Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(bbox, crs),
+        Item(id = getSampleItemId(name, outputAsPath, filenamePrefix), datetime = null, projectedExtent = ProjectedExtent(bbox, crs),
           assets = Collections.singletonMap("openEO", asset),
           startDatetime = temporalExtent.map(_._1).orNull, endDatetime = temporalExtent.map(_._2).orNull)
       }.collect()
@@ -541,6 +542,12 @@ object NetCDFRDDWriter {
       outputAsPath.toString
     }
   }
+
+  private def getSampleItemId(sampleName: String, samplePath: Path, filenamePrefix: Option[String]): String =
+    filenamePrefix match {
+      case Some(prefix) => s"${prefix}_$sampleName"
+      case None => FilenameUtils.getName(samplePath.toString)
+    }
 
   private def getSamplePath(sampleName: String, outputDirectory: String, filenamePrefix: Option[String]) = {
     val filename = s"${filenamePrefix.getOrElse("openEO")}_${sampleName}.nc"

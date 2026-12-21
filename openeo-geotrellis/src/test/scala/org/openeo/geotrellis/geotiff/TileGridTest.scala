@@ -277,6 +277,9 @@ class TileGridTest {
     )
 
     Assertions.assertEquals(expectedTiles, tiles.asScala.map { case item => (item.assets.values().iterator().next().href, item.datetime) }.toSet.asInstanceOf[Set[(String, String)]])
+    Assertions.assertEquals(
+      Set("openEO_2020-04-05Z_31UDS_3_4", "openEO_2020-04-05Z_31UDS_2_4", "openEO_2020-04-05Z_31UDS_3_5", "openEO_2020-04-05Z_31UDS_2_5"),
+      tiles.asScala.map(_.id).toSet)
 
     for (path <- expectedTiles) {
       val tile = GeoTiff.readMultiband(path._1)
