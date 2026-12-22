@@ -112,6 +112,14 @@ object CroptypeInference {
     val croplandClassSet = scalaContext.getOrElse("cropland_class_indices", util.Arrays.asList(0, 1)).asInstanceOf[java.util.List[Int]].asScala.toSet
     val maskCropland = scalaContext.getOrElse("mask_cropland", true).asInstanceOf[Boolean]
     val batchSize = scalaContext.getOrElse("batch_size", 22 * 22).asInstanceOf[Int]
+    val defaultSessionSettings = OnnxInferenceUtils.OnnxSessionSettings()
+    val onnxSessionSettings = OnnxInferenceUtils.OnnxSessionSettings(
+      executionMode = scalaContext.get("onnx_execution_mode")
+        .map(m => OnnxInferenceUtils.parseExecutionMode(m.asInstanceOf[String]))
+        .getOrElse(defaultSessionSettings.executionMode),
+      interOpNumThreads = scalaContext.getOrElse("onnx_inter_op_num_threads", defaultSessionSettings.interOpNumThreads).asInstanceOf[Int],
+      intraOpNumThreads = scalaContext.getOrElse("onnx_intra_op_num_threads", defaultSessionSettings.intraOpNumThreads).asInstanceOf[Int]
+    )
     // Majority-vote postprocessing (see MajorityVote), enabled by default on both the
     // cropland and croptype classification labels, matching the python reference.
     val majorityVoteEnabled = scalaContext.getOrElse("majority_vote", true).asInstanceOf[Boolean]
@@ -168,6 +176,7 @@ object CroptypeInference {
           maskCropland = maskCropland,
           croplandClassSet = croplandClassSet,
           batchSize = batchSize,
+          onnxSessionSettings = onnxSessionSettings,
           inputBandIndices = inputBandIndicesBC.value,
           majorityVoteEnabled = majorityVoteEnabledBC.value,
           majorityVoteKernelSize = majorityVoteKernelSizeBC.value,
@@ -222,6 +231,7 @@ object CroptypeInference {
     maskCropland:        Boolean,
     croplandClassSet:    Set[Int],
     batchSize:           Int,
+    onnxSessionSettings: OnnxInferenceUtils.OnnxSessionSettings,
     inputBandIndices:    InputBandIndices,
     majorityVoteEnabled:    Boolean,
     majorityVoteKernelSize: Int,
@@ -294,7 +304,7 @@ object CroptypeInference {
       return None
     }
 
-    val session    = OnnxInferenceUtils.getOrCreateSession(onnxModelPath)
+    val session    = OnnxInferenceUtils.getOrCreateSession(onnxModelPath, onnxSessionSettings)
     val env        = OrtEnvironment.getEnvironment()
     val hasLatLons = OnnxInferenceUtils.hasLatLonsInput(session)
 

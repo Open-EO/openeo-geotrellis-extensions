@@ -20,8 +20,26 @@ object OnnxInferenceUtils {
   val ubyteCellType = UByteCellType
   val ubyteWithNodataCellType = UByteUserDefinedNoDataCellType(255.byteValue)
 
+  /** ONNX Runtime threading settings for a session; also part of the session cache key. */
+  case class OnnxSessionSettings(
+    executionMode:      ExecutionMode = ExecutionMode.PARALLEL,
+    interOpNumThreads:  Int           = 3,
+    intraOpNumThreads:  Int           = 1
+  ) {
+    require(interOpNumThreads >= 0, s"onnx_inter_op_num_threads must be >= 0, got $interOpNumThreads")
+    require(intraOpNumThreads >= 0, s"onnx_intra_op_num_threads must be >= 0, got $intraOpNumThreads")
+  }
+
+  /** Parses "parallel" or "sequential" (case-insensitive). */
+  def parseExecutionMode(mode: String): ExecutionMode = mode.toLowerCase match {
+    case "parallel"   => ExecutionMode.PARALLEL
+    case "sequential" => ExecutionMode.SEQUENTIAL
+    case other => throw new IllegalArgumentException(
+      s"Unsupported onnx_execution_mode '$other', expected 'parallel' or 'sequential'")
+  }
+
   val sessionCache =
-    new java.util.concurrent.ConcurrentHashMap[String, OrtSession]()
+    new java.util.concurrent.ConcurrentHashMap[(String, OnnxSessionSettings), OrtSession]()
 
   Runtime.getRuntime.addShutdownHook(new Thread(() =>
     sessionCache.values().forEach(s => scala.util.Try(s.close()))
@@ -54,19 +72,20 @@ object OnnxInferenceUtils {
     best
   }
 
-  def getOrCreateSession(modelPath: String): OrtSession = {
-    sessionCache.computeIfAbsent(modelPath, mp => {
+  def getOrCreateSession(modelPath: String, settings: OnnxSessionSettings = OnnxSessionSettings()): OrtSession = {
+    sessionCache.computeIfAbsent((modelPath, settings), key => {
+      val (mp, s) = key
       val bytes   = loadModelBytes(mp)
       val env     = OrtEnvironment.getEnvironment()
       val options = new OrtSession.SessionOptions()
       options.setCPUArenaAllocator(true)
-      options.setInterOpNumThreads(3)
-      options.setIntraOpNumThreads(1)
-      options.setExecutionMode(ExecutionMode.PARALLEL)
+      options.setInterOpNumThreads(s.interOpNumThreads)
+      options.setIntraOpNumThreads(s.intraOpNumThreads)
+      options.setExecutionMode(s.executionMode)
       val session = env.createSession(bytes, options)
       // Log input/output names once per model, right after the session is created (and cached).
       logger.info(
-        s"CroptypeInference: loaded ONNX model '$mp' with inputs=[${session.getInputNames.asScala.mkString(", ")}], " +
+        s"CroptypeInference: loaded ONNX model '$mp' with $s, inputs=[${session.getInputNames.asScala.mkString(", ")}], " +
           s"outputs=[${session.getOutputNames.asScala.mkString(", ")}]"
       )
       session
