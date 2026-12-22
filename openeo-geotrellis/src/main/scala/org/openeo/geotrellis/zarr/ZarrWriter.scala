@@ -116,7 +116,7 @@ object ZarrWriter {
           (formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(timeValues.keys.min), ZoneOffset.UTC)),
             formatDate(ZonedDateTime.ofInstant(Instant.ofEpochMilli(timeValues.keys.max), ZoneOffset.UTC)))
         } else (zarrOptions.startDatetime, zarrOptions.endDatetime)
-      Item(id = FilenameUtils.getName(path.stripSuffix("/")), datetime = null,
+      Item(id = FilenameUtils.getBaseName(path.stripSuffix("/")), datetime = null,
         projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(croppedExtent, metadata.crs), metadata.crs),
         // TODO: zipping (if requested) is done by the caller, which then has to update this asset's href and type.
         assets = Collections.singletonMap("openEO", Asset(normalizeStorePath(path), cellType, MediaType.Zarr)),

@@ -289,7 +289,7 @@ object NetCDFRDDWriter {
       else temporalExtent.getOrElse((null, null))
     val asset = Asset(finalPath, cellType, MediaType.NetCDF, resolvedBandNames, bandsStatsisticsMap,
       shape = Array(gridBounds.height, gridBounds.width))
-    val item = Item(id = FilenameUtils.getName(path), projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
+    val item = Item(id = FilenameUtils.getBaseName(path), projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
       assets = Collections.singletonMap("openEO", asset),
       startDatetime = startDatetime, endDatetime = endDatetime)
 
@@ -546,7 +546,7 @@ object NetCDFRDDWriter {
   private def getSampleItemId(sampleName: String, samplePath: Path, filenamePrefix: Option[String]): String =
     filenamePrefix match {
       case Some(prefix) => s"${prefix}_$sampleName"
-      case None => FilenameUtils.getName(samplePath.toString)
+      case None => FilenameUtils.getBaseName(samplePath.toString)
     }
 
   private def getSamplePath(sampleName: String, outputDirectory: String, filenamePrefix: Option[String]) = {

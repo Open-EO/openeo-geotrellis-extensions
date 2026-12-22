@@ -598,7 +598,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val expectedPaths = util.Collections.singletonList("/tmp/stitched.nc")
 
     assertEquals(expectedPaths, sampleFilenames)
-    assertEquals("stitched.nc", items.get(0).id)
+    assertEquals("stitched", items.get(0).id)
     val ds = NetcdfDatasets.openDataset("/tmp/stitched.nc", true, null)
     val b04 = ds.findVariable("TOC-B04_10M")
 

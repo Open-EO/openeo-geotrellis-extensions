@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - dropped the `jzarr` dependency; the store is now written with `dev.zarr:zarr-java`.
   - chunks that only contain the fill value are not written.
   - data arrays carry a `_FillValue` attribute when the cell type defines no-data.
-- `save_result`: STAC items returned by the GTiff, netCDF, PNG and Zarr writers get a deterministic ID instead of a random UUID: the filename prefix plus a date, tile ID or sample name if needed (e.g. `openEO_2023-01-01Z`), or the file name (e.g. `out.png`) if there is no prefix (Open-EO/openeo-geopyspark-driver#1259).
+- `save_result`: STAC items returned by the GTiff, netCDF, PNG and Zarr writers get a deterministic ID instead of a random UUID: the filename prefix plus a date, tile ID or sample name if needed (e.g. `openEO_2023-01-01Z`), or the file name without extension (e.g. `out` for `out.png`) if there is no prefix (Open-EO/openeo-geopyspark-driver#1259).
 
 ### Fixed
 

@@ -83,7 +83,7 @@ package object png {
     val finalPath = saveStitchedInternal(srdd, path, cropBounds, options)
     val extent = Option(cropBounds).flatMap(_.intersection(srdd.metadata.extent)).getOrElse(srdd.metadata.extent)
     val asset = Asset(finalPath, PngCellType, MediaType.Png)
-    Item(id = FilenameUtils.getName(finalPath), datetime = null,
+    Item(id = FilenameUtils.getBaseName(finalPath), datetime = null,
       projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(extent, srdd.metadata.crs), srdd.metadata.crs),
       assets = Collections.singletonMap("openEO", asset),
       startDatetime = Option(options).map(_.startDatetime).orNull, endDatetime = Option(options).map(_.endDatetime).orNull)

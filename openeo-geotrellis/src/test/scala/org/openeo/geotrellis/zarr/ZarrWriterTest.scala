@@ -443,7 +443,7 @@ class ZarrWriterTest {
     assertEquals(java.util.Collections.singleton("openEO"), item.assets.keySet)
     assertEquals(filename, item.assets.values.iterator.next.href)
     assertEquals("application/vnd+zarr", item.assets.values.iterator.next.mediaType)
-    assertEquals("itemOut.zarr", item.id)
+    assertEquals("itemOut", item.id)
   }
 
   @Test
