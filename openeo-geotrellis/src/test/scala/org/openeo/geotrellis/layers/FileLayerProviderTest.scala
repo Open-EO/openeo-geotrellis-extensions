@@ -1381,22 +1381,22 @@ class FileLayerProviderTest extends RasterMatchers {
       java.util.Arrays.asList("IMG_DATA_Band_SCL_20m_Tile1_Data"),
     )
 
-    val layer_collected = layer.collect()
-    assertTrue(layer_collected.nonEmpty)
-    var found10 = false // SCL value for 'snow or ice'
-    for {
-      (_, multiBandTile) <- layer_collected
-      tile <- multiBandTile.bands
-    } {
-      assertTrue(!tile.isNoDataTile)
-      val values = tile.toArrayDouble()
-      if (values.contains(10.0)) {
-        found10 = true
-      }
+    // Reuse the reprojected tiles for the checks and GeoTIFF export.
+    layer.cache()
+    try {
+      val checks = layer.values.map { tile =>
+        val bands = tile.bands
+        val hasData = bands.forall(band => !band.isNoDataTile)
+        val hasSnow = bands.exists(_.toArrayDouble().contains(10.0))
+        (hasData, hasSnow)
+      }.collect()
+      assertTrue(checks.nonEmpty)
+      assertTrue(checks.forall(_._1), "Every band should contain data")
+      assertTrue(checks.exists(_._2), "Expected SCL value 10 (snow or ice)")
+      layer.toSpatial().writeGeoTiff(outDir + "/" + uniqueName + ".tiff")
+    } finally {
+      layer.unpersist()
     }
-    assertTrue(found10)
-    val cubeSpatial = layer.toSpatial()
-    cubeSpatial.writeGeoTiff(outDir + "/" + uniqueName + ".tiff")
   }
 
   @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasGdalInstalled")
@@ -1631,30 +1631,30 @@ class FileLayerProviderTest extends RasterMatchers {
 
     val (datacubeParams, result) = keysForLargeArea()
 
-    val allTiles = result._1.collect()
-    // listener events are delivered asynchronously: make sure the last job end has been counted
-    SparkTestHelper.waitUntilListenerBusEmpty(sc)
-    sc.removeSparkListener(listener)
-    print(allTiles)
-    val ids: immutable.Seq[String] = allTiles.map { case (_, Feature(_, (_, feature))) => feature.id }.toList.distinct
+    val tileIds = result._1.mapValues { case Feature(_, (_, feature)) => feature.id }.cache()
+    val index = try {
+      val ids = tileIds.values.collect()
+      SparkTestHelper.waitUntilListenerBusEmpty(sc)
 
-    val partitioner = DatacubeSupport.createPartitioner(Some(datacubeParams), result._1.keys, result._2)
-    println(partitioner)
-    val index = partitioner.get.index
-    println(index)
+      assertEquals(128, result._2.tileLayout.tileCols)
+      // The overlap filter has removed the other potential sources.
+      assertEquals(229, ids.distinct.length)
+      assertTrue(Seq(3, 4, 5).contains(listener.getJobsCompleted))
+      assertTrue(listener.getStagesCompleted <= 9)
+      assertTrue(listener.getTasksCompleted >= 90) // Range to make test less flaky
+      assertTrue(listener.getTasksCompleted <= 200)
+      assertTrue(ids.length >= 2384 - 0.1)
+      assertTrue(ids.length <= 7193 + 0.1)
+
+      DatacubeSupport.createPartitioner(Some(datacubeParams), tileIds.keys, result._2).get.index
+    } finally {
+      sc.removeSparkListener(listener)
+      sc.removeSparkListener(ProgressListener)
+      tileIds.unpersist()
+    }
 
     assertTrue(index.isInstanceOf[SparseSpaceTimePartitioner])
     assertTrue(index.asInstanceOf[SparseSpaceTimePartitioner].theKeys.isDefined)
-    assertEquals(128, result._2.tileLayout.tileCols)
-    //overlap filter has removed the other potential sources
-    assertEquals(229, ids.size)
-
-    assertTrue(Seq(3, 4, 5).contains(listener.getJobsCompleted))
-    assertTrue(listener.getStagesCompleted <= 9)
-    assertTrue(listener.getTasksCompleted >= 90) // Range to make test less flaky
-    assertTrue(listener.getTasksCompleted <= 200)
-    assertTrue(allTiles.length >= 2384 - 0.1)
-    assertTrue(allTiles.length <= 7193 + 0.1)
   }
 
   @Test
