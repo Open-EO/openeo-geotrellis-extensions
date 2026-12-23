@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Raster reprojection skips per-row polygon intersections for fully covered tiles and avoids computing the target cell size for point sampling.
 - `load_collection` and `load_stac` keep input-product provenance out of raster-source shuffle records, reducing metadata memory and shuffle sizes for large multi-band jobs.
 - `load_collection`: bound spatial-only partition sizes by temporal depth to avoid out-of-memory failures and extra driver collection when partitioning for temporal processing ([#1081](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/1081)).
 - save_result zarr: `ZarrWriter` now writes Zarr v3 instead of v2 ([#932](https://github.com/Open-EO/openeo-geotrellis-extensions/issues/932)):

@@ -102,8 +102,23 @@ object RasterRegionReproject {
       (locations, result)
     }
 
-    { i: Int =>
-      if (i >= 0 && i < destRasterExtent.rows) {
+    def transformRow(i: Int, columns: Array[Int], xs: Array[Double]): (Array[Int], Array[Double], Array[Double]) = {
+      val ys = Array.fill(xs.length)(destRasterExtent.gridRowToMap(i))
+      val xres = new Array[Double](xs.length)
+      val yres = new Array[Double](xs.length)
+      if (xs.nonEmpty) rowTransform(xs, ys, xres, yres)
+      (columns, xres, yres)
+    }
+
+    // Interior tiles have the same unclipped scanline on every row. Check the
+    // polygon itself, since its envelope alone cannot rule out holes or concavities.
+    val bounds = destRegion.getEnvelopeInternal
+    if (destRasterExtent.cols > 1 && destRegion.covers(extent.toPolygon())) {
+      val (columns, xs) = scanlineCols(destRasterExtent.gridColToMap(0), destRasterExtent.gridColToMap(destRasterExtent.cols - 1))
+      i => transformRow(i, columns, xs)
+    } else { i: Int =>
+      val y = destRasterExtent.gridRowToMap(i)
+      if (i >= 0 && i < destRasterExtent.rows && y >= bounds.getMinY && y <= bounds.getMaxY) {
         val scanline = LineString(destRasterExtent.gridToMap(0, i), destRasterExtent.gridToMap(destRasterExtent.cols - 1, i))
         val chunks: Array[_ <: Geometry] = (scanline & destRegion).toGeometry() match {
           case None => Array.empty[Geometry]
@@ -119,15 +134,8 @@ object RasterRegionReproject {
         (for (chunk <- chunks) yield {
           chunk match {
             case l: LineString =>
-              val (pxarr, xarr) = scanlineCols(l.getStartPoint.x, l.getEndPoint.x)
-              val yarr = Array.fill[Double](xarr.size)(destRasterExtent.gridRowToMap(i))
-              val xres = Array.ofDim[Double](xarr.size)
-              val yres = Array.ofDim[Double](xarr.size)
-
-              if (xarr.size > 0)
-                rowTransform(xarr, yarr, xres, yres)
-
-              (pxarr, xres, yres)
+              val (columns, xs) = scanlineCols(l.getStartPoint.x, l.getEndPoint.x)
+              transformRow(i, columns, xs)
             case p: Point =>
               val (x, y) = toSrcCrs(p.x, p.y)
               (Array(destRasterExtent.mapXToGrid(p.x)), Array(x), Array(y))
@@ -255,21 +263,19 @@ object RasterRegionReproject {
     ): Unit = {
       val trans = Proj4Transform(dest, src)
       val rowcoords = rowCoords(region, rasterExtent, trans, errorThreshold)
-      val resampler: Array[Resample] = Array.ofDim[Resample](raster.tile.bandCount)
-
-      val targetCellSizeInSrcCRS =
-        try{
-          rasterExtent.reproject(dest,src).cellSize
-        }catch {
-          case e:Exception => //reprojection errors happen when going outside valid area of projection, need a better fix here
-            raster.rasterExtent.cellSize
-        }
-      for (b <- 0 until raster.tile.bandCount) {
-        val band: Tile = raster.tile.bands(b)
-        resampler(b) = Resample(resampleMethod, band, raster.extent, targetCellSizeInSrcCRS)
+      val resampler = resampleMethod match {
+        case method: PointResampleMethod =>
+          Array.tabulate(buffer.length)(b => Resample(method, raster.tile.band(b), raster.extent))
+        case method: AggregateResampleMethod =>
+          // Only aggregate kernels need the target cell size in the source CRS.
+          val targetCellSizeInSrcCRS =
+            try rasterExtent.reproject(dest, src).cellSize
+            catch {
+              // Reprojection can fail outside the valid area of the projection.
+              case _: Exception => raster.rasterExtent.cellSize
+            }
+          Array.tabulate(buffer.length)(b => Resample(method, raster.tile.band(b), raster.extent, targetCellSizeInSrcCRS))
       }
-
-
 
       if (raster.cellType.isFloatingPoint) {
         cfor(0)(_ < rasterExtent.rows, _ + 1){ i =>

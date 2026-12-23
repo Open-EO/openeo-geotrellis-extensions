@@ -1,5 +1,6 @@
 package org.openeo.geotrellissentinelhub
 
+import com.github.benmanes.caffeine.cache.Ticker
 import com.github.blemale.scaffeine.{Cache, Scaffeine}
 import io.circe.generic.auto._
 import org.apache.commons.math3.random.RandomDataGenerator
@@ -118,7 +119,9 @@ class MemoizedAuthApiAccessTokenAuthorizer(clientId: String, clientSecret: Strin
   }
 }
 
-object AccessTokenCache {
+object AccessTokenCache extends AccessTokenCache(Ticker.systemTicker())
+
+private[geotrellissentinelhub] class AccessTokenCache(ticker: Ticker) {
   private val logger = LoggerFactory.getLogger(getClass)
   private val rnd = new RandomDataGenerator
 
@@ -134,6 +137,7 @@ object AccessTokenCache {
 
   private val cache: Cache[(String, String), AuthResponse] = {
     Scaffeine()
+      .ticker(ticker)
       .expireAfter[(String, String), AuthResponse](
         create = { case (_, authResponse) => expiresIn(authResponse) },
         update = { case (_, authResponse, _) => expiresIn(authResponse) },

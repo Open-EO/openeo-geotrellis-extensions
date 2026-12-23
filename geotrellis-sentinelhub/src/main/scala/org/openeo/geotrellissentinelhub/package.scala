@@ -16,7 +16,7 @@ import software.amazon.awssdk.services.s3.model.{GetObjectRequest, GetObjectResp
 import java.io.FileOutputStream
 import java.net.SocketTimeoutException
 import java.nio.file.Path
-import java.time.temporal.ChronoUnit.SECONDS
+import java.time.temporal.ChronoUnit
 import java.time.{Instant, ZoneOffset, ZonedDateTime}
 import java.util
 import java.util.Collections
@@ -24,7 +24,10 @@ import scala.jdk.CollectionConverters._
 import scala.compat.java8.FunctionConverters._
 
 package object geotrellissentinelhub {
-  def withRetries[R](context: String)(fn: => R)(implicit logger: Logger): R = {
+  def withRetries[R](context: String)(fn: => R)(implicit logger: Logger): R =
+    withRetries(context, ChronoUnit.SECONDS)(fn)
+
+  private[geotrellissentinelhub] def withRetries[R](context: String, backoffUnit: ChronoUnit)(fn: => R)(implicit logger: Logger): R = {
     val retryPolicy = {
       val retryable: Throwable => Boolean = {
         // exceptions like ClassCastException, MatchError etc. thrown from this predicate are swallowed by Failsafe :/
@@ -40,7 +43,7 @@ package object geotrellissentinelhub {
 
       new RetryPolicy[R]
         .handleIf(retryable.asJava)
-        .withBackoff(1, 1000, SECONDS) // should not reach maxDelay because of maxAttempts 5
+        .withBackoff(1, 1000, backoffUnit) // should not reach maxDelay because of maxAttempts 5
         .withJitter(0.5)
         .withMaxAttempts(5)
         .onFailedAttempt((attempt: ExecutionAttemptedEvent[R]) => {
