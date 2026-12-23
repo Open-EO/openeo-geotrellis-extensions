@@ -120,202 +120,212 @@ object NetCDFRDDWriter {
 
     val rasterExtent = RasterExtent(extent = extent, cellSize = preProcessedRdd.metadata.cellSize)
 
-    val cachedRDD: RDD[(K, MultibandTile)] = cacheAndRepartition(preProcessedRdd)
+    val (cachedRDD, cachedRDDsToUnpersist) = cacheAndRepartition(preProcessedRdd)
 
-    val temporalResolution = if (cachedRDD.keys.filter({
-      case key: SpaceTimeKey =>
-        // true if not exactly n days:
-        Duration.between(fixedTimeOffset, key.time).getSeconds % secondsPerDay != 0
-      case _ =>
-        false
-    }).isEmpty()) TemporalResolution.days else TemporalResolution.seconds
-
-    val dates =
-      cachedRDD.keys.flatMap {
+    try {
+      val temporalResolution = if (cachedRDD.keys.filter({
         case key: SpaceTimeKey =>
-          val duration = Duration.between(fixedTimeOffset, key.time)
-          Some((temporalResolution match {
-            case TemporalResolution.days => duration.toDays
-            case TemporalResolution.seconds => duration.getSeconds
-          }).toInt)
+          // true if not exactly n days:
+          Duration.between(fixedTimeOffset, key.time).getSeconds % secondsPerDay != 0
         case _ =>
-          None
-      }.distinct().collect().sorted.toList
+          false
+      }).isEmpty()) TemporalResolution.days else TemporalResolution.seconds
+
+      val dates =
+        cachedRDD.keys.flatMap {
+          case key: SpaceTimeKey =>
+            val duration = Duration.between(fixedTimeOffset, key.time)
+            Some((temporalResolution match {
+              case TemporalResolution.days => duration.toDays
+              case TemporalResolution.seconds => duration.getSeconds
+            }).toInt)
+          case _ =>
+            None
+        }.distinct().collect().sorted.toList
 
 
-    val forceTempFile = !rdd.context.getConf.get("spark.kubernetes.namespace", "nothing").equals("nothing")
-    val intermediatePath =
-      if (path.startsWith("s3:/") || forceTempFile) {
-        Files.createTempFile(null, null).toString
-      }else{
-        path
-      }
-    val bandStatistics = collection.mutable.Map[String,(Double,Double,Double,Double,Int,Int)]() // min, max, sum, sum of the power, valid data count, total data count
-    var netcdfFile: NetcdfFileWriter = null
-    val cellType = {
-      val unionCellType = cachedRDD.map(_._2.cellType).fold(BitCellType)((x,y)=> {
-        // check https://github.com/locationtech/geotrellis/issues/3597 for fixed geotrellis union
-        cellTypeUnion(x,y)
-      })
-
-      safeBitCellType(unionCellType)
-    }
-
-    val (netcdfType: DataType, nodata: Option[Number]) = netCdfDataType(cellType)
-
-    val timeDimName = if (dimensionNames != null) dimensionNames.getOrDefault(TIME, TIME) else TIME
-    val reservedNames = if (dates.nonEmpty) Set(X, Y, timeDimName, "crs") else Set(X, Y, "crs")
-    var resolvedBandNames: Seq[String] = resolveBandVariableNames(bandNames.asScala.toSeq, reservedNames)
-
-    for(tuple <- cachedRDD.toLocalIterator){
-
-      val timeDimIndex =
-        if(dates.nonEmpty){
-          val duration = Duration.between(fixedTimeOffset, tuple._1.asInstanceOf[SpaceTimeKey].time)
-          val timeOffset = (temporalResolution match {
-            case TemporalResolution.days => duration.toDays
-            case TemporalResolution.seconds => duration.getSeconds
-          }).toInt
-          dates.indexOf(timeOffset)
+      val forceTempFile = !rdd.context.getConf.get("spark.kubernetes.namespace", "nothing").equals("nothing")
+      val intermediatePath =
+        if (path.startsWith("s3:/") || forceTempFile) {
+          Files.createTempFile(null, null).toString
         }else{
-          -1
+          path
         }
+      val bandStatistics = collection.mutable.Map[String,(Double,Double,Double,Double,Int,Int)]() // min, max, sum, sum of the power, valid data count, total data count
+      var netcdfFile: NetcdfFileWriter = null
+      val cellType = {
+        val unionCellType = cachedRDD.map(_._2.cellType).fold(BitCellType)((x,y)=> {
+          // check https://github.com/locationtech/geotrellis/issues/3597 for fixed geotrellis union
+          cellTypeUnion(x,y)
+        })
 
-
-      val multibandTile = tuple._2
-
-      val actualBandNames: util.List[String] =
-      if(bandNames.size() < multibandTile.bandCount){
-        logger.error(s"Your cube metadata has these band names ${bandNames.toArray.mkString(",")} but we got data from your cube with more bands: ${multibandTile.bandCount}. You can fix band metadata using rename_labels.")
-        val unknowns: util.List[String] = (bandNames.size() until multibandTile.bandCount toList).map(i => f"unkown_band_$i").asJava
-        bandNames.addAll(unknowns)
-        bandNames
-      }else if(bandNames.size() < multibandTile.bandCount){
-        logger.error(s"Your cube metadata has these band names ${bandNames.toArray.mkString(",")} but we got data from your cube with fewer bands: ${multibandTile.bandCount}. You can fix band metadata using rename_labels.")
-        bandNames.subList(0,multibandTile.bandCount)
-      }else{
-        bandNames
+        safeBitCellType(unionCellType)
       }
 
+      val (netcdfType: DataType, nodata: Option[Number]) = netCdfDataType(cellType)
 
-      if(netcdfFile == null){
-        resolvedBandNames = resolveBandVariableNames(actualBandNames.asScala.toSeq, reservedNames)
-        netcdfFile = setupNetCDF(intermediatePath, rasterExtent, null, actualBandNames, preProcessedRdd.metadata.crs, netcdfType, nodata, dimensionNames, temporalResolution, attributes, bandsMetadata, zLevel, writeTimeDimension = dates.nonEmpty)
-      }
+      val timeDimName = if (dimensionNames != null) dimensionNames.getOrDefault(TIME, TIME) else TIME
+      val reservedNames = if (dates.nonEmpty) Set(X, Y, timeDimName, "crs") else Set(X, Y, "crs")
+      var resolvedBandNames: Seq[String] = resolveBandVariableNames(bandNames.asScala.toSeq, reservedNames)
 
+      for(tuple <- cachedRDD.toLocalIterator){
 
-      for (bandIndex <- actualBandNames.asScala.indices) {
-
-        if(bandIndex < multibandTile.bandCount){
-          //gridBoundsFor considers the south/east border as _exclusive_ which means a row of pixels can get dropped
-          val gridExtent = rasterExtent.gridBoundsFor(tuple._1.getComponent[SpatialKey].extent(preProcessedRdd.metadata))
-          if(gridExtent.colMax >= rasterExtent.cols || gridExtent.rowMax >= rasterExtent.rows){
-            logger.warn("Can not write tile beyond raster bounds: " + gridExtent)
+        val timeDimIndex =
+          if(dates.nonEmpty){
+            val duration = Duration.between(fixedTimeOffset, tuple._1.asInstanceOf[SpaceTimeKey].time)
+            val timeOffset = (temporalResolution match {
+              case TemporalResolution.days => duration.toDays
+              case TemporalResolution.seconds => duration.getSeconds
+            }).toInt
+            dates.indexOf(timeOffset)
           }else{
-            val origin: Array[Int] = if(timeDimIndex>=0){
-              scala.Array(timeDimIndex.toInt, gridExtent.rowMin.toInt, gridExtent.colMin.toInt)
-            }else{
-              scala.Array( gridExtent.rowMin.toInt, gridExtent.colMin.toInt)
-            }
-            val variable = resolvedBandNames(bandIndex)
-
-            var tile = multibandTile.band(bandIndex)
-            tile = safeConvert(tile, cellType)
-
-            if(gridExtent.colMin + tile.cols > rasterExtent.cols || gridExtent.rowMin + tile.rows > rasterExtent.rows){
-              tile = tile.crop(rasterExtent.cols-gridExtent.colMin,rasterExtent.rows-gridExtent.rowMin,raster.CropOptions(force=true))
-              logger.debug(s"Cropping output tile to avoid going out of variable (${variable}) bounds ${gridExtent}.")
-            }
-            if (addBandStatistics) bandsStatistics(tile, bandStatistics, variable)
-            try{
-              writeTile(variable, origin, tile, netcdfType, netcdfFile)
-            } catch {
-              case e: IOException =>
-                val shapeStr = Option(netcdfFile.findVariable(variable)).map(_.getShape.mkString("Array(", ", ", ")")).getOrElse("unknown")
-                logger.error("Failed to write subtile: " + gridExtent + " to variable: " + variable + " with shape: " + shapeStr, e)
-            }
+            -1
           }
-        }
-      }
-      //pseudo feature flag
-      if(netcdfFile!=null ) {
-        netcdfFile.flush()
-      }
-    }
-    val zonedDates: Array[ZonedDateTime] = {
-      if(dates.isEmpty) null
-      else {
-        dates.map { offset =>
-          temporalResolution match {
-            case TemporalResolution.days => fixedTimeOffset.plusDays(offset.toLong)
-            case TemporalResolution.seconds => fixedTimeOffset.plusSeconds(offset.toLong)
-          }
-        }.toArray
-      }
-    }
-    val bandsStatsisticsMap = bandStatistics.map { case (name, stats) => name -> convertStatsToMap(stats) }
 
-    if(dates.nonEmpty) {
-      writeTime(timeDimName, netcdfFile, dates)
-    }
 
-    if(netcdfFile!=null) {
-      netcdfFile.close()
-    }else{
-      logger.error(s"No netCDF written to ${path}, the datacube was empty.")
-    }
-    cachedRDD.unpersist(blocking = false)
+        val multibandTile = tuple._2
 
-    val finalPath =
-      if (path.startsWith("s3:/")) {
-        // TODO: Change spark-jobs-staging-disabled back to spark-jobs-staging
-        if(rdd.context.getConf.get("spark.kubernetes.namespace","nothing").equals("spark-jobs-staging-disabled")) {
-          CreoS3Utils.uploadToS3LargeFile(Paths.get(intermediatePath), path.replaceFirst("s3:/(?!/)", "s3://"))
+        val actualBandNames: util.List[String] =
+        if(bandNames.size() < multibandTile.bandCount){
+          logger.error(s"Your cube metadata has these band names ${bandNames.toArray.mkString(",")} but we got data from your cube with more bands: ${multibandTile.bandCount}. You can fix band metadata using rename_labels.")
+          val unknowns: util.List[String] = (bandNames.size() until multibandTile.bandCount toList).map(i => f"unkown_band_$i").asJava
+          bandNames.addAll(unknowns)
+          bandNames
+        }else if(bandNames.size() < multibandTile.bandCount){
+          logger.error(s"Your cube metadata has these band names ${bandNames.toArray.mkString(",")} but we got data from your cube with fewer bands: ${multibandTile.bandCount}. You can fix band metadata using rename_labels.")
+          bandNames.subList(0,multibandTile.bandCount)
         }else{
-          uploadToS3(path, intermediatePath)
+          bandNames
         }
-      }else if(forceTempFile) {
-        Files.move(Paths.get(intermediatePath),Paths.get(path),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        path
+
+
+        if(netcdfFile == null){
+          resolvedBandNames = resolveBandVariableNames(actualBandNames.asScala.toSeq, reservedNames)
+          netcdfFile = setupNetCDF(intermediatePath, rasterExtent, null, actualBandNames, preProcessedRdd.metadata.crs, netcdfType, nodata, dimensionNames, temporalResolution, attributes, bandsMetadata, zLevel, writeTimeDimension = dates.nonEmpty)
+        }
+
+
+        for (bandIndex <- actualBandNames.asScala.indices) {
+
+          if(bandIndex < multibandTile.bandCount){
+            //gridBoundsFor considers the south/east border as _exclusive_ which means a row of pixels can get dropped
+            val gridExtent = rasterExtent.gridBoundsFor(tuple._1.getComponent[SpatialKey].extent(preProcessedRdd.metadata))
+            if(gridExtent.colMax >= rasterExtent.cols || gridExtent.rowMax >= rasterExtent.rows){
+              logger.warn("Can not write tile beyond raster bounds: " + gridExtent)
+            }else{
+              val origin: Array[Int] = if(timeDimIndex>=0){
+                scala.Array(timeDimIndex.toInt, gridExtent.rowMin.toInt, gridExtent.colMin.toInt)
+              }else{
+                scala.Array( gridExtent.rowMin.toInt, gridExtent.colMin.toInt)
+              }
+              val variable = resolvedBandNames(bandIndex)
+
+              var tile = multibandTile.band(bandIndex)
+              tile = safeConvert(tile, cellType)
+
+              if(gridExtent.colMin + tile.cols > rasterExtent.cols || gridExtent.rowMin + tile.rows > rasterExtent.rows){
+                tile = tile.crop(rasterExtent.cols-gridExtent.colMin,rasterExtent.rows-gridExtent.rowMin,raster.CropOptions(force=true))
+                logger.debug(s"Cropping output tile to avoid going out of variable (${variable}) bounds ${gridExtent}.")
+              }
+              if (addBandStatistics) bandsStatistics(tile, bandStatistics, variable)
+              try{
+                writeTile(variable, origin, tile, netcdfType, netcdfFile)
+              } catch {
+                case e: IOException =>
+                  val shapeStr = Option(netcdfFile.findVariable(variable)).map(_.getShape.mkString("Array(", ", ", ")")).getOrElse("unknown")
+                  logger.error("Failed to write subtile: " + gridExtent + " to variable: " + variable + " with shape: " + shapeStr, e)
+              }
+            }
+          }
+        }
+        //pseudo feature flag
+        if(netcdfFile!=null ) {
+          netcdfFile.flush()
+        }
       }
-      else{
-        path
+      val zonedDates: Array[ZonedDateTime] = {
+        if(dates.isEmpty) null
+        else {
+          dates.map { offset =>
+            temporalResolution match {
+              case TemporalResolution.days => fixedTimeOffset.plusDays(offset.toLong)
+              case TemporalResolution.seconds => fixedTimeOffset.plusSeconds(offset.toLong)
+            }
+          }.toArray
+        }
+      }
+      val bandsStatsisticsMap = bandStatistics.map { case (name, stats) => name -> convertStatsToMap(stats) }
+
+      if(dates.nonEmpty) {
+        writeTime(timeDimName, netcdfFile, dates)
       }
 
-    val croppedBbox = fixBboxLargerThanWorld(cropBounds.getOrElse(extent), rdd.metadata.crs)
-    val (startDatetime, endDatetime) =
-      if (zonedDates != null) (formatDate(zonedDates.head), formatDate(zonedDates.last))
-      else temporalExtent.getOrElse((null, null))
-    val asset = Asset(finalPath, cellType, MediaType.NetCDF, resolvedBandNames, bandsStatsisticsMap,
-      shape = Array(gridBounds.height, gridBounds.width))
-    val item = Item(id = UUID.randomUUID().toString, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
-      assets = Collections.singletonMap("openEO", asset),
-      startDatetime = startDatetime, endDatetime = endDatetime)
+      if(netcdfFile!=null) {
+        netcdfFile.close()
+      }else{
+        logger.error(s"No netCDF written to ${path}, the datacube was empty.")
+      }
+      val finalPath =
+        if (path.startsWith("s3:/")) {
+          // TODO: Change spark-jobs-staging-disabled back to spark-jobs-staging
+          if(rdd.context.getConf.get("spark.kubernetes.namespace","nothing").equals("spark-jobs-staging-disabled")) {
+            CreoS3Utils.uploadToS3LargeFile(Paths.get(intermediatePath), path.replaceFirst("s3:/(?!/)", "s3://"))
+          }else{
+            uploadToS3(path, intermediatePath)
+          }
+        }else if(forceTempFile) {
+          Files.move(Paths.get(intermediatePath),Paths.get(path),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+          path
+        }
+        else{
+          path
+        }
 
-    Collections.singletonList(item)
+      val croppedBbox = fixBboxLargerThanWorld(cropBounds.getOrElse(extent), rdd.metadata.crs)
+      val (startDatetime, endDatetime) =
+        if (zonedDates != null) (formatDate(zonedDates.head), formatDate(zonedDates.last))
+        else temporalExtent.getOrElse((null, null))
+      val asset = Asset(finalPath, cellType, MediaType.NetCDF, resolvedBandNames, bandsStatsisticsMap,
+        shape = Array(gridBounds.height, gridBounds.width))
+      val item = Item(id = UUID.randomUUID().toString, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), datetime = null,
+        assets = Collections.singletonMap("openEO", asset),
+        startDatetime = startDatetime, endDatetime = endDatetime)
+
+      Collections.singletonList(item)
+    } finally {
+      cachedRDD.unpersist(blocking = false)
+      cachedRDDsToUnpersist.foreach(_.unpersist(blocking = false))
+    }
   }
 
   private def cacheAndRepartition[K](rdd: MultibandTileLayerRDD[K]) = {
     val cachedRDD = rdd.persist(StorageLevel.MEMORY_AND_DISK)
-    val count = cachedRDD.count()
-    cachedRDD.name = s"netCDF RDD ${count} elements"
-    logger.info(s"Writing NetCDF from rdd with : ${count} elements and ${rdd.getNumPartitions} partitions.")
+    try {
+      val count = cachedRDD.count()
+      cachedRDD.name = s"netCDF RDD ${count} elements"
+      logger.info(s"Writing NetCDF from rdd with : ${count} elements and ${rdd.getNumPartitions} partitions.")
 
-    val elementsPartitionRatio =
-      if(rdd.getNumPartitions == 0) {
-        1000 // just a large number
-      } else{
-        count / rdd.getNumPartitions
-      }
+      val elementsPartitionRatio =
+        if(rdd.getNumPartitions == 0) {
+          1000 // just a large number
+        } else{
+          count / rdd.getNumPartitions
+        }
 
-    val shuffledRDD =
-      if (elementsPartitionRatio < 4) {
-        //avoid iterating over many empty partitions
-        cachedRDD.repartition(math.max(1, (count / 4).toInt))()
-      } else {
-        cachedRDD
-      }
-    shuffledRDD
+      val shuffledRDD =
+        if (elementsPartitionRatio < 4) {
+          //avoid iterating over many empty partitions
+          cachedRDD.repartition(math.max(1, (count / 4).toInt))()
+        } else {
+          cachedRDD
+        }
+      val cachedRDDsToUnpersist = if (shuffledRDD eq cachedRDD) None else Some(cachedRDD)
+      (shuffledRDD, cachedRDDsToUnpersist)
+    } catch {
+      case error: Throwable =>
+        cachedRDD.unpersist(blocking = false)
+        throw error
+    }
   }
 
   @nowarn("cat=deprecation")

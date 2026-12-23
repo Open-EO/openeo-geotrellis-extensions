@@ -1689,19 +1689,28 @@ object LayerFixtures {
 
   def createLayerWithGaps(layoutCols:Int,layoutRows:Int, extent:Extent = defaultExtent , crs:CRS = LatLng) = {
 
-    val byteImage = createTextImage(layoutCols * 256, layoutRows * 256)
-    val imageTile = ByteArrayTile(byteImage, layoutCols * 256, layoutRows * 256)
+    val tileSize = 256
+    val byteImage = createTextImage(layoutCols * tileSize, layoutRows * tileSize)
+    val imageTile = ByteArrayTile(byteImage, layoutCols * tileSize, layoutRows * tileSize)
 
-    val secondBand = imageTile.map { x => if (x >= 5) 10 else 100 }
-    val thirdBand = imageTile.map { x => if (x >= 5) 50 else 200 }
+    val worldExtent = crs.worldExtent
+    val layout = LayoutDefinition(RasterExtent(worldExtent, imageTile.cols, imageTile.rows), tileSize)
+    val bounds = layout.mapTransform(worldExtent)
+    val metadata = TileLayerMetadata(imageTile.cellType, layout, worldExtent, crs, KeyBounds(bounds))
 
-    val tileLayerRDD = TileLayerRDDBuilders.createMultibandTileLayerRDD(SparkContext.getOrCreate(), MultibandTile(imageTile, secondBand, thirdBand), TileLayout(layoutCols, layoutRows, 256, 256), crs)
-    print(tileLayerRDD.keys.collect())
-    // Remove some tiles at the left of the image:
-    val filtered: ContextRDD[SpatialKey, MultibandTile, TileLayerMetadata[SpatialKey]] = tileLayerRDD.withContext {
-      _.filter { case (key, tile) => (key.col > 0 && (key.col != 1 || key.row != 1)) }
+    // The synthetic image is already aligned with the tile layout. Cut it by pixel bounds
+    // and generate the derived bands only for the tiles that are retained.
+    val tiles = SparkContext.getOrCreate().parallelize(Seq(imageTile)).flatMap { tile =>
+      bounds.coordsIter.collect {
+        case (col, row) if col > 0 && (col != 1 || row != 1) =>
+          val pixelBounds = GridBounds(col * tileSize, row * tileSize, (col + 1) * tileSize - 1, (row + 1) * tileSize - 1)
+          val firstBand = tile.crop(pixelBounds, geotrellis.raster.crop.Crop.Options(force = true, clamp = false))
+          val secondBand = firstBand.map { x => if (x >= 5) 10 else 100 }
+          val thirdBand = firstBand.map { x => if (x >= 5) 50 else 200 }
+          SpatialKey(col, row) -> MultibandTile(firstBand, secondBand, thirdBand)
+      }
     }
-    (imageTile, filtered)
+    (imageTile, ContextRDD(tiles, metadata))
   }
 
   /**

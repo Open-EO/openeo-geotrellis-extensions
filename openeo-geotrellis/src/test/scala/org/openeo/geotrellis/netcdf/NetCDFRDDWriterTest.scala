@@ -474,6 +474,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
 
     val options = new NetCDFOptions
     options.setBandNames(new util.ArrayList(util.Arrays.asList("TOC-B04_10M", "TOC-B03_10M", "TOC-B02_10M")))
+    options.setAddBandStatistics(false) // Statistics are covered by other tests
     val items = NetCDFRDDWriter.writeRasters(layer, "/tmp/stitched.nc", options)
     val sampleFilenames: util.List[String] = assetFileNames(items)
     val expectedPaths = util.Collections.singletonList("/tmp/stitched.nc")

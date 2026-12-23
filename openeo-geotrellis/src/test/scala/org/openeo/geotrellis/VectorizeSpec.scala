@@ -2,7 +2,6 @@ package org.openeo.geotrellis
 
 import geotrellis.layer.{KeyBounds, LayoutDefinition, Metadata, SpaceTimeKey, SpatialKey, TileLayerMetadata}
 import geotrellis.proj4.CRS
-import geotrellis.raster.crop.Crop
 import geotrellis.raster.crop.Crop.Options
 import geotrellis.raster.geotiff.GeoTiffRasterSource
 import geotrellis.raster.io.geotiff.GeoTiff
@@ -107,7 +106,6 @@ class VectorizeSpec {
     println(newExtent)
     val croppedCube = cube._1.crop(newExtent, Options(force = true, clamp = true))
 
-    GeoTiff(Raster(cube._2,theExtent).crop(newExtent,Crop.Options(force=true)),cube._1.metadata.crs).write("vectorize_reference.tiff")
     val outputPath = Paths.get("polygons.geojson")
     new OpenEOProcesses().vectorize(ContextRDD(croppedCube,croppedCube.metadata.copy(extent = newExtent)),outputPath.toString)
 
@@ -119,8 +117,9 @@ class VectorizeSpec {
     val polygons = json.getAllPolygons()
     assertEquals(33,polygons.size)
 
+    val bufferedExtent = newExtent.toPolygon().buffer(0.00000001)
     for (elem <- polygons) {
-      assertTrue(newExtent.toPolygon().buffer(0.00000001).covers(elem),f"Polygon $elem not in extent")
+      assertTrue(bufferedExtent.covers(elem),f"Polygon $elem not in extent")
     }
   }
 
