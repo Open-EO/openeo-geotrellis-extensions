@@ -1273,7 +1273,7 @@ class OpenEOProcessesSpec extends RasterMatchers {
     for (tiffFile <- tiffFiles) {
       val geoTiff = MultibandGeoTiff(tiffFile.toString)
       assertEquals(CellSize(30, 30), geoTiff.cellSize)
-      assertTrue(geoTiff.projectedExtent.reproject(LatLng).equalsExact(lowResCube.metadata.extent, 1e-3))
+      assertTrue(geoTiff.projectedExtent.reproject(LatLng).equalsExact(datacube.metadata.extent, 1e-3))
     }
   }
 

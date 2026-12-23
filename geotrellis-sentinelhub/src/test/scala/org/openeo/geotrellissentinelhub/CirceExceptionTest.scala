@@ -3,12 +3,14 @@ package org.openeo.geotrellissentinelhub
 import io.circe.generic.auto._
 import io.circe.parser.{decode => circeDecode}
 import io.circe.{DecodingFailure, ParsingFailure}
-import org.junit.jupiter.api.Assertions.{assertEquals, assertThrows, assertTrue}
+import org.junit.jupiter.api.Assertions.{assertEquals, assertSame, assertThrows, assertTrue}
 import org.junit.jupiter.api.Test
 import org.openeo.geotrellissentinelhub.BatchProcessingApi.GetBatchProcessResponse
 import org.openeo.geotrelliscommon.CirceException
 import org.openeo.geotrelliscommon.CirceException.decode
 import org.slf4j.{Logger, LoggerFactory}
+
+import java.time.temporal.ChronoUnit
 
 class CirceExceptionTest {
   private implicit val logger: Logger = LoggerFactory.getLogger(getClass)
@@ -49,9 +51,14 @@ class CirceExceptionTest {
 
   @Test
   def testFailingRetriesReturnOriginalExceptionInsteadOfFailsafeException(): Unit = {
-    assertThrows(classOf[CirceException], () =>
-      withRetries(context = "testFailingRetriesReturnOriginalExceptionInsteadOfFailsafeException") {
-        throw new CirceException("expected", cause = null)
+    val expected = new CirceException("expected", cause = null)
+    var attempts = 0
+    val actual = assertThrows(classOf[CirceException], () =>
+      withRetries(context = "testFailingRetriesReturnOriginalExceptionInsteadOfFailsafeException", backoffUnit = ChronoUnit.MILLIS) {
+        attempts += 1
+        throw expected
       })
+    assertEquals(5, attempts)
+    assertSame(expected, actual)
   }
 }
