@@ -4,7 +4,7 @@ import cats.data.NonEmptyList
 import geotrellis.layer.{FloatingLayoutScheme, LayoutTileSource, SpaceTimeKey, SpatialKey, TileLayerMetadata}
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.raster.gdal.{GDALIOException, GDALRasterSource}
-import geotrellis.raster.io.geotiff.GeoTiff
+import geotrellis.raster.io.geotiff.{GeoTiff, SinglebandGeoTiff}
 import geotrellis.raster.resample.{Bilinear, CubicConvolution, ResampleMethod}
 import geotrellis.raster.summary.polygonal.Summary
 import geotrellis.raster.summary.polygonal.visitors.MeanVisitor
@@ -1468,9 +1468,7 @@ class FileLayerProviderTest extends RasterMatchers {
     val tiffPath = outDir + "/testAntimerideanArtifacts.tiff"
     cubeSpatial.writeGeoTiff(tiffPath)
 
-    val result = GeoTiff.readMultiband(tiffPath).raster.tile
-    val band = result.toArrayTile().band(0)
-    val value = band.getDouble(7500, 10000) // Read on location where artifact would be
+    val value = SinglebandGeoTiff.streaming(tiffPath).tile.getDouble(7500, 10000) // Read on location where artifact would be
     assertEquals(0.0303, value, 0.1)
   }
 
@@ -1509,9 +1507,7 @@ class FileLayerProviderTest extends RasterMatchers {
     cubeSpatial.writeGeoTiff(tiffPath)
 
     // Read back and check values:
-    val result = GeoTiff.readMultiband(tiffPath).raster.tile
-    val band = result.toArrayTile().band(0)
-    val value = band.getDouble(4600, 5115) // Read on location where artifact would be
+    val value = SinglebandGeoTiff.streaming(tiffPath).tile.getDouble(4600, 5115) // Read on location where artifact would be
     assertEquals(0.0281, value, 0.1)
   }
 
@@ -1550,9 +1546,7 @@ class FileLayerProviderTest extends RasterMatchers {
     cubeSpatial.writeGeoTiff(tiffPath)
 
     // Read back and check values:
-    val result = GeoTiff.readMultiband(tiffPath).raster.tile
-    val band = result.toArrayTile().band(0)
-    val value = band.getDouble(4444, 5118) // Read on location where artifact would be
+    val value = SinglebandGeoTiff.streaming(tiffPath).tile.getDouble(4444, 5118) // Read on location where artifact would be
     assertEquals(0.0227, value, 0.1)
   }
 
