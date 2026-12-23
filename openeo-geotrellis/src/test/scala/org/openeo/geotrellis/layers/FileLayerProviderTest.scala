@@ -1668,29 +1668,27 @@ class FileLayerProviderTest extends RasterMatchers {
     sc.addSparkListener(ProgressListener)
 
     val (datacubeParams, result) = keysForLargeArea(true)
+    // Reuse the keys for partitioning without collecting or caching full raster sources.
+    val tileIds = result._1.mapValues { case Feature(_, (_, feature)) => feature.id }.cache()
+    val index = try {
+      val ids = tileIds.values.collect()
+      // Spark delivers listener events asynchronously.
+      SparkTestHelper.waitUntilListenerBusEmpty(sc)
 
-    val allTiles = result._1.collect()
+      assertEquals(512, result._2.tileLayout.tileCols)
+      // The overlap filter has removed the other potential sources.
+      assertEquals(694, ids.distinct.length)
+      assertEquals(1, listener.getJobsCompleted)
+      assertEquals(3, listener.getStagesCompleted)
+      assertEquals(81, listener.getTasksCompleted)
+      assertEquals(77309, ids.length)
 
-    // listener events are delivered asynchronously: make sure the last job end has been counted
-    SparkTestHelper.waitUntilListenerBusEmpty(sc)
-    sc.removeSparkListener(listener)
-    print(allTiles)
-    val ids: immutable.Seq[String] = allTiles.map { case (_, Feature(_, (_, feature))) => feature.id }.toList.distinct
-
-    assertEquals(512, result._2.tileLayout.tileCols)
-    //overlap filter has removed the other potential sources
-    assertEquals(694, ids.size)
-
-    assertEquals(1, listener.getJobsCompleted)
-    assertEquals(3, listener.getStagesCompleted)
-    assertEquals(81, listener.getTasksCompleted)
-    assertEquals(77309, allTiles.size)
-    println(listener.getPeakMemoryMB)
-
-    val partitioner = DatacubeSupport.createPartitioner(Some(datacubeParams), result._1.keys, result._2)
-    println(partitioner)
-    val index = partitioner.get.index
-    println(index)
+      DatacubeSupport.createPartitioner(Some(datacubeParams), tileIds.keys, result._2).get.index
+    } finally {
+      sc.removeSparkListener(listener)
+      sc.removeSparkListener(ProgressListener)
+      tileIds.unpersist()
+    }
 
     assertTrue(index.isInstanceOf[ConfigurableSpaceTimePartitioner])
     assertEquals(7, index.asInstanceOf[ConfigurableSpaceTimePartitioner].indexReduction)
