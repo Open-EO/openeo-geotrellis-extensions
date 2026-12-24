@@ -6,6 +6,7 @@ import geotrellis.raster.render.RGBA
 import geotrellis.raster.{MultibandTile, UByteCellType}
 import geotrellis.spark._
 import geotrellis.vector.{Extent, ProjectedExtent}
+import org.apache.commons.io.FilenameUtils
 import org.apache.spark.rdd.RDD
 import org.openeo.geotrellis.GeneralUtils.fixBboxLargerThanWorld
 import org.openeo.geotrellis.creo.CreoS3Utils.uploadToS3
@@ -14,7 +15,7 @@ import org.openeo.geotrellis.stac.{Asset, Item, MediaType}
 
 import java.io.File
 import java.nio.file.{Files, Paths}
-import java.util.{Collections, UUID}
+import java.util.Collections
 
 package object png {
   private final val PngCellType = UByteCellType
@@ -82,7 +83,7 @@ package object png {
     val finalPath = saveStitchedInternal(srdd, path, cropBounds, options)
     val extent = Option(cropBounds).flatMap(_.intersection(srdd.metadata.extent)).getOrElse(srdd.metadata.extent)
     val asset = Asset(finalPath, PngCellType, MediaType.Png)
-    Item(id = UUID.randomUUID().toString, datetime = null,
+    Item(id = FilenameUtils.getBaseName(finalPath), datetime = null,
       projectedExtent = ProjectedExtent(fixBboxLargerThanWorld(extent, srdd.metadata.crs), srdd.metadata.crs),
       assets = Collections.singletonMap("openEO", asset),
       startDatetime = Option(options).map(_.startDatetime).orNull, endDatetime = Option(options).map(_.endDatetime).orNull)

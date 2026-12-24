@@ -34,11 +34,11 @@ import spire.syntax.cfor.cfor
 
 import java.io.{EOFException, IOException, RandomAccessFile}
 import java.nio.file.{Files, Path, Paths}
-import java.time.Duration
+import java.time.{Duration, ZonedDateTime}
 import java.time.format.DateTimeFormatter
 import java.util
 import java.util.stream.Collectors
-import java.util.{ArrayList, Collections, Map, UUID, List => JList}
+import java.util.{ArrayList, Collections, Map, List => JList}
 import scala.jdk.CollectionConverters._
 import scala.language.implicitConversions
 import scala.reflect._
@@ -56,6 +56,16 @@ package object geotiff {
 
   private val logger = LoggerFactory.getLogger(getClass)
   private val secondsPerDay = 86400L
+
+  private def toTimePieceSlug(time: ZonedDateTime): String = {
+    val isDays = Duration.between(fixedTimeOffset, time).getSeconds % secondsPerDay == 0
+    if (isDays) {
+      DateTimeFormatter.ISO_DATE.format(time)
+    } else {
+      // ':' is not valid in a Windows filename
+      DateTimeFormatter.ISO_ZONED_DATE_TIME.format(time).replace(":", "").replace("-", "")
+    }
+  }
   private final val GdalInfoFileCorruptErrors = Seq(
     "ZIPDecode:Decoding error",
     "ZSTDDecode:Error in ZSTD_decompressStream()"
@@ -326,13 +336,7 @@ package object geotiff {
           val bytes = raster.CroppedTile(tileToWrite, raster.GridBounds(0, 0, tileLayout.tileCols - 1, tileLayout.tileRows - 1)).toBytes()
           val compressedBytes = theCompressor.compress(bytes, 0)
 
-          val isDays = Duration.between(fixedTimeOffset, key.time).getSeconds % secondsPerDay == 0
-          val timePieceSlug = if (isDays) {
-            DateTimeFormatter.ISO_DATE.format(key.time)
-          } else {
-            // ':' is not valid in a Windows filename
-            DateTimeFormatter.ISO_ZONED_DATE_TIME.format(key.time).replace(":", "").replace("-", "")
-          }
+          val timePieceSlug = toTimePieceSlug(key.time)
           val overviews = generateOverviews(formatOptions, croppedExtent, tileLayout, tileToWrite, theCompressor, overviewReductionsFunction(formatOptions, gridBounds.width, gridBounds.height, tileLayout.tileCols, tileLayout.tileRows))
 
           val bandPiece = if (formatOptions.separateAssetPerBand) "_" + bandLabels(bandIndex) else ""
@@ -427,7 +431,8 @@ package object geotiff {
           }
           .toMap
         val croppedBbox = fixBboxLargerThanWorld(croppedExtent, preprocessedRdd.metadata.crs)
-        Item(id = s"${UUID.randomUUID()}_$timestamp", datetime = timestamp, projectedExtent = ProjectedExtent(croppedBbox, preprocessedRdd.metadata.crs), assets.asJava)
+        val itemId = s"${formatOptions.filenamePrefix}_${toTimePieceSlug(ZonedDateTime.parse(timestamp))}"
+        Item(id = itemId, datetime = timestamp, projectedExtent = ProjectedExtent(croppedBbox, preprocessedRdd.metadata.crs), assets.asJava)
       }
 
     cleanupTemporaryResults(geotiffResults.map(_._1), path)
@@ -571,14 +576,14 @@ package object geotiff {
         s"${bandNames mkString "_"}" -> asset.copy(href = path)
       }.toMap.asJava
       val croppedBbox = fixBboxLargerThanWorld(extent, rdd.metadata.crs)
-      Collections.singletonList(Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), assets,
+      Collections.singletonList(Item(id = formatOptions.filenamePrefix, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), assets,
         formatOptions.startDatetime, formatOptions.endDatetime))
       // TODO: restore asset ordering?
     } else {
       val (tiffPath, extent, asset, _) = saveRDDGeneric(rdd, bandCount, path, zLevel, cropBounds, formatOptions)
       val assets = Collections.singletonMap("openEO", asset.copy(href = tiffPath))
       val croppedBbox = fixBboxLargerThanWorld(extent, rdd.metadata.crs)
-      Collections.singletonList(Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), assets,
+      Collections.singletonList(Item(id = formatOptions.filenamePrefix, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, rdd.metadata.crs), assets,
         formatOptions.startDatetime, formatOptions.endDatetime))
     }
   }
@@ -953,7 +958,7 @@ package object geotiff {
     writeGeoTiff(geoTiff, path, formatOptions)
     val asset = Asset(path, adjusted.cellType, MediaType.GeoTiff, shape = Array(adjusted.rows, adjusted.cols))
     val croppedBbox = fixBboxLargerThanWorld(adjusted.extent, contextRDD.metadata.crs)
-    Item(id = UUID.randomUUID().toString, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, contextRDD.metadata.crs),
+    Item(id = formatOptions.filenamePrefix, datetime = null, projectedExtent = ProjectedExtent(croppedBbox, contextRDD.metadata.crs),
       assets = Collections.singletonMap("openEO", asset),
       startDatetime = formatOptions.startDatetime, endDatetime = formatOptions.endDatetime)
   }
@@ -1007,7 +1012,7 @@ package object geotiff {
     val items = res.map { case (path, tileId, extent, (bandStatistics,(rows,cols), cellType)) =>
       val asset = Asset(path, cellType, MediaType.GeoTiff, formatOptions.getBandNames, bandStatistics, Array(rows, cols))
       val croppedBbox = fixBboxLargerThanWorld(extent, crs)
-      Item(id = s"${UUID.randomUUID()}_$tileId", datetime = null, projectedExtent = ProjectedExtent(croppedBbox, crs),
+      Item(id = s"${formatOptions.filenamePrefix}_$tileId", datetime = null, projectedExtent = ProjectedExtent(croppedBbox, crs),
         assets = Collections.singletonMap("openEO", asset),
         startDatetime = formatOptions.startDatetime, endDatetime = formatOptions.endDatetime)
     }
@@ -1185,17 +1190,18 @@ package object geotiff {
         val filename = s"${filenamePrefix}_${DateTimeFormatter.ISO_DATE.format(time)}_$name.tif"
         val filePath = Paths.get(path).resolve(filename).toString
         val timestamp = time format DateTimeFormatter.ISO_ZONED_DATE_TIME
+        val itemId = s"${filenamePrefix}_${DateTimeFormatter.ISO_DATE.format(time)}_$name"
 
         val croppedBbox = fixBboxLargerThanWorld(croppedExtent.getOrElse(geometry.extent), crs)
         val (stitchedTiff, (bandStatistics,(rows,cols), cellType)) = stitchAndWriteToTiff(tiles, filePath, layout, crs, geometry, croppedExtent, cropDimensions, compression, formatOptions)
         val asset = Asset(null, cellType, MediaType.GeoTiff, formatOptions.getBandNames, bandStatistics, Array(rows, cols))
-        (stitchedTiff.correctPath, timestamp, croppedBbox, name, asset)
+        (stitchedTiff.correctPath, timestamp, croppedBbox, itemId, asset)
       }
       .collect()
 
     val items = for {
-      (path, timestamp, extent, name, asset) <- ret
-    } yield Item(id = f"${UUID.randomUUID()}_${timestamp}_$name", datetime = timestamp, projectedExtent = ProjectedExtent(extent, crs),
+      (path, timestamp, extent, itemId, asset) <- ret
+    } yield Item(id = itemId, datetime = timestamp, projectedExtent = ProjectedExtent(extent, crs),
       assets = Collections.singletonMap("openEO", asset.copy(href = path)))
 
     items.toList.asJava
@@ -1231,13 +1237,13 @@ package object geotiff {
         val croppedBbox = fixBboxLargerThanWorld(geometry.extent, crs)
         val (stitchedTiff, (statistics,(rows,cols), cellType)) = stitchAndWriteToTiff(tiles, filePath, layout, crs, geometry, croppedExtent, cropDimensions, compression, formatOptions)
         val asset = Asset(null, cellType, MediaType.GeoTiff, bandTags, statistics, Array(rows, cols))
-        (stitchedTiff.correctPath, croppedBbox, asset)
+        (stitchedTiff.correctPath, croppedBbox, name, asset)
       }
       .collect()
 
     val items = for {
-      (path, extent, asset) <- ret
-    } yield Item(id = f"${UUID.randomUUID()}", datetime = null, projectedExtent = ProjectedExtent(extent, crs),
+      (path, extent, name, asset) <- ret
+    } yield Item(id = s"${filenamePrefix}_$name", datetime = null, projectedExtent = ProjectedExtent(extent, crs),
       assets = Collections.singletonMap("openEO", asset.copy(href = path)),
       startDatetime = formatOptions.startDatetime, endDatetime = formatOptions.endDatetime)
 

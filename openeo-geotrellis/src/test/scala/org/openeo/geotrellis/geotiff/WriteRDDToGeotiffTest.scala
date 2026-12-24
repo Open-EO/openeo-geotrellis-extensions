@@ -839,6 +839,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
 
     val actualPaths = assets.map(_.href).toSeq.sorted
     assertEquals(expectedPaths, actualPaths)
+    assertEquals(Seq("openEO_2017-01-02Z", "openEO_2017-01-03Z"), tiles.asScala.map(_.id).toSeq.sorted)
 
     for (asset <- assets) {
       assertEquals("int8", asset.dataType)
@@ -855,6 +856,17 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
       assertEquals(math.ceil(colSize.toDouble/8).toInt,tile.overviews(1).tile.cols)
       assertEquals(math.ceil(rowSize.toDouble/8).toInt,tile.overviews(1).tile.rows)
     }
+  }
+
+  @Test
+  def testTemporalItemIdsForHourlyData(@TempDir outDir: Path): Unit = {
+    val (layer, _) = LayerFixtures.aSpacetimeTileLayerHoursRdd(8, 4)
+
+    val options = new GTiffOptions()
+    options.setFilenamePrefix("testName")
+    val items = saveRDDTemporalAllowAssetPerBand(layer, outDir.toString, formatOptions = options)
+
+    assertEquals(Seq("testName_20170101T010000Z", "testName_20170101T020000Z"), items.asScala.map(_.id).toSeq.sorted)
   }
 
 
@@ -1017,6 +1029,9 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     val actualPaths = assets.map(_.href).toSeq.sorted
 
     assertEquals(expectedPaths, actualPaths)
+    assertEquals(
+      Seq("openEO_2023-04-05Z_0-testName", "openEO_2023-04-06Z_0-testName", "openEO_2023-04-07Z_0-testName"),
+      items.asScala.map(_.id).toSeq.sorted)
 
     for (path <- expectedPaths) {
       val tile = GeoTiff.readMultiband(path)
