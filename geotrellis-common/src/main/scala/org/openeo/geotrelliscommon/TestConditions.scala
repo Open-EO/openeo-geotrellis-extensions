@@ -1,7 +1,5 @@
 package org.openeo.geotrelliscommon
 
-import com.azavea.gdal.GDALWarp
-
 import java.nio.file.Path
 import scala.sys.env
 
@@ -57,8 +55,8 @@ object TestConditions {
 
   def hasGdalInstalled: Boolean = {
     try {
-      GDALWarp.get_version_info("VERSION_NUM")
-      true
+      val process = new ProcessBuilder("gdalinfo", "--version").start()
+      process.waitFor() == 0
     } catch {
       case _: Throwable => false
     }

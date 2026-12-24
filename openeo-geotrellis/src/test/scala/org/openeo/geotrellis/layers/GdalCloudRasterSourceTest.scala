@@ -1,9 +1,8 @@
 package org.openeo.geotrellis.layers
-import geotrellis.raster.gdal.GDALPath
 import geotrellis.vector._
 import org.junit.jupiter.api.Assertions.{assertEquals, assertTrue}
 import org.junit.jupiter.api.{Disabled, Test}
-import org.openeo.geotrellis.layers.raster_source.GDALCloudRasterSource
+import org.openeo.geotrellis.layers.raster_source.{GDALCloudRasterSource, Jp2RasterSource}
 
 import scala.collection.parallel.CollectionConverters._
 
@@ -14,7 +13,7 @@ class GdalCloudRasterSourceTest {
   def testReadPolygonsAndExtent(): Unit = {
     val cloudPath = "../testdata/org/openeo/geotrellis/layers/GdalCloudRasterSourceTest/MSK_CLOUDS_B00.gml"
     val metaDataPath = "../testdata/org/openeo/geotrellis/layers/GdalCloudRasterSourceTest/MTD_TL.xml"
-    val source = GDALCloudRasterSource(cloudPath, metaDataPath, new GDALPath(""))
+    val source = GDALCloudRasterSource(cloudPath, metaDataPath, Jp2RasterSource(""))
     val polygons: Seq[Polygon]  = source.readCloudFile()
     //assert(polygons.length == 100)
 

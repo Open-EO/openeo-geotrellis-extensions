@@ -3,8 +3,8 @@ package org.openeo.geotrellis.layers
 import com.google.common.cache.{CacheBuilder, CacheLoader}
 import geotrellis.layer.{Boundable, KeyExtractor, SpaceTimeKey, SpatialKey, TemporalKeyExtractor, TileLayerMetadata, ZoomedLayoutScheme, _}
 import geotrellis.proj4.LatLng
-import geotrellis.raster.gdal.{GDALRasterSource, GDALWarpOptions}
 import geotrellis.raster.{MultibandTile, RasterRegion, RasterSource, SourceName, SourcePath}
+import org.openeo.geotrellis.layers.raster_source.NetCDFRasterSource
 import geotrellis.spark._
 import geotrellis.spark.partition.SpacePartitioner
 import geotrellis.store.hadoop.util.HdfsUtils
@@ -64,7 +64,7 @@ class GlobalNetCdfFileLayerProvider(protected val dataGlob: String, bandName: St
     datedPaths
       .toArray
       .sortWith { case ((d1, _), (d2, _)) => d1 isBefore d2 }
-      .map { case (date, path) => date -> GDALRasterSource(s"""NETCDF:"$path":$bandName""",GDALWarpOptions(alignTargetPixels = false)) }
+      .map { case (date, path) => date -> NetCDFRasterSource(path, bandName) }
   }
 
   override def readMultibandTileLayer(from: ZonedDateTime, to: ZonedDateTime, boundingBox: ProjectedExtent = null,

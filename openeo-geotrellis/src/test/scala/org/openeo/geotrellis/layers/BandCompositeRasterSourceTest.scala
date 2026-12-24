@@ -2,7 +2,6 @@ package org.openeo.geotrellis.layers
 
 import cats.data.NonEmptyList
 import geotrellis.proj4.{CRS, LatLng, WebMercator}
-import geotrellis.raster.gdal.{GDALRasterSource, GDALWarpOptions}
 import geotrellis.raster.geotiff.GeoTiffRasterSource
 import geotrellis.raster.io.geotiff.OverviewStrategy
 import geotrellis.raster.testkit.RasterMatchers
@@ -31,12 +30,11 @@ class BandCompositeRasterSourceTest extends RasterMatchers {
   private val singleBandGeotiffPath =
     Thread.currentThread().getContextClassLoader.getResource("org/openeo/geotrellis/cgls_ndvi300.tif").getPath
 
-  @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasGdalInstalled")
   @Test
   def readManyBounds(): Unit = {
+    org.junit.jupiter.api.Assumptions.assumeTrue(OpenJpegDecoder.isAvailable, "libopenjp2 not installed")
 
-    val warpOptions = GDALWarpOptions(alignTargetPixels = true)
-    val rs = GDALRasterSource("../testdata/org/openeo/geotrellis/layers/Sentinel2FileLayerProviderTest/T11TNM_20210101T184759_B02.jp2", warpOptions)
+    val rs = Jp2RasterSource("../testdata/org/openeo/geotrellis/layers/Sentinel2FileLayerProviderTest/T11TNM_20210101T184759_B02.jp2")
 
     val rasterSources = NonEmptyList.of(
       rs
@@ -142,8 +140,8 @@ class BandCompositeRasterSourceTest extends RasterMatchers {
   @Test
   def equalityAndHashCodeSurviveSerialization(): Unit = {
     // used as shuffle key: hashCode must not depend on object identity, see FileLayerProvider.convertToRasterRegions
-    val b02 = GDALRasterSource("/data/does_not_exist_B02.jp2")
-    val b03 = GDALRasterSource("/data/does_not_exist_B03.jp2")
+    val b02 = Jp2RasterSource("/data/does_not_exist_B02.jp2")
+    val b03 = Jp2RasterSource("/data/does_not_exist_B03.jp2")
 
     val composite = new BandCompositeRasterSource(NonEmptyList.of(b02, b03), crs = LatLng)
     val copy = roundTrip(composite)

@@ -1,6 +1,5 @@
 package org.openeo.geotrellis.layers.provider
 
-import geotrellis.raster.gdal.{GDALRasterSource, GDALWarpOptions}
 import geotrellis.raster.geotiff.{GeoTiffPath, GeoTiffRasterSource}
 import geotrellis.raster.io.geotiff.OverviewStrategy
 import geotrellis.raster.{CellSize, GridExtent, RasterExtent, RasterSource, TargetRegion}
@@ -38,35 +37,23 @@ class DefaultRasterSourceProvider extends RasterSourceProvider {
       TargetRegion(tiffRe)
     }
 
+    val geotiffPath = GeoTiffPath(vsis3ToS3(definition.dataPath))
     if (definition.feature.crs.isDefined && definition.feature.crs.get != null && definition.feature.crs.get.equals(definition.targetExtent.crs)) {
       // when we don't know the feature (input) CRS, it seems that we assume it is the same as target extent???
-      if (definition.experimental) {
-        GDALRasterSource(definition.dataPath, options = GDALWarpOptions(alignTargetPixels = sharedGrid.isEmpty,
-          cellSize = Some(definition.theResolution), resampleMethod = Some(definition.resampleMethod),
-          te = sharedGrid.map(_.extent), teCRS = sharedGrid.map(_ => definition.targetExtent.crs)), targetCellType = definition.targetCellType)
+      if (useNativeGrid) {
+        val tiffAlignment = alignmentFromDataPath(definition.dataPath, definition.targetExtent)
+        val geotiffRasterSource = GeoTiffRasterSource(geotiffPath, definition.targetCellType)
+        new ResampledRasterSource(geotiffRasterSource, tiffAlignment.region.cellSize, definition.theResolution)
       } else {
-        val geotiffPath = GeoTiffPath(vsis3ToS3(definition.dataPath))
-        if (useNativeGrid) {
-          val tiffAlignment = alignmentFromDataPath(definition.dataPath, definition.targetExtent)
-          val geotiffRasterSource = GeoTiffRasterSource(geotiffPath, definition.targetCellType)
-          new ResampledRasterSource(geotiffRasterSource, tiffAlignment.region.cellSize, definition.theResolution)
-        } else {
-          new WideningGeoTiffResampleRasterSource(geotiffPath, alignment, definition.resampleMethod, OverviewStrategy.DEFAULT, definition.targetCellType)
-        }
+        new WideningGeoTiffResampleRasterSource(geotiffPath, alignment, definition.resampleMethod, OverviewStrategy.DEFAULT, definition.targetCellType)
       }
     } else {
-      if (definition.experimental) {
-        val warpOptions = GDALWarpOptions(alignTargetPixels = false, cellSize = Some(definition.theResolution), targetCRS = Some(definition.targetExtent.crs), resampleMethod = Some(definition.resampleMethod), te = Some(sharedGrid.map(_.extent).getOrElse(definition.targetExtent.extent)))
-        GDALRasterSource(definition.dataPath.replace("/vsis3/EODATA/", "/vsis3/eodata/").replace("https", "/vsicurl/https"), options = warpOptions, targetCellType = definition.targetCellType)
+      if (useNativeGrid) {
+        val tiffAlignment = alignmentFromDataPath(definition.dataPath, definition.targetExtent)
+        val geotiffRasterSource = new WideningGeoTiffReprojectRasterSource(geotiffPath, definition.targetExtent.crs, tiffAlignment, definition.resampleMethod, OverviewStrategy.DEFAULT, maybeTargetCellType = definition.targetCellType, errorThreshold = 0)
+        new ResampledRasterSource(geotiffRasterSource, tiffAlignment.region.cellSize, definition.theResolution)
       } else {
-        val geotiffPath = GeoTiffPath(vsis3ToS3(definition.dataPath))
-        if (useNativeGrid) {
-          val tiffAlignment = alignmentFromDataPath(definition.dataPath, definition.targetExtent)
-          val geotiffRasterSource = new WideningGeoTiffReprojectRasterSource(geotiffPath, definition.targetExtent.crs, tiffAlignment, definition.resampleMethod, OverviewStrategy.DEFAULT, maybeTargetCellType = definition.targetCellType, errorThreshold = 0)
-          new ResampledRasterSource(geotiffRasterSource, tiffAlignment.region.cellSize, definition.theResolution)
-        } else {
-          new WideningGeoTiffReprojectRasterSource(geotiffPath, definition.targetExtent.crs, alignment, definition.resampleMethod, OverviewStrategy.DEFAULT, maybeTargetCellType = definition.targetCellType, errorThreshold = 0)
-        }
+        new WideningGeoTiffReprojectRasterSource(geotiffPath, definition.targetExtent.crs, alignment, definition.resampleMethod, OverviewStrategy.DEFAULT, maybeTargetCellType = definition.targetCellType, errorThreshold = 0)
       }
     }
   }

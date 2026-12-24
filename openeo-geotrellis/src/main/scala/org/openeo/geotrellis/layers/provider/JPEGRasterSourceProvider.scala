@@ -1,9 +1,8 @@
 package org.openeo.geotrellis.layers.provider
 
-import geotrellis.raster.RasterSource
-import geotrellis.raster.gdal.{GDALPath, GDALRasterSource, GDALWarpOptions}
-import geotrellis.raster.io.geotiff.OverviewStrategy
-import org.openeo.geotrellis.layers.raster_source.GDALCloudRasterSource
+import geotrellis.raster.{RasterExtent, RasterSource, ResampleTarget, TargetRegion}
+import geotrellis.raster.io.geotiff.{Base, OverviewStrategy}
+import org.openeo.geotrellis.layers.raster_source.{GDALCloudRasterSource, Jp2RasterSource, ReprojectingRasterSource, ResamplingRasterSource}
 import org.slf4j.{Logger, LoggerFactory}
 
 object JPEGRasterSourceProvider extends JPEGRasterSourceProvider
@@ -19,22 +18,37 @@ class JPEGRasterSourceProvider extends RasterSourceProvider {
 
   override def rasterSource(definition: RasterSourceDefinition): RasterSource = {
     val dataPath = definition.dataPath
-    var warpOptionsOvr = Some(OverviewStrategy.DEFAULT)
-    if (dataPath.endsWith("SCL_20m.jp2")) {
-      // The overviews in the S2 SCL bands can be wrong, so we need to use the original resolution.
-      warpOptionsOvr = Some(geotrellis.raster.io.geotiff.Base)
+    val overviewStrategy: OverviewStrategy =
+      if (dataPath.endsWith("SCL_20m.jp2")) {
+        // The overviews in the S2 SCL bands can be wrong, so we need to use the original resolution.
+        Base
+      } else {
+        OverviewStrategy.DEFAULT
+      }
+
+    val alignment: ResampleTarget =
+      definition.featureExtentInLayout
+        .map(ge => TargetRegion(RasterExtent(ge.extent, ge.cellSize)))
+        .getOrElse(definition.alignment)
+
+    val baseSource = Jp2RasterSource(dataPath, targetCellType = definition.targetCellType)
+    val sameCrs = definition.feature.crs match {
+      case Some(featureCrs) if featureCrs != null => Some(featureCrs == definition.targetExtent.crs)
+      case _ => None
+    }
+    val alignedSource: RasterSource = sameCrs match {
+      case Some(true) =>
+        ResamplingRasterSource(baseSource, alignment, definition.resampleMethod, overviewStrategy, targetCellType = definition.targetCellType)
+      case _ =>
+        ReprojectingRasterSource(baseSource, definition.targetExtent.crs, alignment, definition.resampleMethod, overviewStrategy, targetCellType = definition.targetCellType)
     }
 
-    val warpOptions = GDALWarpOptions(cellSize = Some(definition.theResolution), targetCRS = Some(definition.targetExtent.crs), resampleMethod = Some(definition.resampleMethod),
-      te = definition.featureExtentInLayout.map(_.extent), teCRS = Some(definition.targetExtent.crs), ovr = warpOptionsOvr
-    )
-    logger.debug(s"cloudpath: ${definition.cloudPath}, warp options: $warpOptions")
-    if (definition.cloudPath.isDefined) {
-      GDALCloudRasterSource(definition.cloudPath.get._1.replace("/vsis3", ""), vsisToHttpsCreo(definition.cloudPath.get._2), GDALPath(dataPath.replace("/vsis3", "")), options = warpOptions, targetCellType = definition.targetCellType)
-    } else {
-      // TODO dsamaey
-      // predefinedExtent = definition.featureExtentInLayout
-      GDALRasterSource(GDALPath(dataPath.replace("/vsis3/EODATA/", "/vsis3/eodata/").replace("https", "/vsicurl/https")), options = warpOptions, targetCellType = definition.targetCellType)
+    definition.cloudPath match {
+      case Some((cloudDataPath, metadataPath)) =>
+        logger.debug(s"cloudpath: ${definition.cloudPath}")
+        GDALCloudRasterSource(cloudDataPath.replace("/vsis3", ""), vsisToHttpsCreo(metadataPath), alignedSource)
+      case None =>
+        alignedSource
     }
   }
 

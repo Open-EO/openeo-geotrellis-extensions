@@ -63,11 +63,6 @@
         </dependency>
         <dependency>
             <groupId>org.locationtech.geotrellis</groupId>
-            <artifactId>geotrellis-gdal_${scala.binary.version}</artifactId>
-            <version>${geotrellis.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.locationtech.geotrellis</groupId>
             <artifactId>geotrellis-store_${scala.binary.version}</artifactId>
             <version>${geotrellis.version}</version>
         </dependency>

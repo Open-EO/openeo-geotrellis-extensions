@@ -1,7 +1,9 @@
 package org.openeo.geotrellis.layers.raster_source
 
-import geotrellis.raster.TargetCellType
-import geotrellis.raster.gdal.{GDALPath, GDALRasterSource, GDALWarpOptions}
+import geotrellis.proj4.CRS
+import geotrellis.raster._
+import geotrellis.raster.io.geotiff.OverviewStrategy
+import geotrellis.raster.resample.ResampleMethod
 import geotrellis.vector.{Extent, MultiPolygon, Polygon}
 import org.locationtech.jts.geom.{GeometryFactory, PrecisionModel}
 
@@ -13,21 +15,54 @@ import scala.xml.XML
 
 object GDALCloudRasterSource {
 
-  def apply(cloudDataPath: String, metadataPath: String, dataPath: GDALPath, options: GDALWarpOptions = GDALWarpOptions.EMPTY, targetCellType: Option[TargetCellType] = None): GDALCloudRasterSource =
-    new GDALCloudRasterSource(cloudDataPath, metadataPath, dataPath, options, targetCellType)
+  def apply(cloudDataPath: String, metadataPath: String, underlying: RasterSource): GDALCloudRasterSource =
+    new GDALCloudRasterSource(cloudDataPath, metadataPath, underlying)
 
 }
 
 class GDALCloudRasterSource(
-                             val cloudDataPath: String,
-                             val metadataPath: String,
-                             override val dataPath: GDALPath,
-                             override val options: GDALWarpOptions = GDALWarpOptions.EMPTY,
-                             override val targetCellType: Option[TargetCellType] = None
-                           ) extends GDALRasterSource(dataPath, options, targetCellType) {
+  val cloudDataPath: String,
+  val metadataPath: String,
+  val underlying: RasterSource
+) extends RasterSource {
 
   private var cloudPolygons: Option[Seq[Polygon]] = Option.empty
   private val mergedCloudPolygons: mutable.Buffer[Polygon] = mutable.Buffer[Polygon]()
+
+  override def metadata: RasterMetadata = underlying.metadata
+  override def name: SourceName = underlying.name
+  override def crs: CRS = underlying.crs
+  override def bandCount: Int = underlying.bandCount
+  override def cellType: CellType = underlying.cellType
+  override def gridExtent: GridExtent[Long] = underlying.gridExtent
+  override def resolutions: List[CellSize] = underlying.resolutions
+  override def attributes: Map[String, String] = underlying.attributes
+  override def attributesForBand(band: Int): Map[String, String] = underlying.attributesForBand(band)
+  override def targetCellType: Option[TargetCellType] = None
+
+  override def read(extent: Extent, bands: Seq[Int]): Option[Raster[MultibandTile]] =
+    underlying.read(extent, bands)
+
+  override def read(bounds: GridBounds[Long], bands: Seq[Int]): Option[Raster[MultibandTile]] =
+    underlying.read(bounds, bands)
+
+  override def convert(targetCellType: TargetCellType): RasterSource =
+    new GDALCloudRasterSource(cloudDataPath, metadataPath, underlying.convert(targetCellType))
+
+  override protected def reprojection(
+    targetCRS: CRS,
+    resampleTarget: ResampleTarget,
+    method: ResampleMethod,
+    strategy: OverviewStrategy
+  ): RasterSource =
+    new GDALCloudRasterSource(cloudDataPath, metadataPath, underlying.reproject(targetCRS, resampleTarget, method, strategy))
+
+  override def resample(
+    resampleTarget: ResampleTarget,
+    method: ResampleMethod,
+    strategy: OverviewStrategy
+  ): RasterSource =
+    new GDALCloudRasterSource(cloudDataPath, metadataPath, underlying.resample(resampleTarget, method, strategy))
 
   def readCloudFile(): Seq[Polygon] = {
     if (cloudPolygons.isEmpty) {

@@ -1,6 +1,5 @@
 package org.openeo.geotrellis.layers
 
-import com.azavea.gdal.GDALWarp
 import geotrellis.layer.SpaceTimeKey
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.raster.{CellSize, ShortUserDefinedNoDataCellType}
@@ -9,8 +8,7 @@ import geotrellis.spark.util.SparkUtils
 import geotrellis.vector.{Extent, ProjectedExtent}
 import org.apache.spark.SparkContext
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.condition.EnabledIf
-import org.junit.jupiter.api.{AfterAll, AfterEach, BeforeEach, Test}
+import org.junit.jupiter.api.{AfterEach, BeforeEach, Test}
 import org.openeo.geotrellis.ProjectedPolygons
 import org.openeo.geotrellis.file.FixedFeaturesOpenSearchClient
 import org.openeo.geotrellis.layers.NetCDFCollectionTest.sc
@@ -21,16 +19,8 @@ import java.time.ZonedDateTime
 
 object NetCDFCollectionTest {
   private implicit var sc: SparkContext = _
-
-  @AfterAll
-  def reinitGDAL(): Unit = {
-    GDALWarp.deinit()
-    GDALWarp.init(20)
-  }
-
 }
 
-@EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasGdalInstalled")
 class NetCDFCollectionTest {
 
   @BeforeEach

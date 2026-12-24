@@ -1,11 +1,10 @@
 package org.openeo.geotrellis.netcdf
 
 import cats.data.NonEmptyList
-import com.azavea.gdal.GDALWarp
 import geotrellis.layer.{SpaceTimeKey, SpatialKey}
 import geotrellis.proj4.{CRS, LatLng}
-import geotrellis.raster.gdal.GDALRasterSource
 import geotrellis.raster.testkit.RasterMatchers
+import org.openeo.geotrellis.layers.raster_source.NetCDFRasterSource
 import geotrellis.raster.{ArrayTile, ByteCellType, CellType, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatCellType, IntArrayTile, IntCellType, MultibandTile, Raster, RasterExtent, ShortCellType, Tile, TileLayout, UByteCellType, UShortCellType, UShortUserDefinedNoDataCellType, isData}
 import geotrellis.spark.partition.{PartitionerIndex, SpacePartitioner}
 import geotrellis.spark.testkit.TileLayerRDDBuilders
@@ -56,12 +55,7 @@ object NetCDFRDDWriterTest {
   }
 
   @AfterAll
-  def tearDown(): Unit = try {
-    GDALWarp.deinit()
-  } catch {
-    // triggers error when running locally
-    case e: Throwable => logger.error("Ignoring deinit error: " + e.toString)
-  }
+  def tearDown(): Unit = ()
 }
 
 class NetCDFRDDWriterTest extends RasterMatchers {
@@ -117,7 +111,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
 
     // note: tests first geometry only
     val bandName = "TOC-B04_10M"
-    val rasterSource = GDALRasterSource(s"""NETCDF:"${expectedPaths.get(0)}":$bandName""")
+    val rasterSource = NetCDFRasterSource(expectedPaths.get(0), bandName)
     val Some(multiBandRaster) = rasterSource.read()
     val raster = multiBandRaster.mapTile(_.band(0)) // first timestamp
 
@@ -270,8 +264,8 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     val items = NetCDFRDDWriter.saveSamples(layer, targetDir, polygons, sampleNameList, formatOptions, None)
     val sampleFilenames: util.List[String] = assetFileNames(items)
 
-    val raster1: Raster[MultibandTile] = GDALRasterSource(s"""NETCDF:${sampleFilenames.get(0)}:TOC-B04_10M""").read().get
-    val raster2: Raster[MultibandTile] = GDALRasterSource(s"""NETCDF:${sampleFilenames.get(1)}:TOC-B04_10M""").read().get
+    val raster1: Raster[MultibandTile] = NetCDFRasterSource(sampleFilenames.get(0), "TOC-B04_10M").read().get
+    val raster2: Raster[MultibandTile] = NetCDFRasterSource(sampleFilenames.get(1), "TOC-B04_10M").read().get
 
     // Compare raster extents.
     //assert(raster1.extent.width == 2560.0)
@@ -824,7 +818,6 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     setup(DataType.INT, Some(255))
   }
 
-  @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasGdalInstalled")
   @Test
   def testDifferentCellTypes(@TempDir temporaryFolder: Path):Unit = {
     val layoutCols = 2
@@ -839,7 +832,7 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       val options = new NetCDFOptions
       options.setBandNames(new util.ArrayList(util.Arrays.asList("TOC-B04_10M", "TOC-B03_10M", "TOC-B02_10M")))
       val items = NetCDFRDDWriter.saveSingleNetCDFGeneric(layer, path, options)
-      val rasterSource = GDALRasterSource(s"""NETCDF:"$path":TOC-B04_10M""")
+      val rasterSource = NetCDFRasterSource(path, "TOC-B04_10M")
       val Some(multiBandRaster) = rasterSource.read()
       val raster = multiBandRaster.mapTile(_.band(0)) // first timestamp
       assertTrue(raster.cellType.equalDataType(expectedCellType))

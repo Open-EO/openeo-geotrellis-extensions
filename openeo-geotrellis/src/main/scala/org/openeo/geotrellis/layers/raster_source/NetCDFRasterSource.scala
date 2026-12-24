@@ -1,14 +1,13 @@
 package org.openeo.geotrellis.layers.raster_source
 
 import geotrellis.proj4.{CRS, LatLng}
+import geotrellis.raster._
 import geotrellis.raster.io.geotiff.OverviewStrategy
 import geotrellis.raster.resample.ResampleMethod
-import geotrellis.raster._
 import geotrellis.vector.Extent
 import org.slf4j.LoggerFactory
 import ucar.ma2.{InvalidRangeException, Range, Section}
-import ucar.nc2.Variable
-import ucar.nc2.dataset.NetcdfDatasets
+import ucar.nc2.{NetcdfFile, NetcdfFiles, Variable}
 
 import java.io.IOException
 import scala.jdk.CollectionConverters._
@@ -50,26 +49,88 @@ object NetCDFRasterSource {
     cellType: CellType,
     bandCount: Int,
     noDataValue: Option[Double],
-    rank: Int
+    rank: Int,
+    yAscending: Boolean
   )
+
+  private[raster_source] def openNetcdfFile[T](path: String)(f: NetcdfFile => T): T = {
+    val normalized = RangeReaderUtils.normalizePath(path)
+    val ncFile: NetcdfFile =
+      if (RangeReaderUtils.isRemote(normalized)) {
+        val raf = RangeReaderRandomAccessFile.open(normalized)
+        try {
+          NetcdfFiles.open(raf, normalized, null, null)
+        } catch {
+          case t: Throwable =>
+            raf.close()
+            throw t
+        }
+      } else {
+        val localPath = RangeReaderUtils.toLocalPath(normalized).toString
+        NetcdfFiles.open(localPath)
+      }
+
+    try {
+      f(ncFile)
+    } finally {
+      ncFile.close()
+    }
+  }
+
+  private[raster_source] def inferCellType(variable: Variable, noData: Option[Double], sourceDesc: String): CellType = {
+    val unsigned = Option(variable.attributes().findAttributeIgnoreCase("_Unsigned"))
+      .exists(_.getStringValue.equalsIgnoreCase("true"))
+
+    variable.getDataType match {
+      case ucar.ma2.DataType.UBYTE =>
+        noData.map(nd => UByteUserDefinedNoDataCellType(nd.toInt.toByte)).getOrElse(UByteCellType)
+      case ucar.ma2.DataType.USHORT =>
+        noData.map(nd => UShortUserDefinedNoDataCellType(nd.toInt.toShort)).getOrElse(UShortCellType)
+      case ucar.ma2.DataType.BYTE =>
+        if (unsigned) noData.map(nd => UByteUserDefinedNoDataCellType(nd.toInt.toByte)).getOrElse(UByteCellType)
+        else noData.map(nd => ByteUserDefinedNoDataCellType(nd.toByte)).getOrElse(ByteCellType)
+      case ucar.ma2.DataType.SHORT =>
+        if (unsigned) noData.map(nd => UShortUserDefinedNoDataCellType(nd.toInt.toShort)).getOrElse(UShortCellType)
+        else noData.map(nd => ShortUserDefinedNoDataCellType(nd.toShort)).getOrElse(ShortCellType)
+      case ucar.ma2.DataType.UINT =>
+        IntCellType
+      case ucar.ma2.DataType.INT =>
+        noData.map(nd => IntUserDefinedNoDataCellType(nd.toInt)).getOrElse(IntCellType)
+      case ucar.ma2.DataType.FLOAT =>
+        noData.map(nd => FloatUserDefinedNoDataCellType(nd.toFloat)).getOrElse(FloatCellType)
+      case ucar.ma2.DataType.DOUBLE =>
+        noData.map(nd => DoubleUserDefinedNoDataCellType(nd)).getOrElse(DoubleCellType)
+      case _ =>
+        logger.warn(s"Unsupported datatype ${variable.getDataType} for $sourceDesc. Falling back to DoubleConstantNoDataCellType.")
+        DoubleConstantNoDataCellType
+    }
+  }
+
+  private[raster_source] def readNumericAttribute(variable: Variable, names: Seq[String]): Option[Double] = {
+    names.view.flatMap { name =>
+      Option(variable.attributes().findAttributeIgnoreCase(name))
+        .flatMap(attr => Option(attr.getNumericValue))
+        .map(_.doubleValue())
+    }.headOption
+  }
 }
 
 case class NetCDFRasterSource(path: String, variableName: String, override val targetCellType: Option[TargetCellType] = None) extends RasterSource {
   import NetCDFRasterSource._
 
-  private val logger = LoggerFactory.getLogger(getClass)
+  @transient private lazy val logger = LoggerFactory.getLogger(getClass)
 
-  private lazy val baseMetadata: MetadataBundle = loadMetadata()
+  @transient private lazy val baseMetadata: MetadataBundle = loadMetadata()
   private lazy val sourcePath: String = s"""NETCDF:"$path":$variableName"""
 
   override def metadata: RasterMetadata = this
 
   override protected def reprojection(targetCRS: CRS, resampleTarget: ResampleTarget, method: ResampleMethod, strategy: OverviewStrategy): RasterSource = {
-    new NetCDFReprojectRasterSource(this, targetCRS, resampleTarget, method, strategy, targetCellType = targetCellType)
+    ReprojectingRasterSource(this, targetCRS, resampleTarget, method, strategy, targetCellType = targetCellType)
   }
 
   override def resample(resampleTarget: ResampleTarget, method: ResampleMethod, strategy: OverviewStrategy): RasterSource = {
-    new NetCDFResampleRasterSource(this, resampleTarget, method, strategy, targetCellType)
+    ResamplingRasterSource(this, resampleTarget, method, strategy, targetCellType)
   }
 
   override def read(extent: Extent, bands: Seq[Int]): Option[Raster[MultibandTile]] = {
@@ -79,11 +140,11 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
 
   override def read(bounds: GridBounds[Long], bands: Seq[Int]): Option[Raster[MultibandTile]] = {
     bounds.intersection(gridExtent.dimensions).map { intersection =>
-      val requestedBands = if (bands.isEmpty) (0 until bandCount) else bands
+      val requestedBands = if (bands.isEmpty) 0 until bandCount else bands
       validateBandIndices(requestedBands)
 
       val tiles = requestedBands.map(band => readBand(intersection, band))
-      Raster(MultibandTile(tiles), gridExtent.extentFor(intersection))
+      convertRaster(Raster(MultibandTile(tiles), gridExtent.extentFor(intersection)))
     }
   }
 
@@ -95,7 +156,7 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
 
   override def bandCount: Int = baseMetadata.bandCount
 
-  override def cellType: CellType = targetCellType.map(_.cellType).getOrElse(baseMetadata.cellType)
+  override def cellType: CellType = dstCellType.getOrElse(baseMetadata.cellType)
 
   override def gridExtent: GridExtent[Long] = baseMetadata.gridExtent
 
@@ -114,7 +175,8 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
   private def readBand(bounds: GridBounds[Long], bandIndex: Int): Tile = {
     withDataset { dataset =>
       val variable = requiredVariable(dataset, variableName)
-      val section = buildSection(bounds, bandIndex)
+      val totalRows = baseMetadata.gridExtent.rows.toInt
+      val section = buildSection(bounds, bandIndex, totalRows)
       val values = try {
         val raw = variable.read(section)
         if (baseMetadata.rank == 3) raw.reduce(0) else raw
@@ -128,12 +190,14 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
       val data = Array.ofDim[Double](width * height)
       val index = values.getIndex
       val noDataValue = baseMetadata.noDataValue
+      val flipY = baseMetadata.yAscending
 
       var row = 0
       while (row < height) {
+        val srcRow = if (flipY) (height - 1 - row) else row
         var col = 0
         while (col < width) {
-          val value = values.getDouble(index.set(row, col))
+          val value = values.getDouble(index.set(srcRow, col))
           data(row * width + col) =
             if (noDataValue.exists(nd => java.lang.Double.compare(nd, value) == 0)) Double.NaN else value
           col += 1
@@ -141,12 +205,19 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
         row += 1
       }
 
-      DoubleArrayTile(data, width, height).convert(cellType)
+      DoubleArrayTile(data, width, height).convert(baseMetadata.cellType)
     }
   }
 
-  private def buildSection(bounds: GridBounds[Long], bandIndex: Int): Section = {
-    val rowRange = new Range(bounds.rowMin.toInt, bounds.rowMax.toInt)
+  private def buildSection(bounds: GridBounds[Long], bandIndex: Int, totalRows: Int): Section = {
+    val rowRange =
+      if (baseMetadata.yAscending) {
+        val fileRowMin = totalRows - 1 - bounds.rowMax.toInt
+        val fileRowMax = totalRows - 1 - bounds.rowMin.toInt
+        new Range(fileRowMin, fileRowMax)
+      } else {
+        new Range(bounds.rowMin.toInt, bounds.rowMax.toInt)
+      }
     val colRange = new Range(bounds.colMin.toInt, bounds.colMax.toInt)
     val ranges =
       if (baseMetadata.rank == 3) Seq(new Range(bandIndex, bandIndex), rowRange, colRange)
@@ -169,6 +240,7 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
 
       val xResolution = if (xValues.length > 1) math.abs(xValues(1) - xValues(0)) else 1.0
       val yResolution = if (yValues.length > 1) math.abs(yValues(1) - yValues(0)) else 1.0
+      val yAscending = yValues.length > 1 && yValues.head < yValues.last
 
       val xmin = xValues.min - xResolution / 2.0
       val xmax = xValues.max + xResolution / 2.0
@@ -178,42 +250,14 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
 
       val bandCount = if (rank == 3) dimensions.head.getLength else 1
       val noData = readNumericAttribute(variable, Seq("_FillValue", "missing_value"))
-      val cellType = inferCellType(variable, noData)
+      val cellType = inferCellType(variable, noData, sourcePath)
       val crs = resolveCrs(dataset, variable)
 
-      MetadataBundle(crs, gridExtent, cellType, bandCount, noData, rank)
+      MetadataBundle(crs, gridExtent, cellType, bandCount, noData, rank, yAscending)
     }
   }
 
-  private def inferCellType(variable: Variable, noData: Option[Double]): CellType = {
-    val unsigned = Option(variable.attributes().findAttributeIgnoreCase("_Unsigned")).exists(_.getStringValue.equalsIgnoreCase("true"))
-
-    variable.getDataType match {
-      case ucar.ma2.DataType.UBYTE =>
-        noData.map(nd => UByteUserDefinedNoDataCellType(nd.toInt.toByte)).getOrElse(UByteCellType)
-      case ucar.ma2.DataType.USHORT =>
-        noData.map(nd => UShortUserDefinedNoDataCellType(nd.toInt.toShort)).getOrElse(UShortCellType)
-      case ucar.ma2.DataType.BYTE =>
-        if (unsigned) noData.map(nd => UByteUserDefinedNoDataCellType(nd.toInt.toByte)).getOrElse(UByteCellType)
-        else noData.map(nd => ByteUserDefinedNoDataCellType(nd.toByte)).getOrElse(ByteCellType)
-      case ucar.ma2.DataType.SHORT =>
-        if (unsigned) noData.map(nd => UShortUserDefinedNoDataCellType(nd.toInt.toShort)).getOrElse(UShortCellType)
-        else noData.map(nd => ShortUserDefinedNoDataCellType(nd.toShort)).getOrElse(ShortCellType)
-      case ucar.ma2.DataType.UINT =>
-        IntCellType
-      case ucar.ma2.DataType.INT =>
-        noData.map(nd => IntUserDefinedNoDataCellType(nd.toInt)).getOrElse(IntCellType)
-      case ucar.ma2.DataType.FLOAT =>
-        noData.map(nd => FloatUserDefinedNoDataCellType(nd.toFloat)).getOrElse(FloatCellType)
-      case ucar.ma2.DataType.DOUBLE =>
-        noData.map(nd => DoubleUserDefinedNoDataCellType(nd)).getOrElse(DoubleCellType)
-      case _ =>
-        logger.warn(s"Unsupported NetCDF datatype ${variable.getDataType} for $sourcePath. Falling back to DoubleConstantNoDataCellType.")
-        DoubleConstantNoDataCellType
-    }
-  }
-
-  private def resolveCrs(dataset: ucar.nc2.dataset.NetcdfDataset, variable: Variable): CRS = {
+  private def resolveCrs(dataset: NetcdfFile, variable: Variable): CRS = {
     val mappedVariableName = Option(variable.findAttributeString("grid_mapping", null))
     val mappedVariable = mappedVariableName.flatMap(name => Option(dataset.findVariable(name)))
     val wkt = mappedVariable.flatMap(v =>
@@ -230,7 +274,7 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
     }
   }
 
-  private def readCoordinateVariable(dataset: ucar.nc2.dataset.NetcdfDataset, name: String): Array[Double] = {
+  private def readCoordinateVariable(dataset: NetcdfFile, name: String): Array[Double] = {
     val variable = requiredVariable(dataset, name)
     val values = variable.read()
     val index = values.getIndex
@@ -244,28 +288,15 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
     out
   }
 
-  private def readNumericAttribute(variable: Variable, names: Seq[String]): Option[Double] = {
-    names.view.flatMap { name =>
-      Option(variable.attributes().findAttributeIgnoreCase(name))
-        .flatMap(attr => Option(attr.getNumericValue))
-        .map(_.doubleValue())
-    }.headOption
-  }
-
-  private def requiredVariable(dataset: ucar.nc2.dataset.NetcdfDataset, name: String): Variable =
+  private def requiredVariable(dataset: NetcdfFile, name: String): Variable =
     Option(dataset.findVariable(name)).getOrElse(
       throw new IllegalArgumentException(s"Variable '$name' not found in $sourcePath")
     )
 
-  private def withDataset[T](f: ucar.nc2.dataset.NetcdfDataset => T): T = {
-    // Open without enhancements: enhanced mode promotes e.g. BYTE+_Unsigned to SHORT, causing
-    // wrong cell type inference (uint16 instead of uint8). With enhance=false we see the raw
+  private def withDataset[T](f: NetcdfFile => T): T = {
+    // Open raw NetcdfFile without enhancements: enhanced mode promotes e.g. BYTE+_Unsigned to SHORT,
+    // causing wrong cell type inference (uint16 instead of uint8). With raw NetcdfFile we see the raw
     // data types and handle unsigned / nodata detection ourselves.
-    val dataset = NetcdfDatasets.openDataset(path, false, null)
-    try {
-      f(dataset)
-    } finally {
-      dataset.close()
-    }
+    openNetcdfFile(path)(f)
   }
 }

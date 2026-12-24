@@ -14,7 +14,7 @@
         <scala.binary.version>2.13</scala.binary.version>
         <scala.version>2.13.18</scala.version>
         <geotrellis.version>3.8.1+49-2cd70542-SNAPSHOT</geotrellis.version>
-        <gdal-bindings.version>3.12.0</gdal-bindings.version>
+        <jna.version>5.17.0</jna.version>
         <commons-compress-version>1.10</commons-compress-version>
         <catboost-spark.version>1.2.10</catboost-spark.version>
         <awssdk.version>2.23.19</awssdk.version>
@@ -54,9 +54,9 @@
                 <version>${scala.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.azavea.geotrellis</groupId>
-                <artifactId>gdal-warp-bindings</artifactId>
-                <version>${gdal-bindings.version}</version>
+                <groupId>net.java.dev.jna</groupId>
+                <artifactId>jna</artifactId>
+                <version>${jna.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.slf4j</groupId>
