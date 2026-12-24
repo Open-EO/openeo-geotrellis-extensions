@@ -827,16 +827,13 @@ class FileLayerProviderTest extends RasterMatchers {
     val cols = math.ceil((boundingBox.extent.width / 10.0) / layout.tileCols)
     val rows = math.ceil((boundingBox.extent.height / 10.0) / layout.tileRows)
 
-    val cube = result._1
-    //val ids = cube.values.map(_.data._2.id).distinct().collect()
-    //val count = cube.count()
-    val all = cube.collect()
+    val tileCount = result._1.count()
 
     assertEquals(0, minKey.col)
     assertEquals(0, minKey.row)
     assertEquals(crs, result._2.crs)
-    assertTrue(1 <= all.length)
-    assertEquals((cols * rows).toInt, all.length)
+    assertTrue(tileCount >= 1)
+    assertEquals((cols * rows).toLong, tileCount)
   }
 
   @Test
@@ -886,15 +883,12 @@ class FileLayerProviderTest extends RasterMatchers {
     val cols = math.ceil((boundingBox.extent.width / res) / 256.0)
     val rows = math.ceil((boundingBox.extent.height / res) / 256.0)
 
-    val cube = result._1
-    //val ids = cube.values.map(_.data._2.id).distinct().collect()
-    //val count = cube.count()
-    val all = cube.collect()
+    val tileCount = result._1.count()
 
     assertEquals(0, minKey.col)
     assertEquals(0, minKey.row)
     assertEquals(LatLng, result._2.crs)
-    assertEquals(12, all.length)
+    assertEquals(12L, tileCount)
   }
 
   @Test
@@ -947,16 +941,13 @@ class FileLayerProviderTest extends RasterMatchers {
     val cols = math.ceil(((boundingBox.extent.width + 20.0 * buffer) / 10.0) / layout.tileCols)
     val rows = math.ceil(((boundingBox.extent.height + 20.0 * buffer) / 10.0) / layout.tileRows)
 
-    val cube = result._1
-    //val ids = cube.values.map(_.data._2.id).distinct().collect()
-    //val count = cube.count()
-    val all = cube.collect()
+    val tileCount = result._1.count()
 
     assertEquals(0, minKey.col)
     assertEquals(0, minKey.row)
     assertEquals(crs, result._2.crs)
-    assertTrue(1 <= all.length) // dependant on selectLayoutScheme
-    assertEquals((cols * rows).toInt, all.length)
+    assertTrue(tileCount >= 1) // dependant on selectLayoutScheme
+    assertEquals((cols * rows).toLong, tileCount)
 
     assertEquals(505110.0 - 1000.0, result._2.extent.xmin, 0.01)
     assertEquals(515350.0 + buffer * 10.0, result._2.extent.xmax, 0.01)
@@ -1172,8 +1163,7 @@ class FileLayerProviderTest extends RasterMatchers {
     )
     assertEquals(CellSize(500, 500), tileLayer.metadata.cellSize)
     assertEquals(unaligned500mBox.extent.xmin, tileLayer.metadata.layout.extent.xmin, 1e-6)
-    val tiles = tileLayer.collect()
-    assertTrue(tiles.nonEmpty, "Expected non-empty tiles from MODIS h26v06 HDF4 file")
+    assertTrue(tileLayer.count() > 0, "Expected non-empty tiles from MODIS h26v06 HDF4 file")
   }
 
   @EnabledIf("org.openeo.geotrelliscommon.TestConditions#hasMTDAData")
@@ -1309,7 +1299,7 @@ class FileLayerProviderTest extends RasterMatchers {
     )
     val cubeSpatial = layer.toSpatial()
     cubeSpatial.writeGeoTiff(f"$outDir/testPixelValueOffsetNeededDark.tiff")
-    val band = cubeSpatial.collect().array(0)._2.toArrayTile().band(0)
+    val band = cubeSpatial.first()._2.band(0)
 
     assertEquals(682f, band.get(20, 140).toFloat, 1f)
     assertEquals(-582f, band.get(133, 151).toFloat, 1f)
@@ -1346,7 +1336,7 @@ class FileLayerProviderTest extends RasterMatchers {
 
     val cubeSpatial = layer.toSpatial()
     cubeSpatial.writeGeoTiff(outDir + "/testMissingS2.tiff")
-    val band = cubeSpatial.collect().array(0)._2.toArrayTile().band(0)
+    val band = cubeSpatial.first()._2.band(0)
     assertEquals(8, band.get(200, 200))
   }
 
@@ -1433,8 +1423,7 @@ class FileLayerProviderTest extends RasterMatchers {
         java.util.Arrays.asList("IMG_DATA_Band_SCL_20m_Tile1_Data"),
       )
 
-      val layer_collected = layer.collect()
-      assertTrue(layer_collected.isEmpty)
+      assertTrue(layer.isEmpty())
       val cubeSpatial = layer.toSpatial()
 
       cubeSpatial.writeGeoTiff(outDir + "/testImpossibleIntersection_" + crsName.replace(":", "_") + ".tiff")
@@ -1461,8 +1450,7 @@ class FileLayerProviderTest extends RasterMatchers {
       dataCubeParameters,
     )
 
-    val layer_collected = layer.collect()
-    assertTrue(layer_collected.nonEmpty)
+    assertFalse(layer.isEmpty())
     val cubeSpatial = layer.toSpatial()
 
     val tiffPath = outDir + "/testAntimerideanArtifacts.tiff"
@@ -1806,7 +1794,7 @@ class FileLayerProviderTest extends RasterMatchers {
 
     // raw Short is widened to Int with NODATA rather than given a NODATA value of 0
     assertEquals(IntConstantNoDataCellType, cube.metadata.cellType)
-    assertTrue(cube.values.collect().forall(_.cellType == IntConstantNoDataCellType))
+    assertEquals(0L, cube.values.filter(_.cellType != IntConstantNoDataCellType).count())
 
     val Raster(multibandTile, extent) = cube
       .toSpatial()

@@ -120,16 +120,16 @@ class MergeCubesSpec {
     val otherCrs = CRS.fromEpsgCode(32631)
     val extentLatLng = extentEpsg32631.reproject(otherCrs, LatLng)
     val tileLayerRDD = tileToSpaceTimeDataCube(specialTile, Some(extentLatLng))
-    saveRDD(tileLayerRDD.toSpatial(tileLayerRDD.keys.collect().head.time), 1, path + "tileLayerRDD.tiff")
+    saveRDD(tileLayerRDD.toSpatial(tileLayerRDD.keys.first().time), 1, path + "tileLayerRDD.tiff")
     val extend = tileLayerRDD.metadata.layout.extent
     val ld = LayoutDefinition(RasterExtent(extentEpsg32631, CellSize(extentEpsg32631.width / specialTile.cols, extentEpsg32631.height / specialTile.rows)), specialTile.cols, specialTile.rows)
     val tileLayerRDD_tiled = tileLayerRDD.reproject(otherCrs, ld)._2
-    saveRDD(tileLayerRDD_tiled.toSpatial(tileLayerRDD_tiled.keys.collect().head.time), 1, path + "tileLayerRDD_tiled.tiff")
+    saveRDD(tileLayerRDD_tiled.toSpatial(tileLayerRDD_tiled.keys.first().time), 1, path + "tileLayerRDD_tiled.tiff")
 
     val wrappedRDD = new OpenEORasterCube[SpaceTimeKey](tileLayerRDD.rdd, tileLayerRDD.metadata, new OpenEORasterCubeMetadata(Seq("B01", "B02")))
     val merged = new OpenEOProcesses().mergeCubes(wrappedRDD, tileLayerRDD_tiled, null)
-    saveRDD(wrappedRDD.toSpatial(wrappedRDD.keys.collect().head.time), 1, path + "wrappedRDD.tiff")
-    saveRDD(merged.toSpatial(merged.keys.collect().head.time), 1, path + "merged.tiff")
+    saveRDD(wrappedRDD.toSpatial(wrappedRDD.keys.first().time), 1, path + "wrappedRDD.tiff")
+    saveRDD(merged.toSpatial(merged.keys.first().time), 1, path + "merged.tiff")
 
     val firstTile: MultibandTile = merged.toJavaRDD().take(1).get(0)._2
     assertEquals(4, firstTile.bandCount)
@@ -151,8 +151,8 @@ class MergeCubesSpec {
 
     val wrappedRDD = new OpenEORasterCube[SpaceTimeKey](tileLayerRDD.rdd, tileLayerRDD.metadata, new OpenEORasterCubeMetadata(Seq("B01", "B02")))
     val merged = new OpenEOProcesses().mergeCubes(wrappedRDD, tileLayerRDD_tiled, null)
-    saveRDD(wrappedRDD.toSpatial(wrappedRDD.keys.collect().head.time), 1, path + "wrappedRDD.tiff")
-    saveRDD(merged.toSpatial(merged.keys.collect().head.time), 1, path + "merged.tiff")
+    saveRDD(wrappedRDD.toSpatial(wrappedRDD.keys.first().time), 1, path + "wrappedRDD.tiff")
+    saveRDD(merged.toSpatial(merged.keys.first().time), 1, path + "merged.tiff")
 
     val firstTile: MultibandTile = merged.toJavaRDD().take(1).get(0)._2
     assertEquals(4, firstTile.bandCount)
@@ -185,10 +185,10 @@ class MergeCubesSpec {
     def aggregate(rdd: MultibandTileLayerRDD[SpaceTimeKey],
             aggregationType: AggregationType.Value,
            ): MultibandTileLayerRDD[SpaceTimeKey] = {
-      val startDate = rdd.keys.collect().head.time
       if (aggregationType == AggregationType.no) {
         rdd
       } else {
+        val startDate = rdd.keys.first().time
         val intervals = if (aggregationType == AggregationType.extraNoData) {
           List(startDate, startDate, startDate.plusMonths(1), startDate.plusMonths(1)).map(DateTimeFormatter.ISO_INSTANT.format(_)).asJava
         } else {
@@ -221,11 +221,11 @@ class MergeCubesSpec {
 
     val tileLayerRDD_RG = new OpenEOProcesses().mergeCubes(tileLayerRDD_R, tileLayerRDD_G, null)
     val tileLayerRDD_RGB = new OpenEOProcesses().mergeCubes(tileLayerRDD_RG, tileLayerRDD_B, null)
-    saveRDD(tileLayerRDD_R.toSpatial(tileLayerRDD_R.keys.collect().head.time), -1, path + "tileLayerRDD_R.tiff")
-    saveRDD(tileLayerRDD_G.toSpatial(tileLayerRDD_G.keys.collect().head.time), -1, path + "tileLayerRDD_G.tiff")
-    saveRDD(tileLayerRDD_B.toSpatial(tileLayerRDD_B.keys.collect().head.time), -1, path + "tileLayerRDD_B.tiff")
-    saveRDD(tileLayerRDD_RG.toSpatial(tileLayerRDD_RG.keys.collect().head.time), -1, path + "tileLayerRDD_RG.tiff")
-    saveRDD(tileLayerRDD_RGB.toSpatial(tileLayerRDD_RGB.keys.collect().head.time), -1, path + "tileLayerRDD_RGB.tiff")
+    saveRDD(tileLayerRDD_R.toSpatial(tileLayerRDD_R.keys.first().time), -1, path + "tileLayerRDD_R.tiff")
+    saveRDD(tileLayerRDD_G.toSpatial(tileLayerRDD_G.keys.first().time), -1, path + "tileLayerRDD_G.tiff")
+    saveRDD(tileLayerRDD_B.toSpatial(tileLayerRDD_B.keys.first().time), -1, path + "tileLayerRDD_B.tiff")
+    saveRDD(tileLayerRDD_RG.toSpatial(tileLayerRDD_RG.keys.first().time), -1, path + "tileLayerRDD_RG.tiff")
+    saveRDD(tileLayerRDD_RGB.toSpatial(tileLayerRDD_RGB.keys.first().time), -1, path + "tileLayerRDD_RGB.tiff")
     // No error should pop up when saving the images.
   }
 
@@ -1194,32 +1194,29 @@ class MergeCubesSpec {
   @Test def testMergeSparseRDD(): Unit = {
     val idx1 = Seq( SpatialKey(3, 1), SpatialKey(7, 2))
     val sparseLayer1 = LayerFixtures.aSparseSpacetimeTileLayerRdd(idx1)
-    val c1Keys = sparseLayer1.map(_._1.spatialKey).distinct().collect()
-    print(c1Keys)
     val idx2 = Seq( SpatialKey(3, 1), SpatialKey(6, 2), SpatialKey(1, 3))
     val sparseLayer2 = LayerFixtures.aSparseSpacetimeTileLayerRdd(idx2)
     val merged = new OpenEOProcesses().mergeCubes(sparseLayer1,sparseLayer2,operator=null)
-    val localTiles = merged.collect()
+    val spatialKeys = merged.keys.map(_.spatialKey).collect().toSet
     assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     assertTrue(merged.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[SparseSpaceTimePartitioner])
-    assertEquals((idx1++idx2).toSet,localTiles.map(_._1.spatialKey).toSet)
+    assertEquals((idx1++idx2).toSet,spatialKeys)
   }
 
   @Test def testMergeSparseRDDByTile(): Unit = {
     val idx1 = Seq( SpatialKey(3, 1), SpatialKey(7, 2))
     val sparseLayer1 = LayerFixtures.aSparseSpacetimeTileLayerRdd(idx1)
-    val c1Keys = sparseLayer1.map(_._1.spatialKey).distinct().collect()
     val idx2 = Seq( SpatialKey(3, 1), SpatialKey(6, 2), SpatialKey(1, 3))
     val sparseLayer2 = LayerFixtures.aSparseSpacetimeTileLayerRdd(idx2)
 
     val repart1 = repartitionByTile(sparseLayer1, idx1)
     assertTrue(repart1.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[ByTileSpacetimePartitioner])
     val merged = new OpenEOProcesses().mergeCubes(repart1,repartitionByTile(sparseLayer2,idx2),operator=null)
-    val localTiles = merged.collect()
+    val spatialKeys = merged.keys.map(_.spatialKey).collect().toSet
     assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     val index = merged.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index
     assertTrue(index.isInstanceOf[ByTileSpacetimePartitioner])
-    assertEquals((idx1++idx2).toSet,localTiles.map(_._1.spatialKey).toSet)
+    assertEquals((idx1++idx2).toSet,spatialKeys)
     assertEquals((idx1++idx2).distinct.sorted.toList,index.asInstanceOf[SpatialKeysProvider].spatialKeys.get.toList)
   }
 
@@ -1232,23 +1229,19 @@ class MergeCubesSpec {
   @Test def testMergeSparseRDDDifferentCrs(): Unit = {
     val idx1 = Seq( SpatialKey(3, 1), SpatialKey(7, 2))
     val sparseLayer1 = LayerFixtures.aSparseSpacetimeTileLayerRdd(idx1)
-    val c1Keys = sparseLayer1.map(_._1.spatialKey).distinct().collect()
-    print(c1Keys)
     val sparseLayer2 = LayerFixtures.sentinel2B04LayerSparse
     assertNotEquals(sparseLayer1.metadata.crs,sparseLayer2.metadata.crs)
     val merged = new OpenEOProcesses().mergeCubes(sparseLayer1,sparseLayer2,operator=null)
-    val localTiles = merged.collect()
+    val spatialKeys = merged.keys.map(_.spatialKey).collect().toSet
     assertTrue(merged.partitioner.get.isInstanceOf[SpacePartitioner[_]])
     assertTrue(merged.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[SparseSpaceTimePartitioner])
-    assertEquals(Set(SpatialKey(3,1), SpatialKey(7,2), SpatialKey(4,0)),localTiles.map(_._1.spatialKey).toSet)
+    assertEquals(Set(SpatialKey(3,1), SpatialKey(7,2), SpatialKey(4,0)),spatialKeys)
   }
 
   @Test def testMergeSparseRDDWithPartitionerNone(): Unit = {
     val idx1 = Seq( SpatialKey(3, 1), SpatialKey(7, 2))
 
     val sparseLayer1 = LayerFixtures.aSparseSpacetimeTileLayerRdd(idx1)
-    val c1Keys = sparseLayer1.map(_._1.spatialKey).distinct().collect()
-    print(c1Keys)
     val idx2 = Seq( SpatialKey(3, 1), SpatialKey(6, 2), SpatialKey(1, 3))
     val collection = aSpacetimeTileLayerRdd(8,4,4,crs = CRS.fromName("EPSG:4087"))
     val sparseLayer2 = collection._1.withContext{_.filter(t => idx2.contains(t._1.spatialKey))}
@@ -1557,8 +1550,8 @@ class MergeCubesSpec {
     }
 
     val merged = new OpenEOProcesses().mergeCubes(withByTile(sparseLayer1, idx1, 4), withByTile(sparseLayer2, idx2, 4), operator = null)
-    val localTiles = merged.collect()
-    assertEquals((idx1 ++ idx2).toSet, localTiles.map { case (key, _) => key.spatialKey }.toSet)
+    val spatialKeys = merged.keys.map(_.spatialKey).collect().toSet
+    assertEquals((idx1 ++ idx2).toSet, spatialKeys)
     merged.partitioner match {
       case Some(sp: SpacePartitioner[_]) =>
         sp.index match {
