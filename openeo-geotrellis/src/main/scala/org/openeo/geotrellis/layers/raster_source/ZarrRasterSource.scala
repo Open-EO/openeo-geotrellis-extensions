@@ -1,5 +1,6 @@
 package org.openeo.geotrellis.layers.raster_source
 
+import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
 import dev.zarr.zarrjava.core.{Array => ZArray, Attributes, Group => ZGroup, Node => ZNode}
 import dev.zarr.zarrjava.store.{FilesystemStore, S3Store, Store, StoreHandle}
 import geotrellis.proj4.{CRS, LatLng}
@@ -15,6 +16,7 @@ import org.slf4j.LoggerFactory
 import java.io.{ByteArrayInputStream, IOException, InputStream}
 import java.net.URI
 import java.nio.ByteBuffer
+import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters._
 
 /**
@@ -29,6 +31,13 @@ object ZarrRasterSource {
   private val SpatialXNames = Seq("x", "lon", "longitude", "X", "LON")
   private val SpatialYNames = Seq("y", "lat", "latitude", "Y", "LAT")
   private val ReservedCoordNames = (SpatialXNames ++ SpatialYNames ++ Seq("t", "time", "spatial_ref", "crs", "band", "bands")).toSet
+
+  private final case class CachedZarrArray(array: ZArray, metadata: MetadataBundle)
+
+  private val arrayCache: Cache[(String, Option[String]), CachedZarrArray] = Caffeine.newBuilder()
+    .maximumSize(64)
+    .expireAfterAccess(10, TimeUnit.MINUTES)
+    .build()
 
   private final case class MetadataBundle(
     crs: CRS,
@@ -52,7 +61,7 @@ object ZarrRasterSource {
 
     override def exists(keys: Array[String]): Boolean = {
       try {
-        RangeReader(URI.create(keyUrl(keys))).totalLength >= 0L
+        CachingRangeReader.forRemote(keyUrl(keys)).totalLength >= 0L
       } catch {
         case _: Exception => false
       }
@@ -60,7 +69,7 @@ object ZarrRasterSource {
 
     override def get(keys: Array[String]): ByteBuffer = {
       try {
-        val rr = RangeReader(URI.create(keyUrl(keys)))
+        val rr = CachingRangeReader.forRemote(keyUrl(keys))
         val len = rr.totalLength.toInt
         ByteBuffer.wrap(rr.readRange(0L, len))
       } catch {
@@ -70,7 +79,7 @@ object ZarrRasterSource {
 
     override def get(keys: Array[String], start: Long): ByteBuffer = {
       try {
-        val rr = RangeReader(URI.create(keyUrl(keys)))
+        val rr = CachingRangeReader.forRemote(keyUrl(keys))
         val len = (rr.totalLength - start).toInt
         if (len <= 0) ByteBuffer.allocate(0)
         else ByteBuffer.wrap(rr.readRange(start, len))
@@ -81,7 +90,7 @@ object ZarrRasterSource {
 
     override def get(keys: Array[String], start: Long, end: Long): ByteBuffer = {
       try {
-        val rr = RangeReader(URI.create(keyUrl(keys)))
+        val rr = CachingRangeReader.forRemote(keyUrl(keys))
         val len = math.max(0L, end - start).toInt
         if (len <= 0) ByteBuffer.allocate(0)
         else ByteBuffer.wrap(rr.readRange(start, len))
@@ -110,7 +119,7 @@ object ZarrRasterSource {
 
     override def getSize(keys: Array[String]): Long = {
       try {
-        RangeReader(URI.create(keyUrl(keys))).totalLength
+        CachingRangeReader.forRemote(keyUrl(keys)).totalLength
       } catch {
         case _: Exception => -1L
       }
@@ -203,7 +212,18 @@ case class ZarrRasterSource(
 
   private lazy val sourcePath: String = arrayName.map(a => s"""ZARR:"$path":/$a""").getOrElse(path)
 
-  @transient private lazy val baseMetadata: MetadataBundle = loadMetadata()
+  @transient private lazy val cachedEntry: CachedZarrArray = {
+    val key = (RangeReaderUtils.normalizePath(path), arrayName)
+    val existing = arrayCache.getIfPresent(key)
+    if (existing != null) existing
+    else {
+      val loaded = loadArrayAndMetadata()
+      arrayCache.put(key, loaded)
+      loaded
+    }
+  }
+
+  private def baseMetadata: MetadataBundle = cachedEntry.metadata
 
   override def metadata: RasterMetadata = this
 
@@ -259,11 +279,7 @@ case class ZarrRasterSource(
     ResamplingRasterSource(this, resampleTarget, method, strategy, targetCellType)
 
   private def readBands(bounds: GridBounds[Long], bands: Seq[Int]): Seq[Tile] = {
-    val store = openStore(path)
-    val arrayHandle =
-      if (baseMetadata.arrayPath.isEmpty) store.resolve()
-      else store.resolve(baseMetadata.arrayPath.split("/").filter(_.nonEmpty): _*)
-    val zArray = ZArray.open(arrayHandle)
+    val zArray = cachedEntry.array
 
     val totalRows = baseMetadata.gridExtent.rows
     val width = bounds.width.toInt
@@ -280,36 +296,27 @@ case class ZarrRasterSource(
 
       val raw = zArray.read(offset, shape)
       val reduced = if (baseMetadata.rank == 3) raw.reduce(0) else raw
-      val index = reduced.getIndex
-      val data = Array.ofDim[Double](width * height)
-
-      var row = 0
-      while (row < height) {
-        val srcRow = if (flipY) (height - 1 - row) else row
-        var col = 0
-        while (col < width) {
-          val value = reduced.getDouble(index.set(srcRow, col))
-          data(row * width + col) =
-            if (noDataValue.exists(nd => java.lang.Double.compare(nd, value) == 0)) Double.NaN else value
-          col += 1
-        }
-        row += 1
-      }
-
-      DoubleArrayTile(data, width, height).convert(baseMetadata.cellType)
+      NetCDFRasterSource.ma2ArrayToTile(
+        values = reduced,
+        width = width,
+        height = height,
+        cellType = baseMetadata.cellType,
+        noDataValue = noDataValue,
+        flipY = flipY
+      )
     }
   }
 
-  private def loadMetadata(): MetadataBundle = {
+  private def loadArrayAndMetadata(): CachedZarrArray = {
     val store = openStore(path)
     val rootNode = ZNode.open(store.resolve())
 
     rootNode match {
       case zArray: ZArray =>
-        buildMetadataFromArray(store, None, zArray, arrayPath = "")
+        CachedZarrArray(zArray, buildMetadataFromArray(store, None, zArray, arrayPath = ""))
       case zGroup: ZGroup =>
         val (selectedName, zArray) = selectDataArray(zGroup)
-        buildMetadataFromArray(store, Some(zGroup), zArray, arrayPath = selectedName)
+        CachedZarrArray(zArray, buildMetadataFromArray(store, Some(zGroup), zArray, arrayPath = selectedName))
       case other =>
         throw new IOException(s"Unsupported Zarr node type ${other.getClass.getName} at $path")
     }

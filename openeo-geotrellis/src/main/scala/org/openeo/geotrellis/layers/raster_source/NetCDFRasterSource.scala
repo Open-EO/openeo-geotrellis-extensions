@@ -1,5 +1,6 @@
 package org.openeo.geotrellis.layers.raster_source
 
+import com.github.benmanes.caffeine.cache.{Cache, Caffeine, RemovalCause}
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.raster._
 import geotrellis.raster.io.geotiff.OverviewStrategy
@@ -10,10 +11,49 @@ import ucar.ma2.{InvalidRangeException, Range, Section}
 import ucar.nc2.{NetcdfFile, NetcdfFiles, Variable}
 
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters._
 
 object NetCDFRasterSource {
   private val logger = LoggerFactory.getLogger(getClass)
+
+  private val NetcdfHandleCacheSize: Long =
+    sys.env.get("NETCDF_HANDLE_CACHE_SIZE")
+      .orElse(sys.env.get("GDAL_DATASET_CACHE_SIZE"))
+      .flatMap(_.trim.toLongOption)
+      .filter(_ > 0L)
+      .getOrElse(32L)
+
+  private final class CachedNetcdfHandle(val ncFile: NetcdfFile) {
+    @volatile private var closed: Boolean = false
+
+    def isClosed: Boolean = closed
+
+    def use[T](f: NetcdfFile => T): Option[T] = synchronized {
+      if (closed) None
+      else Some(f(ncFile))
+    }
+
+    def close(): Unit = synchronized {
+      if (!closed) {
+        closed = true
+        try ncFile.close() catch { case _: Exception => () }
+      }
+    }
+  }
+
+  private val netcdfHandleCache: Cache[String, CachedNetcdfHandle] = Caffeine.newBuilder()
+    .maximumSize(NetcdfHandleCacheSize)
+    .expireAfterAccess(5, TimeUnit.MINUTES)
+    .removalListener((_: String, handle: CachedNetcdfHandle, _: RemovalCause) => {
+      if (handle != null) handle.close()
+    })
+    .build()
+
+  private val metadataCache: Cache[(String, String), MetadataBundle] = Caffeine.newBuilder()
+    .maximumSize(4096)
+    .expireAfterAccess(15, TimeUnit.MINUTES)
+    .build()
 
   case class ParsedSource(path: String, variableName: String)
 
@@ -53,27 +93,118 @@ object NetCDFRasterSource {
     yAscending: Boolean
   )
 
+  private def openFreshNetcdfFile(normalized: String): NetcdfFile = {
+    if (RangeReaderUtils.isRemote(normalized)) {
+      val raf = RangeReaderRandomAccessFile.open(normalized)
+      try {
+        NetcdfFiles.open(raf, normalized, null, null)
+      } catch {
+        case t: Throwable =>
+          raf.close()
+          throw t
+      }
+    } else {
+      val localPath = RangeReaderUtils.toLocalPath(normalized).toString
+      NetcdfFiles.open(localPath)
+    }
+  }
+
   private[raster_source] def openNetcdfFile[T](path: String)(f: NetcdfFile => T): T = {
     val normalized = RangeReaderUtils.normalizePath(path)
-    val ncFile: NetcdfFile =
-      if (RangeReaderUtils.isRemote(normalized)) {
-        val raf = RangeReaderRandomAccessFile.open(normalized)
-        try {
-          NetcdfFiles.open(raf, normalized, null, null)
-        } catch {
-          case t: Throwable =>
-            raf.close()
-            throw t
+    var attempt = 0
+    while (attempt < 2) {
+      val existing = netcdfHandleCache.getIfPresent(normalized)
+      val handle =
+        if (existing != null && !existing.isClosed) existing
+        else {
+          val opened = new CachedNetcdfHandle(openFreshNetcdfFile(normalized))
+          val prev = netcdfHandleCache.asMap().putIfAbsent(normalized, opened)
+          if (prev != null && !prev.isClosed) {
+            opened.close()
+            prev
+          } else {
+            if (prev != null) netcdfHandleCache.put(normalized, opened)
+            opened
+          }
         }
-      } else {
-        val localPath = RangeReaderUtils.toLocalPath(normalized).toString
-        NetcdfFiles.open(localPath)
-      }
 
-    try {
-      f(ncFile)
-    } finally {
-      ncFile.close()
+      try {
+        handle.use(f) match {
+          case Some(result) => return result
+          case None =>
+            netcdfHandleCache.invalidate(normalized)
+            attempt += 1
+        }
+      } catch {
+        case e: IOException =>
+          netcdfHandleCache.invalidate(normalized)
+          throw e
+      }
+    }
+    throw new IOException(s"Failed to access NetCDF/HDF file $normalized after cache retry")
+  }
+
+  private[raster_source] def invalidateCaches(): Unit = {
+    netcdfHandleCache.invalidateAll()
+    metadataCache.invalidateAll()
+  }
+
+  /**
+   * Converts a 2D `ucar.ma2.Array` directly into a GeoTrellis [[Tile]] matching `cellType`,
+   * avoiding intermediate `Array[Double]` allocations on native integral/float types.
+   */
+  private[raster_source] def ma2ArrayToTile(
+    values: ucar.ma2.Array,
+    width: Int,
+    height: Int,
+    cellType: CellType,
+    noDataValue: Option[Double],
+    flipY: Boolean
+  ): Tile = {
+    val raw1D = values.copyTo1DJavaArray()
+
+    def flipRows[A](arr: Array[A]): Array[A] = {
+      if (!flipY || height <= 1) return arr
+      val out = arr.clone()
+      var r = 0
+      while (r < height) {
+        System.arraycopy(arr, (height - 1 - r) * width, out, r * width, width)
+        r += 1
+      }
+      out
+    }
+
+    (raw1D, cellType) match {
+      case (bytes: Array[Byte], ct: UByteCells) =>
+        UByteArrayTile(flipRows(bytes), width, height, ct)
+      case (bytes: Array[Byte], ct: ByteCells) =>
+        ByteArrayTile(flipRows(bytes), width, height, ct)
+      case (shorts: Array[Short], ct: UShortCells) =>
+        UShortArrayTile(flipRows(shorts), width, height, ct)
+      case (shorts: Array[Short], ct: ShortCells) =>
+        ShortArrayTile(flipRows(shorts), width, height, ct)
+      case (ints: Array[Int], ct: IntCells) =>
+        IntArrayTile(flipRows(ints), width, height, ct)
+      case (floats: Array[Float], ct: FloatCells) =>
+        FloatArrayTile(flipRows(floats), width, height, ct)
+      case (doubles: Array[Double], ct: DoubleCells) =>
+        DoubleArrayTile(flipRows(doubles), width, height, ct)
+      case _ =>
+        val data = Array.ofDim[Double](width * height)
+        val index = values.getIndex
+        var row = 0
+        while (row < height) {
+          val srcRow = if (flipY) (height - 1 - row) else row
+          var col = 0
+          while (col < width) {
+            val value = values.getDouble(index.set(srcRow, col))
+            data(row * width + col) =
+              if (noDataValue.exists(nd => java.lang.Double.compare(nd, value) == 0)) Double.NaN else value
+            col += 1
+          }
+          row += 1
+        }
+        DoubleArrayTile(data, width, height).convert(cellType)
     }
   }
 
@@ -120,7 +251,16 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
 
   @transient private lazy val logger = LoggerFactory.getLogger(getClass)
 
-  @transient private lazy val baseMetadata: MetadataBundle = loadMetadata()
+  @transient private lazy val baseMetadata: MetadataBundle = {
+    val key = (RangeReaderUtils.normalizePath(path), variableName)
+    val cached = metadataCache.getIfPresent(key)
+    if (cached != null) cached
+    else {
+      val loaded = loadMetadata()
+      metadataCache.put(key, loaded)
+      loaded
+    }
+  }
   private lazy val sourcePath: String = s"""NETCDF:"$path":$variableName"""
 
   override def metadata: RasterMetadata = this
@@ -185,27 +325,14 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
           throw new IOException(s"Invalid read bounds $bounds for $sourcePath", e)
       }
 
-      val width = bounds.width.toInt
-      val height = bounds.height.toInt
-      val data = Array.ofDim[Double](width * height)
-      val index = values.getIndex
-      val noDataValue = baseMetadata.noDataValue
-      val flipY = baseMetadata.yAscending
-
-      var row = 0
-      while (row < height) {
-        val srcRow = if (flipY) (height - 1 - row) else row
-        var col = 0
-        while (col < width) {
-          val value = values.getDouble(index.set(srcRow, col))
-          data(row * width + col) =
-            if (noDataValue.exists(nd => java.lang.Double.compare(nd, value) == 0)) Double.NaN else value
-          col += 1
-        }
-        row += 1
-      }
-
-      DoubleArrayTile(data, width, height).convert(baseMetadata.cellType)
+      ma2ArrayToTile(
+        values = values,
+        width = bounds.width.toInt,
+        height = bounds.height.toInt,
+        cellType = baseMetadata.cellType,
+        noDataValue = baseMetadata.noDataValue,
+        flipY = baseMetadata.yAscending
+      )
     }
   }
 

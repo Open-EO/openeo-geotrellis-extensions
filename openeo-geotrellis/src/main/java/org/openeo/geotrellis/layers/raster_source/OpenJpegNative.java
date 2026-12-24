@@ -207,6 +207,10 @@ public interface OpenJpegNative extends Library {
 
     int opj_decode(Pointer codec, Pointer stream, Pointer image);
 
+    int opj_get_decoded_tile(Pointer codec, Pointer stream, Pointer image, int tileIndex);
+
+    int opj_set_decoded_resolution_factor(Pointer codec, int resFactor);
+
     int opj_end_decompress(Pointer codec, Pointer stream);
 
     void opj_image_destroy(Pointer image);

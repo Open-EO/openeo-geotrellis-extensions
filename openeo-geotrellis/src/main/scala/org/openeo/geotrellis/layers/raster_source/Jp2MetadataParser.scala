@@ -1,5 +1,6 @@
 package org.openeo.geotrellis.layers.raster_source
 
+import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.raster._
 import geotrellis.raster.io.geotiff.reader.GeoTiffReader
@@ -11,6 +12,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.Arrays
+import java.util.concurrent.TimeUnit
 import scala.xml.{Elem, XML}
 
 /**
@@ -33,6 +35,11 @@ object Jp2MetadataParser {
 
   private val EpsgPattern = """(?i)(?:EPSG(?:::+|/))(\d+)""".r
 
+  private val metadataCache: Cache[String, Jp2Metadata] = Caffeine.newBuilder()
+    .maximumSize(4096)
+    .expireAfterAccess(15, TimeUnit.MINUTES)
+    .build()
+
   final case class Jp2Metadata(
     width: Int,
     height: Int,
@@ -42,8 +49,41 @@ object Jp2MetadataParser {
     numDecompLevels: Int,
     crs: CRS,
     gridExtent: GridExtent[Long],
-    isRawCodestream: Boolean
+    isRawCodestream: Boolean,
+    imageX0: Int = 0,
+    imageY0: Int = 0,
+    tileWidth: Int = 0,
+    tileHeight: Int = 0,
+    tileX0: Int = 0,
+    tileY0: Int = 0
   ) {
+    def numTilesX: Int =
+      if (tileWidth <= 0) 1
+      else ((imageX0.toLong + width.toLong - tileX0.toLong + tileWidth.toLong - 1L) / tileWidth.toLong).toInt.max(1)
+
+    def numTilesY: Int =
+      if (tileHeight <= 0) 1
+      else ((imageY0.toLong + height.toLong - tileY0.toLong + tileHeight.toLong - 1L) / tileHeight.toLong).toInt.max(1)
+
+    def isTiledForCaching: Boolean =
+      (numTilesX.toLong * numTilesY.toLong > 1L) &&
+        tileWidth > 0 && tileHeight > 0 &&
+        tileWidth <= 2048 && tileHeight <= 2048 &&
+        imageX0 == 0 && imageY0 == 0 && tileX0 == 0 && tileY0 == 0
+
+    def tileBoundsAtReduce(tx: Int, ty: Int, reduceFactor: Int): GridBounds[Long] = {
+      val factor = 1L << reduceFactor
+      val x0 = tx.toLong * tileWidth.toLong
+      val y0 = ty.toLong * tileHeight.toLong
+      val x1 = math.min(width.toLong, (tx.toLong + 1L) * tileWidth.toLong)
+      val y1 = math.min(height.toLong, (ty.toLong + 1L) * tileHeight.toLong)
+      val colMin = (x0 + factor - 1L) / factor
+      val rowMin = (y0 + factor - 1L) / factor
+      val colMax = ((x1 + factor - 1L) / factor) - 1L
+      val rowMax = ((y1 + factor - 1L) / factor) - 1L
+      GridBounds[Long](colMin, rowMin, math.max(colMin, colMax), math.max(rowMin, rowMax))
+    }
+
     def cellType: CellType = {
       if (precision <= 8) {
         if (signed) ByteCellType else UByteCellType
@@ -77,10 +117,24 @@ object Jp2MetadataParser {
     bandCount: Int,
     precision: Int,
     signed: Boolean,
-    numDecompLevels: Int
+    numDecompLevels: Int,
+    imageX0: Int,
+    imageY0: Int,
+    tileWidth: Int,
+    tileHeight: Int,
+    tileX0: Int,
+    tileY0: Int
   )
 
   def parse(rangeReader: RangeReader, location: String): Jp2Metadata = {
+    val cached = metadataCache.getIfPresent(location)
+    if (cached != null) return cached
+    val parsed = parseUncached(rangeReader, location)
+    metadataCache.put(location, parsed)
+    parsed
+  }
+
+  private def parseUncached(rangeReader: RangeReader, location: String): Jp2Metadata = {
     val fileLength = rangeReader.totalLength
     if (fileLength < 12) {
       throw new IOException(s"JPEG2000 file too small ($fileLength bytes): $location")
@@ -109,7 +163,13 @@ object Jp2MetadataParser {
         numDecompLevels = cs.numDecompLevels,
         crs = LatLng,
         gridExtent = defaultExtent,
-        isRawCodestream = true
+        isRawCodestream = true,
+        imageX0 = cs.imageX0,
+        imageY0 = cs.imageY0,
+        tileWidth = cs.tileWidth,
+        tileHeight = cs.tileHeight,
+        tileX0 = cs.tileX0,
+        tileY0 = cs.tileY0
       )
     }
 
@@ -209,7 +269,13 @@ object Jp2MetadataParser {
       numDecompLevels = numDecompLevels,
       crs = resolvedGeo.crs,
       gridExtent = finalGridExtent,
-      isRawCodestream = false
+      isRawCodestream = false,
+      imageX0 = csHeaderOpt.map(_.imageX0).getOrElse(0),
+      imageY0 = csHeaderOpt.map(_.imageY0).getOrElse(0),
+      tileWidth = csHeaderOpt.map(_.tileWidth).getOrElse(0),
+      tileHeight = csHeaderOpt.map(_.tileHeight).getOrElse(0),
+      tileX0 = csHeaderOpt.map(_.tileX0).getOrElse(0),
+      tileY0 = csHeaderOpt.map(_.tileY0).getOrElse(0)
     )
   }
 
@@ -394,20 +460,26 @@ object Jp2MetadataParser {
     var precision = -1
     var signed = false
     var numDecompLevels = 0
+    var imageX0 = 0
+    var imageY0 = 0
+    var tileWidth = 0
+    var tileHeight = 0
+    var tileX0 = 0
+    var tileY0 = 0
 
     while (pos + 2 <= bytes.length) {
       val marker = ((bytes(pos) & 0xFF) << 8) | (bytes(pos + 1) & 0xFF)
       pos += 2
       if (marker == 0xFF90 || marker == 0xFF93 || marker == 0xFFD9) {
         // SOT, SOD, or EOC: main header ended
-        return CodestreamHeader(width, height, bandCount, precision, signed, numDecompLevels)
+        return CodestreamHeader(width, height, bandCount, precision, signed, numDecompLevels, imageX0, imageY0, tileWidth, tileHeight, tileX0, tileY0)
       }
       if ((marker & 0xFF00) != 0xFF00 || pos + 2 > bytes.length) {
-        return CodestreamHeader(width, height, bandCount, precision, signed, numDecompLevels)
+        return CodestreamHeader(width, height, bandCount, precision, signed, numDecompLevels, imageX0, imageY0, tileWidth, tileHeight, tileX0, tileY0)
       }
       val segLen = ((bytes(pos) & 0xFF) << 8) | (bytes(pos + 1) & 0xFF)
       if (segLen < 2 || pos + segLen > bytes.length) {
-        return CodestreamHeader(width, height, bandCount, precision, signed, numDecompLevels)
+        return CodestreamHeader(width, height, bandCount, precision, signed, numDecompLevels, imageX0, imageY0, tileWidth, tileHeight, tileX0, tileY0)
       }
       val segStart = pos + 2
       marker match {
@@ -418,13 +490,19 @@ object Jp2MetadataParser {
           val ysiz = bb.getInt()
           val xosiz = bb.getInt()
           val yosiz = bb.getInt()
-          bb.getInt() // XTsiz
-          bb.getInt() // YTsiz
-          bb.getInt() // XTOsiz
-          bb.getInt() // YTOsiz
+          val xtsiz = bb.getInt()
+          val ytsiz = bb.getInt()
+          val xtosiz = bb.getInt()
+          val ytosiz = bb.getInt()
           val csiz = bb.getShort() & 0xFFFF
           width = xsiz - xosiz
           height = ysiz - yosiz
+          imageX0 = xosiz
+          imageY0 = yosiz
+          tileWidth = xtsiz
+          tileHeight = ytsiz
+          tileX0 = xtosiz
+          tileY0 = ytosiz
           bandCount = csiz
           if (bb.remaining() >= 3) {
             val ssiz = bb.get() & 0xFF
@@ -441,6 +519,6 @@ object Jp2MetadataParser {
       pos += segLen
     }
 
-    CodestreamHeader(width, height, bandCount, precision, signed, numDecompLevels)
+    CodestreamHeader(width, height, bandCount, precision, signed, numDecompLevels, imageX0, imageY0, tileWidth, tileHeight, tileX0, tileY0)
   }
 }

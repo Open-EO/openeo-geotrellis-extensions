@@ -1,6 +1,6 @@
 package org.openeo.geotrellis.layers.raster_source
 
-import geotrellis.util.{FileRangeReader, RangeReader}
+import geotrellis.util.RangeReader
 
 import java.net.URI
 import java.nio.file.{Files, Path, Paths}
@@ -67,9 +67,9 @@ object RangeReaderUtils {
   def openRangeReader(path: String): RangeReader = {
     val normalized = normalizePath(path)
     if (isRemote(normalized)) {
-      RangeReader(URI.create(normalized))
+      CachingRangeReader.forRemote(normalized)
     } else {
-      FileRangeReader(toLocalPath(normalized).toFile)
+      CachingRangeReader.forLocal(toLocalPath(normalized))
     }
   }
 

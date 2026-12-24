@@ -1,5 +1,6 @@
 package org.openeo.geotrellis.layers.raster_source
 
+import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
 import geotrellis.proj4.{CRS, LatLng}
 import geotrellis.raster._
 import geotrellis.raster.io.geotiff.OverviewStrategy
@@ -10,6 +11,7 @@ import ucar.ma2.{InvalidRangeException, Range, Section}
 import ucar.nc2.{Group, NetcdfFile, Variable}
 
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters._
 import scala.util.matching.Regex
 
@@ -19,6 +21,11 @@ import scala.util.matching.Regex
  */
 object HDF4RasterSource {
   private val logger = LoggerFactory.getLogger(getClass)
+
+  private val metadataCache: Cache[(String, String, String), MetadataBundle] = Caffeine.newBuilder()
+    .maximumSize(4096)
+    .expireAfterAccess(15, TimeUnit.MINUTES)
+    .build()
 
   private val ModisDefaultSinusoidalRadius = 6371007.181
 
@@ -145,7 +152,16 @@ case class HDF4RasterSource(
 
   private lazy val sourcePath: String = s"HDF4_EOS:EOS_GRID:$path:$gridName:$variableName"
 
-  @transient private lazy val baseMetadata: MetadataBundle = loadMetadata()
+  @transient private lazy val baseMetadata: MetadataBundle = {
+    val key = (RangeReaderUtils.normalizePath(path), gridName, variableName)
+    val cached = metadataCache.getIfPresent(key)
+    if (cached != null) cached
+    else {
+      val loaded = loadMetadata()
+      metadataCache.put(key, loaded)
+      loaded
+    }
+  }
 
   override def metadata: RasterMetadata = this
 
@@ -217,25 +233,14 @@ case class HDF4RasterSource(
           throw new IOException(s"Invalid read bounds $bounds for $sourcePath", e)
       }
 
-      val width = bounds.width.toInt
-      val height = bounds.height.toInt
-      val data = Array.ofDim[Double](width * height)
-      val index = values.getIndex
-      val noDataValue = baseMetadata.noDataValue
-
-      var row = 0
-      while (row < height) {
-        var col = 0
-        while (col < width) {
-          val value = values.getDouble(index.set(row, col))
-          data(row * width + col) =
-            if (noDataValue.exists(nd => java.lang.Double.compare(nd, value) == 0)) Double.NaN else value
-          col += 1
-        }
-        row += 1
-      }
-
-      DoubleArrayTile(data, width, height).convert(baseMetadata.cellType)
+      NetCDFRasterSource.ma2ArrayToTile(
+        values = values,
+        width = bounds.width.toInt,
+        height = bounds.height.toInt,
+        cellType = baseMetadata.cellType,
+        noDataValue = baseMetadata.noDataValue,
+        flipY = false
+      )
     }
   }
 

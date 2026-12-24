@@ -135,6 +135,52 @@ class NoGdalRasterSourcesTest {
   }
 
   @Test
+  def testJp2TiledStitchEdgeAndOverview(): Unit = {
+    assumeTrue(OpenJpegDecoder.isAvailable, "libopenjp2 not installed")
+
+    OpenJpegDecoder.invalidateCaches()
+    val rs = Jp2RasterSource(detfooJp2Path)
+
+    // MSK_DETFOO_B05.jp2 is 5490x5490 with 2048x2048 tiles; window spans all 4 tiles around (2048, 2048)
+    val crossBounds = GridBounds[Long](2032, 2032, 2063, 2063)
+    val stitched = rs.read(crossBounds).get.tile.band(0)
+    assertEquals(32, stitched.cols)
+    assertEquals(32, stitched.rows)
+
+    // Compare each quadrant of the stitched window against single-tile reads
+    val tl = rs.read(GridBounds[Long](2032, 2032, 2047, 2047)).get.tile.band(0)
+    val tr = rs.read(GridBounds[Long](2048, 2032, 2063, 2047)).get.tile.band(0)
+    val bl = rs.read(GridBounds[Long](2032, 2048, 2047, 2063)).get.tile.band(0)
+    val br = rs.read(GridBounds[Long](2048, 2048, 2063, 2063)).get.tile.band(0)
+    for (r <- 0 until 16; c <- 0 until 16) {
+      assertEquals(tl.get(c, r), stitched.get(c, r), s"TL mismatch at ($c,$r)")
+      assertEquals(tr.get(c, r), stitched.get(c + 16, r), s"TR mismatch at ($c,$r)")
+      assertEquals(bl.get(c, r), stitched.get(c, r + 16), s"BL mismatch at ($c,$r)")
+      assertEquals(br.get(c, r), stitched.get(c + 16, r + 16), s"BR mismatch at ($c,$r)")
+    }
+
+    // Far-corner partial edge tile (tile (2, 2) has size 1394x1394)
+    val edgeBounds = GridBounds[Long](5450, 5450, 5489, 5489)
+    val edgeTile = rs.read(edgeBounds).get.tile.band(0)
+    assertEquals(40, edgeTile.cols)
+    assertEquals(40, edgeTile.rows)
+
+    // Reduced-resolution overview crossing tile boundary (reduceFactor = 2 => tile boundary at 2048/4 = 512)
+    val ovr = rs.closestOverview(CellSize(80.0, 80.0), OverviewStrategy.DEFAULT).asInstanceOf[Jp2RasterSource]
+    assertEquals(2, ovr.reduceFactor)
+    val ovrCross = ovr.read(GridBounds[Long](504, 504, 519, 519)).get.tile.band(0)
+    assertEquals(16, ovrCross.cols)
+    assertEquals(16, ovrCross.rows)
+
+    // Far-corner edge at reduced resolution
+    val ovrCols = ovr.cols
+    val ovrRows = ovr.rows
+    val ovrEdge = ovr.read(GridBounds[Long](ovrCols - 20, ovrRows - 20, ovrCols - 1, ovrRows - 1)).get.tile.band(0)
+    assertEquals(20, ovrEdge.cols)
+    assertEquals(20, ovrEdge.rows)
+  }
+
+  @Test
   def testNetCdfHttpRangeStreaming(): Unit = {
     val localRs = NetCDFRasterSource(sampleNcPath, "B01")
     val bounds = GridBounds[Long](0, 0, 31, 31)
