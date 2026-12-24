@@ -332,7 +332,7 @@ class Sentinel2FileLayerProviderTest extends RasterMatchers {
     val date = ZonedDateTime.of(LocalDate.of(2024, 4, 22), MIDNIGHT, UTC)
     val bbox = ProjectedExtent(Extent(1.90283, 50.9579, 1.97116, 51.0034), LatLng)
 
-    var mask = layerProvider("org/openeo/geotrellis/multibandWithSpacetimeMask_features.json", NonEmptyList.of("SCENECLASSIFICATION_20M"), scheme = ZoomedLayoutScheme(WebMercator, 256)).readMultibandTileLayer(from = date, to = date, bbox, sc = sc)
+    val sceneClassification = layerProvider("org/openeo/geotrellis/multibandWithSpacetimeMask_features.json", NonEmptyList.of("SCENECLASSIFICATION_20M"), scheme = ZoomedLayoutScheme(WebMercator, 256)).readMultibandTileLayer(from = date, to = date, bbox, sc = sc)
 
     val builder: OpenEOProcessScriptBuilder = new OpenEOProcessScriptBuilder
     val args: util.Map[String, AnyRef] = dummyMap("x", "y")
@@ -341,34 +341,47 @@ class Sentinel2FileLayerProviderTest extends RasterMatchers {
     builder.argumentEnd()
     builder.constantArgument("y", 6)
     builder.expressionEnd("gte", args)
-    mask.toSpatial(date).writeGeoTiff(tempDir.resolve(f"Sentinel2FileLayerProvider_multiband_SCL_${parameters.hashCode()}.tif"), bbox)
     val p = new OpenEOProcesses()
-    mask = p.mapBands(mask, builder)
-    mask.toSpatial(date).writeGeoTiff(tempDir.resolve(f"Sentinel2FileLayerProvider_multiband_mask_${parameters.hashCode()}.tif"), bbox)
+    val mask = p.mapBands(sceneClassification, builder)
 
-    var layer = layerProvider("org/openeo/geotrellis/multibandWithSpacetimeMask_features2.json", NonEmptyList.of("TOC-B04_10M", "TOC-B03_10M", "TOC-B02_10M", "SCENECLASSIFICATION_20M"), scheme = ZoomedLayoutScheme(WebMercator, 256)).readMultibandTileLayer(from = date, to = date, bbox, Array(MultiPolygon(bbox.extent.toPolygon())),bbox.crs, sc = sc,zoom = 13,datacubeParams = Option.empty)
+    def loadLayer(features: String, params: Option[DataCubeParameters]) =
+      layerProvider(
+        s"org/openeo/geotrellis/$features",
+        NonEmptyList.of("TOC-B04_10M", "TOC-B03_10M", "TOC-B02_10M", "SCENECLASSIFICATION_20M"),
+        scheme = ZoomedLayoutScheme(WebMercator, 256)
+      ).readMultibandTileLayer(
+        from = date, to = date, bbox, Array(MultiPolygon(bbox.extent.toPolygon())), bbox.crs,
+        sc = sc, zoom = 13, datacubeParams = params
+      )
 
+    val output = tempDir.resolve(s"Sentinel2FileLayerProvider_multiband_${parameters.hashCode()}.tif")
+    var layer = loadLayer("multibandWithSpacetimeMask_features2.json", None)
     val originalCount = layer.count()
     parameters.maskingCube = Some(mask)
 
-    val listener = new GetInfoSparkListener()
-    SparkContext.getOrCreate().addSparkListener(listener)
+    mask.cache()
+    try {
+      // Materialize the mask before counting the stages used to load the masked layer.
+      mask.count()
+      val listener = new GetInfoSparkListener()
+      sc.addSparkListener(listener)
+      val maskedCount = try {
+        layer = loadLayer("multibandWithSpacetimeMask_features3.json", Some(parameters))
+        assertTrue(layer.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[ConfigurableSpaceTimePartitioner])
+        layer.cache()
+        layer.count()
+      } finally {
+        sc.removeSparkListener(listener)
+      }
+      assertTrue(Math.abs(expectedNBStages - listener.getStagesCompleted) <= 2)
+      p.rasterMask(layer, mask, Double.NaN).toSpatial(date).writeGeoTiff(output, bbox)
+      assertNotEquals(originalCount, maskedCount)
+    } finally {
+      layer.unpersist()
+      mask.unpersist()
+    }
 
-    layer = layerProvider("org/openeo/geotrellis/multibandWithSpacetimeMask_features3.json", NonEmptyList.of("TOC-B04_10M", "TOC-B03_10M", "TOC-B02_10M", "SCENECLASSIFICATION_20M"), scheme = ZoomedLayoutScheme(WebMercator, 256)).readMultibandTileLayer(from = date, to = date, bbox, Array(MultiPolygon(bbox.extent.toPolygon())),bbox.crs, sc = sc,zoom = 13,datacubeParams = Some(parameters))
-    print(layer.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index)
-    assertTrue(layer.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]].index.isInstanceOf[ConfigurableSpaceTimePartitioner])
-    val maskedCount = layer.count()
-    SparkContext.getOrCreate().removeSparkListener(listener)
-    assertTrue(Math.abs(expectedNBStages - listener.getStagesCompleted) <= 2)
-    val spatialLayer = p.rasterMask(layer,mask,Double.NaN)
-      .toSpatial(date)
-      .cache()
-
-    spatialLayer.writeGeoTiff(tempDir.resolve(f"Sentinel2FileLayerProvider_multiband_${parameters.hashCode()}.tif"), bbox)
-    assertNotEquals(originalCount,maskedCount)
-
-    val resultTiff = GeoTiff.readMultiband(tempDir.resolve(f"Sentinel2FileLayerProvider_multiband_${parameters.hashCode()}.tif"))
-
+    val resultTiff = GeoTiff.readMultiband(output)
     val refFile = Thread.currentThread().getContextClassLoader.getResource(refPath)
     val refTiff = GeoTiff.readMultiband(refFile.getPath)
 
