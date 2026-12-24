@@ -222,12 +222,7 @@ object SentinelAngleBandsLoadTest {
   private lazy val l2aSun = tileAngles(l2aPath).metadata.sunGrid.toOption.get
 
   private lazy val gdalAvailable: Boolean =
-    try {
-      com.azavea.gdal.GDALWarp.get_version_info("VERSION_NUM")
-      true
-    } catch {
-      case _: LinkageError => false
-    }
+    org.openeo.geotrellis.layers.raster_source.OpenJpegDecoder.isAvailable
 }
 
 class SentinelAngleBandsLoadTest {

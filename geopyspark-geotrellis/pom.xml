@@ -152,16 +152,6 @@
             <!-- Extra include, just for test classes-->
             <scope>test</scope>
         </dependency>
-        <dependency>
-            <groupId>com.azavea.geotrellis</groupId>
-            <artifactId>gdal-warp-bindings</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.locationtech.geotrellis</groupId>
-            <artifactId>geotrellis-gdal_${scala.binary.version}</artifactId>
-            <version>${geotrellis.version}</version>
-            <scope>compile</scope>
-        </dependency>
 
     </dependencies>
     <build>

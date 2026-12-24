@@ -2,7 +2,6 @@ package org.openeo.geotrellis.layers
 
 import _root_.io.opentelemetry.api._
 import cats.data.NonEmptyList
-import com.azavea.gdal.GDALWarp
 import com.github.benmanes.caffeine.cache.{CacheLoader, Caffeine}
 import geotrellis.layer._
 import geotrellis.proj4.{CRS, LatLng, WebMercator}
@@ -192,21 +191,6 @@ object FileLayerProvider {
     List(SyntheticDataRasterSourceProvider, SentinelXmlMetadataRasterSourceProvider) ++
       discovered ++
       List(ZarrRasterSourceProvider, HDFRasterSourceProvider, NetCDFRasterSourceProvider, JPEGRasterSourceProvider, DefaultRasterSourceProvider)
-  }
-
-  {
-    try {
-      val gdaldatasetcachesize = Integer.valueOf(System.getenv().getOrDefault("GDAL_DATASET_CACHE_SIZE", "32"))
-      GDALWarp.init(gdaldatasetcachesize)
-      logger.debug(s"Initialized GDAL ${GDALWarp.get_version_info("VERSION_NUM")}")
-    } catch {
-      case e: java.lang.UnsatisfiedLinkError =>
-        // Error message probably looks like this:
-        // "java.lang.UnsatisfiedLinkError: C:\Users\...\gdalwarp_bindings.dll: Can't find dependent libraries"
-        // Ignore GDAL init error so that tests that don't require it will be ok.
-        // Tests that require it will still crash when it is not installed.
-        logger.warn("GDAL library not found: " + e.getMessage)
-    }
   }
 
   def vsis3ToS3(path: String): String = {

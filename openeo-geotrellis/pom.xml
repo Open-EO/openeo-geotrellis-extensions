@@ -12,8 +12,8 @@
     <artifactId>openeo-geotrellis</artifactId>
     <dependencies>
         <dependency>
-            <groupId>com.azavea.geotrellis</groupId>
-            <artifactId>gdal-warp-bindings</artifactId>
+            <groupId>net.java.dev.jna</groupId>
+            <artifactId>jna</artifactId>
         </dependency>
         <dependency>
             <groupId>org.scalaj</groupId>
@@ -193,12 +193,6 @@
             <artifactId>geotrellis-shapefile_${scala.binary.version}</artifactId>
             <version>${geotrellis.version}</version>
             <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.locationtech.geotrellis</groupId>
-            <artifactId>geotrellis-gdal_${scala.binary.version}</artifactId>
-            <version>${geotrellis.version}</version>
-            <scope>compile</scope>
         </dependency>
         <dependency>
             <groupId>org.mockito</groupId>

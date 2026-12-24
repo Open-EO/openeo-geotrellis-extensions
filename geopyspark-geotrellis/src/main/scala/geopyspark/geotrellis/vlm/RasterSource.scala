@@ -5,7 +5,6 @@ import geopyspark.geotrellis.{PartitionStrategy, ProjectedRasterLayer, SpatialTi
 import geotrellis.layer._
 import geotrellis.proj4._
 import geotrellis.raster._
-import geotrellis.raster.gdal.GDALRasterSource
 import geotrellis.raster.geotiff.GeoTiffRasterSource
 import geotrellis.spark._
 import geotrellis.vector._
@@ -55,7 +54,7 @@ object RasterSource {
     val rasterSourceRDD: RDD[RasterSource] =
       (readMethod match {
         case GEOTRELLIS => rdd.map { new GeoTiffRasterSource(_): RasterSource }
-        case GDAL => rdd.map { GDALRasterSource(_): RasterSource }
+        case GDAL => throw new UnsupportedOperationException("GDAL readMethod is no longer supported; use GEOTRELLIS.")
       }).cache()
 
     val reprojectedSourcesRDD: RDD[RasterSource] =
@@ -124,7 +123,7 @@ object RasterSource {
     val rasterSourceRDD: RDD[RasterSource] =
       (readMethod match {
         case GEOTRELLIS => rdd.map { new GeoTiffRasterSource(_): RasterSource }
-        case GDAL => rdd.map { GDALRasterSource(_): RasterSource }
+        case GDAL => throw new UnsupportedOperationException("GDAL readMethod is no longer supported; use GEOTRELLIS.")
       }).cache()
 
     val reprojectedSourcesRDD: RDD[RasterSource] =
@@ -203,12 +202,7 @@ object RasterSource {
               (path: String) => GeoTiffRasterSource(path)
           }
         case GDAL =>
-          crs match {
-            case Some(projection) =>
-              (path: String) => GDALRasterSource(path).reproject(projection, method = resampleMethod)
-            case None =>
-              (path: String) => GDALRasterSource(path)
-          }
+          throw new UnsupportedOperationException("GDAL readMethod is no longer supported; use GEOTRELLIS.")
       }
 
     val sourceInfoRDD: RDD[SourceInfo] =

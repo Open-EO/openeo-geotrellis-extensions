@@ -3,7 +3,6 @@ package org.openeo.geotrellis.layers
 import cats.data.NonEmptyList
 import geotrellis.layer.{FloatingLayoutScheme, LayoutTileSource, SpaceTimeKey, SpatialKey, TileLayerMetadata}
 import geotrellis.proj4.{CRS, LatLng}
-import geotrellis.raster.gdal.{GDALIOException, GDALRasterSource}
 import geotrellis.raster.io.geotiff.GeoTiff
 import geotrellis.raster.resample.{Bilinear, CubicConvolution, ResampleMethod}
 import geotrellis.raster.summary.polygonal.Summary
@@ -1735,16 +1734,11 @@ class FileLayerProviderTest extends RasterMatchers {
 
   }
 
-  @Disabled("temporarily disabled: lowering geotrellis.raster.gdal.number-of-attempts does not work")
   @Test
-  def readGDALRasterSourceFromCorruptTileThrows(): Unit = {
-    val rs = GDALRasterSource("../testdata/org/openeo/geotrellis/layers/FileLayerProviderTest/T29UMV_20180327T114351_B04_10m.jp2")
-
-    try {
+  def readJp2RasterSourceFromCorruptTileThrows(): Unit = {
+    val rs = org.openeo.geotrellis.layers.raster_source.Jp2RasterSource("../testdata/org/openeo/geotrellis/layers/FileLayerProviderTest/T29UMV_20180327T114351_B04_10m.jp2")
+    assertThrows[java.io.IOException] {
       rs.read()
-      fail(s"should have thrown a GDALIOException (geotrellis.raster.gdal.numberOfAttempts is ${geotrellis.raster.gdal.numberOfAttempts})")
-    } catch {
-      case _: GDALIOException => // OK
     }
   }
 

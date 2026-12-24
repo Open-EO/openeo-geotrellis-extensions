@@ -77,12 +77,7 @@ object SentinelAngleGoldenTest {
   }
 
   private lazy val gdalAvailable: Boolean =
-    try {
-      com.azavea.gdal.GDALWarp.get_version_info("VERSION_NUM")
-      true
-    } catch {
-      case _: LinkageError => false
-    }
+    org.openeo.geotrellis.layers.raster_source.OpenJpegDecoder.isAvailable
 }
 
 class SentinelAngleGoldenTest {

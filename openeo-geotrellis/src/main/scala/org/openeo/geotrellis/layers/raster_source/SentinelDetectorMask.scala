@@ -1,8 +1,6 @@
 package org.openeo.geotrellis.layers.raster_source
 
 import geotrellis.proj4.CRS
-import geotrellis.raster.gdal.{GDALPath, GDALRasterSource, GDALWarpOptions}
-import geotrellis.raster.io.geotiff.Base
 import geotrellis.raster.{GridBounds, GridExtent, RasterSource, isNoData}
 import org.openeo.geotrellis.layers.raster_source.SentinelXMLMetadataRasterSource.{DetectorMaskFormat, DetectorMaskRef, TileMetadata}
 
@@ -53,9 +51,9 @@ object SentinelDetectorMask {
     else if (path.startsWith("/")) path
     else invalid(s"unsupported detector mask location $path")
 
-  /** Opens a mask with GDAL. Reduced-resolution levels are switched off, and callers only read native windows. */
-  def openMask(gdalPath: String): RasterSource =
-    GDALRasterSource(GDALPath(gdalPath), GDALWarpOptions(ovr = Some(Base)))
+  /** Opens a mask at native resolution with OpenJPEG (reduced-resolution levels are never used). */
+  def openMask(maskUri: String): RasterSource =
+    Jp2RasterSource(maskUri, reduceFactor = 0)
 
   /** The native pixel column of x: points on a pixel edge belong to the pixel east of it. */
   def nativeCol(grid: GridExtent[Long], x: Double): Long = math.floor((x - grid.extent.xmin) / grid.cellwidth).toLong

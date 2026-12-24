@@ -5,6 +5,7 @@ import geotrellis.raster.CellSize
 import geotrellis.vector.{Extent, ProjectedExtent}
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.Test
+import org.openeo.geotrellis.layers.raster_source.{HDF4RasterSource, ReprojectingRasterSource}
 import org.openeo.opensearch.OpenSearchResponses.{Feature, Link}
 
 import java.net.URI
@@ -51,26 +52,18 @@ class HDFRasterSourceProviderTest {
   }
 
   @Test
-  def testGdalDataPathForMcd12q2AndPathNormalization(): Unit = {
+  def testGridNameAndRasterSourceConstruction(): Unit = {
     val defn = makeDefinition(
       collectionId = "modis-terraaqua-mcd12q2",
       bandName = "NumCycles",
       href = "/vsis3/EODATA/TerraAqua/MODIS/MCD12Q2.061/2025/01/01/sample.hdf",
     )
-    assertEquals(
-      "HDF4_EOS:EOS_GRID:/vsis3/eodata/TerraAqua/MODIS/MCD12Q2.061/2025/01/01/sample.hdf:MCD12Q2:NumCycles",
-      HDFRasterSourceProvider.gdalDataPath(defn),
-    )
-
-    val httpsDefn = makeDefinition(
-      collectionId = "modis-terra-mod10a1",
-      bandName = "NDSI_Snow_Cover",
-      href = "https://example.org/MOD10A1.hdf",
-    )
-    assertEquals(
-      "HDF4_EOS:EOS_GRID:/vsicurl/https://example.org/MOD10A1.hdf:MOD_Grid_Snow_500m:NDSI_Snow_Cover",
-      HDFRasterSourceProvider.gdalDataPath(httpsDefn),
-    )
+    assertEquals("MCD12Q2", HDFRasterSourceProvider.gridNameFor(defn))
+    val rs = HDFRasterSourceProvider.rasterSource(defn).asInstanceOf[ReprojectingRasterSource]
+    assertEquals(defn.targetExtent.crs, rs.crs)
+    val base = rs.baseSource.asInstanceOf[HDF4RasterSource]
+    assertEquals("MCD12Q2", base.gridName)
+    assertEquals("NumCycles", base.variableName)
   }
 
   @Test
@@ -121,9 +114,8 @@ class HDFRasterSourceProviderTest {
 
     assertEquals(41, expectedCollections.distinct.size)
     expectedCollections.foreach { cid =>
-      val path = HDFRasterSourceProvider.gdalDataPath(makeDefinition(cid, "band0"))
-      assertTrue(path.startsWith("HDF4_EOS:EOS_GRID:"), s"Unexpected GDAL path for $cid: $path")
-      assertTrue(path.endsWith(":band0"), s"Missing band suffix for $cid: $path")
+      val gridName = HDFRasterSourceProvider.gridNameFor(makeDefinition(cid, "band0"))
+      assertTrue(gridName.nonEmpty, s"Empty grid name for $cid")
     }
   }
 
@@ -131,17 +123,7 @@ class HDFRasterSourceProviderTest {
   def testUnsupportedCollectionThrows(): Unit = {
     assertThrows(
       classOf[NotImplementedError],
-      () => HDFRasterSourceProvider.gdalDataPath(makeDefinition("unknown-hdf-collection", "band0")),
+      () => HDFRasterSourceProvider.gridNameFor(makeDefinition("unknown-hdf-collection", "band0")),
     )
-  }
-
-  @Test
-  def testWarpOptionsDisablesAlignTargetPixels(): Unit = {
-    val defn = makeDefinition("modis-terra-mod11a1", "LST_Day_1km")
-    val opts = HDFRasterSourceProvider.warpOptions(defn)
-    assertFalse(opts.alignTargetPixels)
-    assertEquals(Some(defn.theResolution), opts.cellSize)
-    assertEquals(Some(defn.targetExtent.crs), opts.targetCRS)
-    assertEquals(Some(defn.targetExtent.extent), opts.te)
   }
 }

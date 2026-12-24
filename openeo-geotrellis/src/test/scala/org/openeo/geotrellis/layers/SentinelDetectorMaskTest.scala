@@ -67,12 +67,7 @@ object SentinelDetectorMaskTest {
   }
 
   private lazy val gdalAvailable: Boolean =
-    try {
-      com.azavea.gdal.GDALWarp.get_version_info("VERSION_NUM")
-      true
-    } catch {
-      case _: LinkageError => false
-    }
+    org.openeo.geotrellis.layers.raster_source.OpenJpegDecoder.isAvailable
 
   private def histogram(labels: Array[Int]): Map[Int, Int] = labels.groupBy(identity).map { case (k, v) => k -> v.length }
 }
