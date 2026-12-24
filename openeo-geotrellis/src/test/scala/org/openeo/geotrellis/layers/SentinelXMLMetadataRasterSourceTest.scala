@@ -1,28 +1,25 @@
 package org.openeo.geotrellis.layers
 
 import geotrellis.proj4.{LatLng, WebMercator}
-import geotrellis.raster.io.geotiff.GeoTiff
+import geotrellis.raster.io.geotiff.{GeoTiff, MultibandGeoTiff}
 import geotrellis.raster.{CellSize, FloatConstantNoDataCellType, GridBounds, GridExtent, RasterSource}
 import geotrellis.vector.Extent
 import org.junit.jupiter.api.Assertions.{assertEquals, assertTrue}
-import org.junit.jupiter.api.{BeforeAll, Test}
+import org.junit.jupiter.api.Test
 import org.openeo.geotrellis.layers.raster_source.{NoDataRasterSource, SentinelXMLMetadataRasterSource}
 
 import java.nio.file.{Files, Paths}
 
 
-object SentinelXMLMetadataRasterSourceTest {
-  val outDir = "tmp/SentinelXMLMetadataRasterSourceTest/"
-  @BeforeAll
-  def beforeAll(): Unit = {
-    Files.createDirectories(Paths.get(outDir))
-    // After the tests run, one can manually compare the exported tiff files in QGIS
-  }
-}
-
 class SentinelXMLMetadataRasterSourceTest {
 
-  import SentinelXMLMetadataRasterSourceTest._
+  // Enable manual inspection with OPENEO_LOCAL_DEBUGGING=true.
+  private def writeForQgis(filename: String, tiff: => MultibandGeoTiff): Unit = {
+    if (sys.env.get("OPENEO_LOCAL_DEBUGGING").exists(_.equalsIgnoreCase("true"))) {
+      val dir = Files.createDirectories(Paths.get("tmp/SentinelXMLMetadataRasterSourceTest"))
+      tiff.write(dir.resolve(filename).toString)
+    }
+  }
 
   @Test
   def testReadAngles(): Unit = {
@@ -32,7 +29,7 @@ class SentinelXMLMetadataRasterSourceTest {
     assertEquals(  65.707, source(1).read().get.tile.band(0).getDouble(0,0),0.001)
     assertEquals( 251.333, source(2).read().get.tile.band(0).getDouble(0,0),0.001)
     assertEquals(source.head.name.toString, path.toString + "_171800")
-    GeoTiff(source.head.read().get, source.head.crs).write(outDir + "testReadAngles.tif")
+    writeForQgis("testReadAngles.tif", GeoTiff(source.head.read().get, source.head.crs))
   }
 
   val path = getClass.getResource("/org/openeo/geotrellis/layers/MTD_TL.xml").getPath
@@ -51,13 +48,13 @@ class SentinelXMLMetadataRasterSourceTest {
     val extent = Extent(555000.0, 5390220.0, 609780.0, 5500020.0)
     val Some(rasterCroppedByExtent) = noDataRasterSource.read(extent)
     assertEquals(extent, rasterCroppedByExtent.extent)
-    GeoTiff(rasterCroppedByExtent, noDataRasterSource.crs).write(outDir + "readExtent.tif")
+    writeForQgis("readExtent.tif", GeoTiff(rasterCroppedByExtent, noDataRasterSource.crs))
   }
 
   @Test
   def readGridBounds(): Unit = {
     val Some(rasterCroppedByGridBounds) = noDataRasterSource.read(GridBounds[Long](0, 0, 1023, 1023))
-    GeoTiff(rasterCroppedByGridBounds, noDataRasterSource.crs).write(outDir + "readGridBounds.tif")
+    writeForQgis("readGridBounds.tif", GeoTiff(rasterCroppedByGridBounds, noDataRasterSource.crs))
     assertEquals(1024, rasterCroppedByGridBounds.cols)
     assertEquals(1024, rasterCroppedByGridBounds.rows)
   }
