@@ -175,7 +175,7 @@ class AggregateSpatialTest {
     variant match {
       case "default" => cube
       case "sparseWithKeys" | "sparseNoKeys" =>
-        val allKeys = cube.map(_._1).distinct().collect()
+        val allKeys = cube.keys.collect().distinct
         val indices = allKeys.map(SparseSpaceTimePartitioner.toIndex(_, sparseIndexReduction)).distinct.sorted
         val theKeys = if (variant == "sparseWithKeys") Some(allKeys) else None
         repartitionSpaceTimeWithIndex(cube, new SparseSpaceTimePartitioner(indices, sparseIndexReduction, theKeys = theKeys))
@@ -189,7 +189,7 @@ class AggregateSpatialTest {
     variant match {
       case "default" => cube
       case "sparseWithKeys" | "sparseNoKeys" =>
-        val allKeys = cube.map(_._1).distinct().collect()
+        val allKeys = cube.keys.collect().distinct
         val indices = allKeys.map(SparseSpaceOnlyPartitioner.toIndex(_, sparseIndexReduction)).distinct.sorted
         val theKeys = if (variant == "sparseWithKeys") Some(allKeys) else None
         repartitionSpatialWithIndex(cube, new SparseSpatialPartitioner(indices, sparseIndexReduction, theKeys = theKeys))

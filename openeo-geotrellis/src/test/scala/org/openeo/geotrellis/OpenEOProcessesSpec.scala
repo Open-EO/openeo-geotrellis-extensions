@@ -307,11 +307,6 @@ class OpenEOProcessesSpec extends RasterMatchers {
       maskRDD = new ContextRDD(maskRDD.partitionBy(partitioner), maskRDD.metadata)
     }
 
-    val dataCubeContextRDD_thread = dataCubeContextRDD.map(_ => Thread.currentThread().getName).collect()
-    val maskRDD_thread = maskRDD.map(_ => Thread.currentThread().getName).collect()
-    println("dataCubeContextRDD_thread: " + dataCubeContextRDD_thread.mkString)
-    println("maskRDD_thread: " + maskRDD_thread.mkString)
-
     val maskedCube: MultibandTileLayerRDD[SpaceTimeKey] = new OpenEOProcesses().rasterMask(
       dataCubeContextRDD,
       maskRDD,
@@ -323,7 +318,6 @@ class OpenEOProcessesSpec extends RasterMatchers {
     val stitched = maskedCube.toSpatial().stitch()
 
     val geotiff = MultibandGeoTiff(stitched, maskedCube.metadata.crs)
-    geotiff.write("applyMask.tif")
 
     val refFile = Thread.currentThread().getContextClassLoader.getResource("org/openeo/geotrellis/applyMaskReference.tif")
     val refTiff = GeoTiff.readMultiband(refFile.getPath)
@@ -689,40 +683,30 @@ class OpenEOProcessesSpec extends RasterMatchers {
 
     val groupedAndMaskedByGeometry: RDD[(MultiPolygon, Iterable[(Extent, Long, MultibandTile)])] =
       processes.groupAndMaskByGeometry(datacube, projectedPolygons, -1.0f)
-    assertFalse(groupedAndMaskedByGeometry.isEmpty())
+    groupedAndMaskedByGeometry.cache()
+    try {
+      // The reference export uses the same masked tiles. Only bring the counts back for these checks.
+      val counts = groupedAndMaskedByGeometry.mapValues { tilesByDate =>
+        tilesByDate.iterator.flatMap { case (_, _, tile) =>
+          tile.bands.iterator.map(_.toArray().count(_ > 0))
+        }.toArray
+      }.collect()
+      assertTrue(counts.nonEmpty)
+      assertEquals(projectedPolygons.polygons.length, counts.length)
+      for ((polygon, bandCounts) <- counts) {
+        assertTrue(projectedPolygons.polygons.contains(polygon))
+        assertTrue(bandCounts.nonEmpty)
+        bandCounts.foreach(count => assertEquals(bandCounts.head, count))
+      }
 
-    // Check polygons.
-    val polygons = groupedAndMaskedByGeometry.map(_._1).collect()
-    assertNotEquals(0, polygons.length)
-    assertEquals(polygons.length, projectedPolygons.polygons.length)
-    for (polygon <- polygons) assert(projectedPolygons.polygons.contains(polygon))
-
-    // Check if tiles are masked correctly
-    groupedAndMaskedByGeometry.collect().foreach {
-      case (polygon, tilesByDate) =>
-        val numberOfDataCells = tilesByDate.head._3.band(0).toArray().count(_ > 0)
-        tilesByDate.foreach(keyAndTile => {
-          for (band <- keyAndTile._3.bands) {
-            // Every tile in the list of dates should be masked by the same polygon.
-            assertEquals(numberOfDataCells, band.toArray().count(_ > 0))
-          }
-        })
+      val resultCube = processes.mergeGroupedByGeometry(groupedAndMaskedByGeometry, datacube.metadata)
+      saveRDD(resultCube.toSpatial(times.head), 2, "groupByGeometry_2017-01-15_actual.tif", 6, Some(datacube.metadata.extent))
+      val actualRaster = GeoTiffRasterSource("groupByGeometry_2017-01-15_actual.tif").read().get
+      val referenceRaster = GeoTiffRasterSource("../testdata/org/openeo/geotrellis/OpenEOProcessesSpec/testGroupAndMaskByGeometry.tif").read().get
+      assertRastersEqual(referenceRaster, actualRaster)
+    } finally {
+      groupedAndMaskedByGeometry.unpersist()
     }
-
-    // Check if tiles are merged correctly.
-    val resultCube: MultibandTileLayerRDD[SpaceTimeKey] = processes.mergeGroupedByGeometry(groupedAndMaskedByGeometry, datacube.metadata)
-
-    // Compare to reference tile.
-    saveRDD(resultCube.toSpatial(times.head),2, "groupByGeometry_2017-01-15_actual.tif", 6, Some(datacube.metadata.extent))
-    val actualRaster = GeoTiffRasterSource("groupByGeometry_2017-01-15_actual.tif").read().get
-    val referenceRaster = GeoTiffRasterSource("../testdata/org/openeo/geotrellis/OpenEOProcessesSpec/testGroupAndMaskByGeometry.tif").read().get
-    assertRastersEqual(referenceRaster, actualRaster)
-
-    // Visualize RDD.
-    //val resultArray: Array[(SpaceTimeKey, MultibandTile)] = resultCube.collect()
-    // val tiles: Iterable[(SpatialKey, Tile)] = resultArray.map(tile => (tile._1.spatialKey, tile._2.band(0)))
-    // val fullRaster: Raster[Tile] = org.openeo.geotrellis.netcdf.NetCDFRDDWriter.ContextSeq(tiles, datacube.metadata.layout).stitch()
-    // fullRaster.tile.renderPng(ColorRamps.BlueToRed).write("fullTile")
   }
 
   @Test

@@ -1249,7 +1249,7 @@ class WriteRDDToGeotiffTest extends RasterMatchers {
     val options = new GTiffOptions()
     options.separateAssetPerBand = true
     options.addBandTag(0, "DESCRIPTION", "VV")
-    val paths = saveRDD(layer.toSpatial(layer.keys.collect().head.time), 0, outDir.toString + "/out", formatOptions = options)
+    val paths = saveRDD(layer.toSpatial(layer.keys.first().time), 0, outDir.toString + "/out", formatOptions = options)
     assertEquals(1, paths.size())
 
     val result = GeoTiff.readMultiband(outDir.resolve("openEO_VV.tif").toString).raster.tile

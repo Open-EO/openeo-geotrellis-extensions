@@ -51,7 +51,6 @@ import java.util.concurrent.TimeUnit
 import scala.collection.immutable
 import scala.io.{BufferedSource, Source}
 import scala.jdk.CollectionConverters._
-import scala.reflect.io.Directory
 
 object FileLayerProviderTest {
   private implicit val logger: Logger = LoggerFactory.getLogger(classOf[FileLayerProviderTest])
@@ -1341,25 +1340,11 @@ class FileLayerProviderTest extends RasterMatchers {
   }
 
 
-  /**
-   * Writes a tiff files and check if it contains expected pixels
-   */
-  private def testMissingS2DateLineInternal(extent: Extent,
-                                            specificCrs: CRS,
-                                            name: String,
-                                           ): Unit = {
-    val uniqueName = name + "_" + specificCrs.toString.replace(":", "_")
-    val outDir = Paths.get("tmp/FileLayerProviderTest_" + uniqueName + "/")
-    new Directory(outDir.toFile).deepFiles.foreach(_.delete())
-    Files.createDirectories(outDir)
-
+  private def testMissingS2DateLineInternal(extent: Extent, specificCrs: CRS, name: String): Unit = {
+    val debug = sys.env.get("OPENEO_LOCAL_DEBUGGING").exists(_.equalsIgnoreCase("true"))
     val projected_polygons_native_crs = ProjectedPolygons.fromExtent(extent, LatLng.proj4jCrs.toString)
     val reprojected = projected_polygons_native_crs.polygons.head.reproject(projected_polygons_native_crs.crs, specificCrs)
     val poly2 = ProjectedPolygons(Array(reprojected), specificCrs)
-
-    val poly2GeoJson = toGeoJsonDebug(poly2)
-    // geojson only officially supports latLon, but QGIS handles custom CRSes
-    Files.writeString(Paths.get(outDir + "/" + uniqueName + ".geojson"), poly2GeoJson)
 
     val dataCubeParameters = new DataCubeParameters
 
@@ -1371,21 +1356,31 @@ class FileLayerProviderTest extends RasterMatchers {
       java.util.Arrays.asList("IMG_DATA_Band_SCL_20m_Tile1_Data"),
     )
 
-    // Reuse the reprojected tiles for the checks and GeoTIFF export.
-    layer.cache()
+    // Only the optional QGIS export needs a second pass over the tiles.
+    if (debug) layer.cache()
     try {
       val checks = layer.values.map { tile =>
         val bands = tile.bands
         val hasData = bands.forall(band => !band.isNoDataTile)
-        val hasSnow = bands.exists(_.toArrayDouble().contains(10.0))
+        val hasSnow = bands.exists { band =>
+          var found = false
+          band.foreachDouble { value => if (value == 10.0) found = true }
+          found
+        }
         (hasData, hasSnow)
       }.collect()
       assertTrue(checks.nonEmpty)
       assertTrue(checks.forall(_._1), "Every band should contain data")
       assertTrue(checks.exists(_._2), "Expected SCL value 10 (snow or ice)")
-      layer.toSpatial().writeGeoTiff(outDir + "/" + uniqueName + ".tiff")
+
+      if (debug) {
+        val uniqueName = name + "_" + specificCrs.toString.replace(":", "_")
+        val outDir = Files.createDirectories(Paths.get("tmp/FileLayerProviderTest_" + uniqueName))
+        Files.writeString(outDir.resolve(uniqueName + ".geojson"), toGeoJsonDebug(poly2))
+        layer.toSpatial().writeGeoTiff(outDir.resolve(uniqueName + ".tiff"))
+      }
     } finally {
-      layer.unpersist()
+      if (debug) layer.unpersist()
     }
   }
 
@@ -1435,6 +1430,15 @@ class FileLayerProviderTest extends RasterMatchers {
     testImpossibleIntersectionInternal()
   }
 
+  private def writeAntimeridianTiff(layer: MultibandTileLayerRDD[SpatialKey], path: String): Unit = {
+    // The artifact checks read full-resolution pixels only.
+    val options = new GTiffOptions
+    options.overviews = "OFF"
+    options.setAddBandStatistics(false)
+    options.setCompression("zstd", 1)
+    saveRDD(layer, 1, path, formatOptions = options)
+  }
+
   @Test
   def testAntimerideanArtifacts(@TempDir outDir: Path): Unit = {
     val projectedExtent = ProjectedExtent(Extent(300000, 7690200, 409800, 7800000), CRS.fromName("EPSG:32601"))
@@ -1454,7 +1458,7 @@ class FileLayerProviderTest extends RasterMatchers {
     val cubeSpatial = layer.toSpatial()
 
     val tiffPath = outDir + "/testAntimerideanArtifacts.tiff"
-    cubeSpatial.writeGeoTiff(tiffPath)
+    writeAntimeridianTiff(cubeSpatial, tiffPath)
 
     val value = SinglebandGeoTiff.streaming(tiffPath).tile.getDouble(7500, 10000) // Read on location where artifact would be
     assertEquals(0.0303, value, 0.1)
@@ -1492,7 +1496,7 @@ class FileLayerProviderTest extends RasterMatchers {
     val cubeSpatial = layer.toSpatial()
 
     val tiffPath = outDir + "/testAntimerideanArtifacts2.tiff"
-    cubeSpatial.writeGeoTiff(tiffPath)
+    writeAntimeridianTiff(cubeSpatial, tiffPath)
 
     // Read back and check values:
     val value = SinglebandGeoTiff.streaming(tiffPath).tile.getDouble(4600, 5115) // Read on location where artifact would be
@@ -1531,7 +1535,7 @@ class FileLayerProviderTest extends RasterMatchers {
     val cubeSpatial = layer.toSpatial()
 
     val tiffPath = outDir + "/testAntimerideanArtifacts3.tiff"
-    cubeSpatial.writeGeoTiff(tiffPath)
+    writeAntimeridianTiff(cubeSpatial, tiffPath)
 
     // Read back and check values:
     val value = SinglebandGeoTiff.streaming(tiffPath).tile.getDouble(4444, 5118) // Read on location where artifact would be

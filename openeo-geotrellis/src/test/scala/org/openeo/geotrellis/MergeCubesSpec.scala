@@ -636,17 +636,16 @@ class MergeCubesSpec {
 
     // band concatenation
     val merged = processes.mergeCubes_SpaceTime_Spatial(leftCube, cube2, null, swapOperands = false)
-    val tiles = merged.collect()
+    assertTrue(merged.partitioner.isDefined)
+    val tiles = checkedSamples(merged)
     assertTrue(rightOnlyKeys.subsetOf(tiles.map(_._1.spatialKey).toSet))
     assertEquals(dates.size, tiles.map(_._1.temporalKey).distinct.length)
-    assertTrue(merged.partitioner.isDefined)
-    assertKeysInOwnRegion(merged)
-    for ((key, tile) <- tiles if rightOnlyKeys.contains(key.spatialKey)) {
-      assertEquals(4, tile.bandCount)
-      assertTrue(isNoData(tile.band(0).get(0, 0)))
-      assertTrue(isNoData(tile.band(1).get(0, 0)))
-      assertEquals(9, tile.band(2).get(0, 0))
-      assertEquals(4, tile.band(3).get(0, 0))
+    for ((key, values) <- tiles if rightOnlyKeys.contains(key.spatialKey)) {
+      assertEquals(4, values.size)
+      assertTrue(isNoData(values(0)))
+      assertTrue(isNoData(values(1)))
+      assertEquals(9, values(2))
+      assertEquals(4, values(3))
     }
     tiles.foreach { case (key, _) => assertTrue(merged.metadata.bounds.get.includes(key)) }
 
@@ -700,8 +699,7 @@ class MergeCubesSpec {
     ContextRDD(cube.partitionBy(partitioner), cube.metadata)
   }
 
-  private def withPartitionerVariant(cube: MultibandTileLayerRDD[SpaceTimeKey], variant: String): MultibandTileLayerRDD[SpaceTimeKey] = {
-    val allKeys = cube.map(_._1).distinct().collect()
+  private def withPartitionerVariant(cube: MultibandTileLayerRDD[SpaceTimeKey], variant: String, allKeys: Array[SpaceTimeKey]): MultibandTileLayerRDD[SpaceTimeKey] = {
     variant match {
       case "configurable" =>
         repartitionWithIndex(cube, new ConfigurableSpaceTimePartitioner(indexReduction = 0))
@@ -774,13 +772,19 @@ class MergeCubesSpec {
     }
   }
 
-  /** Asserts that every key is in the partition that its SpacePartitioner assigns to it, and not in an overflow partition. */
-  private def assertKeysInOwnRegion(rdd: RDD[(SpaceTimeKey, MultibandTile)]): Unit = {
+  /** Check partition placement and sample the asserted pixel in a single pass over the merge. */
+  private def checkedSamples(rdd: RDD[(SpaceTimeKey, MultibandTile)]): Array[(SpaceTimeKey, Vector[Double])] = {
     val partitioner = rdd.partitioner.get.asInstanceOf[SpacePartitioner[SpaceTimeKey]]
-    val misplaced = rdd.mapPartitionsWithIndex { (i, it) =>
-      it.map(_._1).filter(k => !partitioner.containsKey(k) || partitioner.getPartition(k) != i)
+    val samples = rdd.mapPartitionsWithIndex { (partition, records) =>
+      records.map { case (key, tile) =>
+        (key, partition, tile.bands.map(_.getDouble(0, 0)).toVector)
+      }
     }.collect()
-    assertTrue(misplaced.isEmpty, s"keys outside of the regions of the partitioner ${partitioner.index}: ${misplaced.mkString(", ")}")
+    samples.map { case (key, partition, values) =>
+      assertTrue(partitioner.containsKey(key), s"$key outside of the regions of ${partitioner.index}")
+      assertEquals(partitioner.getPartition(key), partition, s"wrong partition for $key")
+      key -> values
+    }
   }
 
   /** Evaluates `f` and returns the descriptions of the Spark jobs that it started. */
@@ -833,9 +837,10 @@ class MergeCubesSpec {
   def testMergeCubeSpaceTimeSpatialPartialOverlap(variant: String, rightBeyondLeft: Boolean): Unit = {
     val dates = Seq("2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z")
     val denseLeft = buildSpatioTemporalDataCube(util.Arrays.asList(ByteArrayTile.fill(10.toByte, 256, 256), ByteArrayTile.fill(20.toByte, 256, 256)), dates, tilingFactor = 4)
-    val instants = denseLeft.keys.map(_.instant).distinct().collect().sorted
+    val denseKeys = denseLeft.keys.collect()
+    val instants = denseKeys.map(_.instant).distinct.sorted
     assertEquals(dates.size, instants.length)
-    assertEquals(16, denseLeft.map(_._1.spatialKey).distinct().count()) // sanity check: dense/continuous 4x4 grid
+    assertEquals(16, denseKeys.map(_.spatialKey).distinct.length) // sanity check: dense/continuous 4x4 grid
 
     val (leftCubeBase, rightKeys) =
       if (rightBeyondLeft) {
@@ -846,8 +851,9 @@ class MergeCubesSpec {
       } else {
         (denseLeft, Set(SpatialKey(0, 0), SpatialKey(1, 1), SpatialKey(2, 3), SpatialKey(3, 0)))
       }
-    val leftKeys = leftCubeBase.keys.collect().toSet
-    val leftCube = withPartitionerVariant(leftCubeBase, if (variant == "sparseWithKeysRightKeys") "sparseWithKeys" else variant)
+    val leftKeys = if (rightBeyondLeft) leftCubeBase.keys.collect().toSet else denseKeys.toSet
+    val leftVariant = if (variant == "sparseWithKeysRightKeys") "sparseWithKeys" else variant
+    val leftCube = withPartitionerVariant(leftCubeBase, leftVariant, leftKeys.toArray)
 
     val fullRight: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(sc,
       MultibandTile(ByteArrayTile.fill(3.toByte, 256, 256), ByteArrayTile.fill(4.toByte, 256, 256)), denseLeft.metadata.tileLayout)
@@ -884,19 +890,18 @@ class MergeCubesSpec {
       case _ =>
     }
 
-    assertKeysInOwnRegion(merged)
-    val collected = merged.collect()
+    val collected = checkedSamples(merged)
     assertEquals(expectedKeys.size, collected.length)
     assertEquals(expectedKeys, collected.map(_._1).toSet)
-    for ((key, tile) <- collected) {
-      assertEquals(2, tile.bandCount)
+    for ((key, values) <- collected) {
+      assertEquals(2, values.size)
       val expected = (leftKeys.contains(key), rightKeys.contains(key.spatialKey)) match {
         case (true, true) => (10 - 3, 20 - 4)
         case (true, false) => (10, 20)
         case (false, true) => (3, 4)
         case _ => fail(s"unexpected key $key")
       }
-      assertEquals(expected, (tile.band(0).get(0, 0), tile.band(1).get(0, 0)), s"values at $key")
+      assertEquals(expected, (values(0), values(1)), s"values at $key")
     }
   }
 
@@ -912,10 +917,12 @@ class MergeCubesSpec {
     val dates = Seq("2020-01-01T00:00:00Z", "2020-02-01T00:00:00Z")
     // 4x4 tiles of 64x64 pixels, the left cube only covers columns 0 and 1
     val denseLeft = buildSpatioTemporalDataCube(util.Arrays.asList(ByteArrayTile.fill(10.toByte, 256, 256), ByteArrayTile.fill(20.toByte, 256, 256)), dates, tilingFactor = 4)
-    val instants = denseLeft.keys.map(_.instant).distinct().collect().sorted
+    val denseKeys = denseLeft.keys.collect()
+    val instants = denseKeys.map(_.instant).distinct.sorted
     val leftBounds = KeyBounds(SpaceTimeKey(0, 0, instants.head), SpaceTimeKey(1, 3, instants.last))
-    val leftCube = withPartitionerVariant(ContextRDD(denseLeft.filter(_._1.col <= 1), denseLeft.metadata.copy(bounds = leftBounds)), variant)
-    val leftKeys = leftCube.keys.collect().toSet
+    val leftCubeBase = ContextRDD(denseLeft.filter(_._1.col <= 1), denseLeft.metadata.copy(bounds = leftBounds))
+    val leftKeys = denseKeys.filter(_.col <= 1).toSet
+    val leftCube = withPartitionerVariant(leftCubeBase, variant, leftKeys.toArray)
 
     // 8x8 tiles of 32x32 pixels over the same extent: each right tile is the upper left quarter of a merged tile
     val fineRight: MultibandTileLayerRDD[SpatialKey] = TileLayerRDDBuilders.createMultibandTileLayerRDD(sc,
@@ -936,8 +943,7 @@ class MergeCubesSpec {
     assertEquals(Seq.empty, dataJobs, "merging should not start Spark jobs on the cubes, e.g. to look up keys")
     assertEquals(denseLeft.metadata.layout, merged.metadata.layout)
 
-    assertKeysInOwnRegion(merged)
-    val collected = merged.collect()
+    val collected = checkedSamples(merged)
     val collectedKeys = collected.map(_._1).toSet
     assertEquals(collected.length, collectedKeys.size)
     val expectedRightKeys = for (k <- mergedRightKeys; t <- instants) yield SpaceTimeKey(k, TemporalKey(t))
@@ -947,13 +953,13 @@ class MergeCubesSpec {
       assertEquals(Some(collectedKeys), OpenEOProcesses.findPartitionerKeys(merged).map(_.toSet))
     }
 
-    for ((key, tile) <- collected if leftKeys.contains(key) || mergedRightKeys.contains(key.spatialKey)) {
+    for ((key, values) <- collected if leftKeys.contains(key) || mergedRightKeys.contains(key.spatialKey)) {
       val expected = (leftKeys.contains(key), mergedRightKeys.contains(key.spatialKey)) match {
         case (true, true) => (10 - 3, 20 - 4)
         case (true, false) => (10, 20)
         case _ => (3, 4)
       }
-      assertEquals(expected, (tile.band(0).get(0, 0), tile.band(1).get(0, 0)), s"values at $key")
+      assertEquals(expected, (values(0), values(1)), s"values at $key")
     }
   }
 
@@ -964,7 +970,7 @@ class MergeCubesSpec {
     val leftCubeBase: ContextRDD[SpaceTimeKey, MultibandTile, TileLayerMetadata[SpaceTimeKey]] =
       buildSpatioTemporalDataCube(util.Arrays.asList(leftBand1, leftBand2), dates, tilingFactor = 4)
 
-    val allLeftSpatialKeys = leftCubeBase.map(_._1.spatialKey).distinct().collect().toSet
+    val allLeftSpatialKeys = leftCubeBase.keys.collect().map(_.spatialKey).toSet
     assertEquals(16, allLeftSpatialKeys.size) // sanity check: dense/continuous 4x4 grid
 
     val rightBand1: ByteArrayTile = ByteArrayTile.fill(3.toByte, 256, 256)
@@ -983,27 +989,26 @@ class MergeCubesSpec {
     val merged = processes.mergeCubes_SpaceTime_Spatial(leftCubeBase, sparseRight, null, swapOperands = false)
 
 
-    assertKeysInOwnRegion(merged)
-    val collected = merged.collect()
+    val collected = checkedSamples(merged)
 
     // All left spacetime keys must be preserved in the result, regardless of right-side overlap.
     assertEquals(allLeftSpatialKeys.size * dates.size, collected.length)
     assertEquals(allLeftSpatialKeys, collected.map(_._1.spatialKey).toSet)
 
-    for ((key, tile) <- collected) {
-      assertEquals(4, tile.bandCount)
+    for ((key, values) <- collected) {
+      assertEquals(4, values.size)
       if (desiredRightKeys.contains(key.spatialKey)) {
         // Overlapping keys: the overlap resolver ("subtract") is applied.
-        assertEquals(10 , tile.band(0).get(0, 0))
-        assertEquals(20, tile.band(1).get(0, 0))
-        assertEquals(3, tile.band(2).get(0, 0))
-        assertEquals(4, tile.band(3).get(0, 0))
+        assertEquals(10, values(0))
+        assertEquals(20, values(1))
+        assertEquals(3, values(2))
+        assertEquals(4, values(3))
       } else {
         // Non-overlapping keys: the left-hand values are preserved unchanged.
-        assertEquals(10, tile.band(0).get(0, 0))
-        assertEquals(20, tile.band(1).get(0, 0))
-        assertTrue( tile.band(2).getDouble(0, 0).isNaN)
-        assertTrue( tile.band(3).getDouble(0, 0).isNaN)
+        assertEquals(10, values(0))
+        assertEquals(20, values(1))
+        assertTrue(values(2).isNaN)
+        assertTrue(values(3).isNaN)
       }
     }
   }
