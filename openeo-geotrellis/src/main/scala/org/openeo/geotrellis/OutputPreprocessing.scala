@@ -3,7 +3,7 @@ package org.openeo.geotrellis
 import geotrellis.layer._
 import geotrellis.raster
 import geotrellis.raster.crop.Crop.Options
-import geotrellis.raster.{BitCellType, CellType, GridBounds, MultibandTile, RasterExtent, Tile, UByteUserDefinedNoDataCellType}
+import geotrellis.raster.{BitCellType, CellType, GridBounds, MultibandTile, RasterExtent, UByteUserDefinedNoDataCellType}
 import geotrellis.spark._
 import geotrellis.vector.Extent
 import org.apache.spark.rdd.RDD
@@ -84,7 +84,11 @@ object OutputPreprocessing {
     }
     val tileLayout = rdd.metadata.tileLayout
     val fullRDD = preprocessedRdd.withContext {
-      _.mapValues[MultibandTile]((mbt: MultibandTile) => mbt.mapBands((i: Int, t: Tile) => raster.CroppedTile(t, raster.GridBounds(0, 0, tileLayout.tileCols - 1, tileLayout.tileRows - 1))))
+      _.mapValues[MultibandTile] { tile =>
+        // Wrapping a full tile in a CroppedTile forces later writers to copy each pixel.
+        if (tile.cols == tileLayout.tileCols && tile.rows == tileLayout.tileRows) tile
+        else tile.mapBands((_, band) => raster.CroppedTile(band, raster.GridBounds(0, 0, tileLayout.tileCols - 1, tileLayout.tileRows - 1)))
+      }
     }
     (gridBounds, croppedExtent, fullRDD)
   }

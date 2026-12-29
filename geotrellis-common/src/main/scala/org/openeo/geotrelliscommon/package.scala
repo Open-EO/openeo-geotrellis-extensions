@@ -33,7 +33,13 @@ package object geotrelliscommon {
   class ByKeyPartitioner[K](splits: Array[K]) extends Partitioner {
     override def numPartitions: Int = splits.length
 
-    override def getPartition(key: Any): Int = splits.indexOf(key.asInstanceOf[K])
+    // Build the index once per executor copy, not in the serialized task. The first
+    // occurrence wins for duplicate keys, as with Array.indexOf.
+    @transient private lazy val indices = splits.indices.reverseIterator.map(i => splits(i) -> i).toMap
+
+    override def getPartition(key: Any): Int =
+      if (splits.length <= 8) splits.indexOf(key.asInstanceOf[K])
+      else indices.getOrElse(key.asInstanceOf[K], -1)
   }
 
   /**

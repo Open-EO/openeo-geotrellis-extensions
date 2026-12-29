@@ -120,29 +120,17 @@ object NetCDFRDDWriter {
 
     val rasterExtent = RasterExtent(extent = extent, cellSize = preProcessedRdd.metadata.cellSize)
 
-    val (cachedRDD, cachedRDDsToUnpersist) = cacheAndRepartition(preProcessedRdd)
-
+    var netcdfFile: NetcdfFileWriter = null
+    val cachedRDD = preProcessedRdd.persist(StorageLevel.MEMORY_AND_DISK)
     try {
-      val temporalResolution = if (cachedRDD.keys.filter({
-        case key: SpaceTimeKey =>
-          // true if not exactly n days:
-          Duration.between(fixedTimeOffset, key.time).getSeconds % secondsPerDay != 0
-        case _ =>
-          false
-      }).isEmpty()) TemporalResolution.days else TemporalResolution.seconds
-
-      val dates =
-        cachedRDD.keys.flatMap {
-          case key: SpaceTimeKey =>
-            val duration = Duration.between(fixedTimeOffset, key.time)
-            Some((temporalResolution match {
-              case TemporalResolution.days => duration.toDays
-              case TemporalResolution.seconds => duration.getSeconds
-            }).toInt)
-          case _ =>
-            None
-        }.distinct().collect().sorted.toList
-
+      // Materialise the cache and gather all header information in one Spark job.
+      val summary = summarize(cachedRDD)
+      val cellType = safeBitCellType(summary.cellType)
+      val daily = summary.seconds.forall(_ % secondsPerDay == 0)
+      val temporalResolution = if (daily) TemporalResolution.days else TemporalResolution.seconds
+      def offset(seconds: Long): Int = (if (daily) seconds / secondsPerDay else seconds).toInt
+      val dates = summary.seconds.iterator.map(offset).toSet.toVector.sorted
+      val dateIndices = dates.iterator.zipWithIndex.toMap
 
       val forceTempFile = !rdd.context.getConf.get("spark.kubernetes.namespace", "nothing").equals("nothing")
       val intermediatePath =
@@ -152,36 +140,19 @@ object NetCDFRDDWriter {
           path
         }
       val bandStatistics = collection.mutable.Map[String,(Double,Double,Double,Double,Int,Int)]() // min, max, sum, sum of the power, valid data count, total data count
-      var netcdfFile: NetcdfFileWriter = null
-      val cellType = {
-        val unionCellType = cachedRDD.map(_._2.cellType).fold(BitCellType)((x,y)=> {
-          // check https://github.com/locationtech/geotrellis/issues/3597 for fixed geotrellis union
-          cellTypeUnion(x,y)
-        })
-
-        safeBitCellType(unionCellType)
-      }
-
       val (netcdfType: DataType, nodata: Option[Number]) = netCdfDataType(cellType)
 
       val timeDimName = if (dimensionNames != null) dimensionNames.getOrDefault(TIME, TIME) else TIME
       val reservedNames = if (dates.nonEmpty) Set(X, Y, timeDimName, "crs") else Set(X, Y, "crs")
       var resolvedBandNames: Seq[String] = resolveBandVariableNames(bandNames.asScala.toSeq, reservedNames)
 
-      for(tuple <- cachedRDD.toLocalIterator){
-
-        val timeDimIndex =
-          if(dates.nonEmpty){
-            val duration = Duration.between(fixedTimeOffset, tuple._1.asInstanceOf[SpaceTimeKey].time)
-            val timeOffset = (temporalResolution match {
-              case TemporalResolution.days => duration.toDays
-              case TemporalResolution.seconds => duration.getSeconds
-            }).toInt
-            dates.indexOf(timeOffset)
-          }else{
-            -1
-          }
-
+      val partitions = cachedRDD.getNumPartitions
+      logger.info(s"Writing NetCDF from rdd with ${summary.count} elements and $partitions partitions.")
+      for (tuple <- streamTiles(cachedRDD, summary)) {
+        val timeDimIndex = tuple._1 match {
+          case key: SpaceTimeKey => dateIndices(offset(secondsSinceOrigin(key)))
+          case _ => -1
+        }
 
         val multibandTile = tuple._2
 
@@ -205,11 +176,11 @@ object NetCDFRDDWriter {
         }
 
 
+        val gridExtent = rasterExtent.gridBoundsFor(tuple._1.getComponent[SpatialKey].extent(preProcessedRdd.metadata))
         for (bandIndex <- actualBandNames.asScala.indices) {
 
           if(bandIndex < multibandTile.bandCount){
             //gridBoundsFor considers the south/east border as _exclusive_ which means a row of pixels can get dropped
-            val gridExtent = rasterExtent.gridBoundsFor(tuple._1.getComponent[SpatialKey].extent(preProcessedRdd.metadata))
             if(gridExtent.colMax >= rasterExtent.cols || gridExtent.rowMax >= rasterExtent.rows){
               logger.warn("Can not write tile beyond raster bounds: " + gridExtent)
             }else{
@@ -221,7 +192,7 @@ object NetCDFRDDWriter {
               val variable = resolvedBandNames(bandIndex)
 
               var tile = multibandTile.band(bandIndex)
-              tile = safeConvert(tile, cellType)
+              if (tile.cellType != cellType) tile = safeConvert(tile, cellType)
 
               if(gridExtent.colMin + tile.cols > rasterExtent.cols || gridExtent.rowMin + tile.rows > rasterExtent.rows){
                 tile = tile.crop(rasterExtent.cols-gridExtent.colMin,rasterExtent.rows-gridExtent.rowMin,raster.CropOptions(force=true))
@@ -237,10 +208,6 @@ object NetCDFRDDWriter {
               }
             }
           }
-        }
-        //pseudo feature flag
-        if(netcdfFile!=null ) {
-          netcdfFile.flush()
         }
       }
       val zonedDates: Array[ZonedDateTime] = {
@@ -261,7 +228,10 @@ object NetCDFRDDWriter {
       }
 
       if(netcdfFile!=null) {
-        netcdfFile.close()
+        // Flush once at close, so the NetCDF library can buffer partial chunks across tiles.
+        val completed = netcdfFile
+        netcdfFile = null
+        completed.close()
       }else{
         logger.error(s"No netCDF written to ${path}, the datacube was empty.")
       }
@@ -293,38 +263,57 @@ object NetCDFRDDWriter {
 
       Collections.singletonList(item)
     } finally {
-      cachedRDD.unpersist(blocking = false)
-      cachedRDDsToUnpersist.foreach(_.unpersist(blocking = false))
+      try {
+        if (netcdfFile != null) netcdfFile.close()
+      } finally cachedRDD.unpersist(blocking = false)
     }
   }
 
-  private def cacheAndRepartition[K](rdd: MultibandTileLayerRDD[K]) = {
-    val cachedRDD = rdd.persist(StorageLevel.MEMORY_AND_DISK)
-    try {
-      val count = cachedRDD.count()
-      cachedRDD.name = s"netCDF RDD ${count} elements"
-      logger.info(s"Writing NetCDF from rdd with : ${count} elements and ${rdd.getNumPartitions} partitions.")
+  private case class Header(count: Long, cellType: CellType, seconds: Set[Long],
+                            largestPartitionBytes: Long, nonEmptyPartitions: Vector[Int])
 
-      val elementsPartitionRatio =
-        if(rdd.getNumPartitions == 0) {
-          1000 // just a large number
-        } else{
-          count / rdd.getNumPartitions
-        }
+  // Like toLocalIterator, but fetch small cached partitions together, in partition order.
+  // Limit each job to 8 MiB of estimated pixels or a single larger partition.
+  private def streamTiles[K](rdd: RDD[(K, MultibandTile)], summary: Header): Iterator[(K, MultibandTile)] = {
+    val resultLimit = rdd.context.getConf.getSizeAsBytes("spark.driver.maxResultSize", "1g")
+    val budget = 8L * 1024 * 1024
+    val available = if (resultLimit == 0) budget else math.min(budget, resultLimit / 2)
+    if (summary.largestPartitionBytes > available && summary.count >= 8 && summary.count < 4L * rdd.getNumPartitions) {
+      // Retain the previous four-tiles-per-partition shuffle for sparse, oversized
+      // partitions. Fetching one such partition intact could exceed the driver limit.
+      rdd.repartition((summary.count / 4).toInt).toLocalIterator
+    } else {
+      val batchSize = (available / math.max(1L, summary.largestPartitionBytes)).max(1L).min(32L).toInt
+      // Empty partitions need no second job. A fold can finish out of order.
+      summary.nonEmptyPartitions.sorted.iterator.grouped(batchSize).flatMap { batch =>
+        rdd.context.runJob(rdd, (tiles: Iterator[(K, MultibandTile)]) => tiles.toArray, batch).iterator.flatten
+      }
+    }
+  }
 
-      val shuffledRDD =
-        if (elementsPartitionRatio < 4) {
-          //avoid iterating over many empty partitions
-          cachedRDD.repartition(math.max(1, (count / 4).toInt))()
-        } else {
-          cachedRDD
+  private def secondsSinceOrigin(key: SpaceTimeKey): Long =
+    Math.floorDiv(key.instant, 1000L) - fixedTimeOffset.toEpochSecond
+
+  private def summarize[K](rdd: RDD[(K, MultibandTile)]): Header = {
+    rdd.mapPartitionsWithIndex { (index, tiles) =>
+      var count = 0L
+      var bytes = 0L
+      var cellType: CellType = BitCellType
+      val seconds = collection.mutable.Set.empty[Long]
+      tiles.foreach { case (key, tile) =>
+        count += 1
+        bytes += tile.cols.toLong * tile.rows * tile.bandCount * math.max(1, tile.cellType.bytes)
+        cellType = cellTypeUnion(cellType, tile.cellType)
+        key match {
+          case timeKey: SpaceTimeKey => seconds += secondsSinceOrigin(timeKey)
+          case _ =>
         }
-      val cachedRDDsToUnpersist = if (shuffledRDD eq cachedRDD) None else Some(cachedRDD)
-      (shuffledRDD, cachedRDDsToUnpersist)
-    } catch {
-      case error: Throwable =>
-        cachedRDD.unpersist(blocking = false)
-        throw error
+      }
+      if (count == 0) Iterator.empty
+      else Iterator.single(Header(count, cellType, seconds.toSet, bytes, Vector(index)))
+    }.fold(Header(0L, BitCellType, Set.empty, 0L, Vector.empty)) { (left, right) =>
+      Header(left.count + right.count, cellTypeUnion(left.cellType, right.cellType), left.seconds ++ right.seconds,
+        math.max(left.largestPartitionBytes, right.largestPartitionBytes), left.nonEmptyPartitions ++ right.nonEmptyPartitions)
     }
   }
 

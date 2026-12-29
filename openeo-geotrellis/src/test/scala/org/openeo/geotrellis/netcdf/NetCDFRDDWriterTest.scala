@@ -298,6 +298,10 @@ class NetCDFRDDWriterTest extends RasterMatchers {
     assertEquals(4, p.getPartition("4"))
     assertEquals(20, p.getPartition("20"))
     assertEquals(30, p.getPartition("30"))
+    assertEquals(-1, p.getPartition("missing"))
+    val repeated = new ByKeyPartitioner(splits ++ Array("1", "0"))
+    assertEquals(1, repeated.getPartition("1"))
+    assertEquals(33, repeated.numPartitions)
   }
 
   @Test
@@ -481,7 +485,16 @@ class NetCDFRDDWriterTest extends RasterMatchers {
 
     assertEquals(expectedPaths, sampleFilenames)
     val ds = NetcdfDatasets.openDataset("/tmp/stitched.nc", true, null)
-    val b04 = ds.findVariable("TOC-B04_10M")
+    try {
+      val b04 = ds.findVariable("TOC-B04_10M")
+      assertArrayEquals(Array(10, refTile.rows, refTile.cols), b04.getShape)
+      val dates = ds.findVariable("t").read()
+      assertEquals(9, dates.getInt(9) - dates.getInt(0))
+      // Read just a pixel from the last date and one from a deliberate gap.
+      val pixel = Array(1, 1, 1)
+      assertEquals(refTile.get(512, 512), b04.read(Array(9, 512, 512), pixel).getInt(0))
+      assertEquals(-128, b04.read(Array(0, 256, 256), pixel).getInt(0))
+    } finally ds.close()
 
     val assets = allAssets(items)
 
@@ -703,6 +716,53 @@ class NetCDFRDDWriterTest extends RasterMatchers {
   }
 
   @Test
+  def testSparseLargePartition(@TempDir dir: Path): Unit = {
+    // All 12 MiB of pixels are in one partition, with eight empty partitions.
+    val input = LayerFixtures.aSpacetimeTileLayerRddArrayTile(IntArrayTile.fill(42, 256, 256), 1, 1, nbDates = 16)
+    val empty = sc.parallelize(Seq.empty[(SpaceTimeKey, MultibandTile)], 8)
+    val sparse = ContextRDD(input.union(empty), input.metadata)
+    val options = new NetCDFOptions
+    options.setBandNames(new util.ArrayList(util.Arrays.asList("red", "green", "blue")))
+    val path = dir.resolve("skewed.nc").toString
+    val existingCaches = sc.getPersistentRDDs.keySet
+    NetCDFRDDWriter.saveSingleNetCDF(sparse, path, options)
+    assertEquals(existingCaches, sc.getPersistentRDDs.keySet)
+    val ds = NetcdfDatasets.openDataset(path, true, null)
+    try {
+      assertEquals(16, ds.findDimension("t").getLength)
+      assertEquals(42, ds.findVariable("red").read(Array(15, 0, 0), Array(1, 1, 1)).getInt(0))
+    } finally ds.close()
+  }
+
+  @Test
+  def testSparsePartitionsWithSubDayDates(@TempDir dir: Path): Unit = {
+    val input = LayerFixtures.aSpacetimeTileLayerRddArrayTile(IntArrayTile.fill(7, 64, 64), 1, 1, nbDates = 2)
+    val origin = NetCDFRDDWriter.fixedTimeOffset.toInstant.toEpochMilli
+    val tiles = input.map { case (key, tile) =>
+      val offset = if (key.time.getDayOfMonth == 2) 7201000L else -500L
+      (SpaceTimeKey(key.col, key.row, origin + offset), tile)
+    }.repartition(40)
+    val sparse = ContextRDD(tiles, input.metadata)
+    val options = new NetCDFOptions
+    options.setBandNames(new util.ArrayList(util.Arrays.asList("red", "green", "blue")))
+    val path = dir.resolve("sparse.nc").toString
+    sparse.cache()
+    try {
+      val existingCaches = sc.getPersistentRDDs.keySet
+      NetCDFRDDWriter.saveSingleNetCDF(sparse, path, options)
+      assertEquals(existingCaches, sc.getPersistentRDDs.keySet)
+      val ds = NetcdfDatasets.openDataset(path, true, null)
+      try {
+        val dates = ds.findVariable("t").read()
+        assertEquals(2L, dates.getSize)
+        assertEquals(-1, dates.getInt(0))
+        assertEquals(7201, dates.getInt(1))
+        assertEquals(7, ds.findVariable("blue").read(Array(1, 0, 0), Array(1, 1, 1)).getInt(0))
+      } finally ds.close()
+    } finally sparse.unpersist()
+  }
+
+  @Test
   def testWriteSingleNetCDFMultipleSamplesOnADay(): Unit = {
     val date1 = ZonedDateTime.parse("1990-01-02T00:00:00Z")
     val extentTAP3857 = Extent(564389 - 10, 6659413 - 10, 565503 + 10, 6660301 + 10)
@@ -725,8 +785,12 @@ class NetCDFRDDWriterTest extends RasterMatchers {
       )
       val sampleFilenames: util.List[String] = assetFileNames(items)
       val ds = NetcdfDatasets.openDataset(sampleFilenames.get(0), true, null)
-      // When the samples are in the same day, they should still be separate
-      assertEquals(dates.length, ds.findDimension("t").getLength)
+      try {
+        // When the samples are in the same day, they should still be separate.
+        assertEquals(dates.length, ds.findDimension("t").getLength)
+        val time = ds.findVariable("t").read()
+        assertEquals(if (date2 == date1.plusDays(2)) 2 else 7200, time.getInt(1) - time.getInt(0))
+      } finally ds.close()
 
       val assets = allAssets(items)
 

@@ -61,6 +61,11 @@ class NetCDFRasterSourceTest {
     assertEquals(2, ucarRaster.tile.bandCount)
     assertEquals(626, ucarRaster.tile.band(0).get(10, 10))
     assertEquals(789, ucarRaster.tile.band(1).get(15, 5))
+
+    val reordered = ucar.read(bounds, Seq(6, 0, 6)).get.tile
+    Seq(1, 0, 1).zipWithIndex.foreach { case (expected, actual) =>
+      assertEquals(ucarRaster.tile.band(expected), reordered.band(actual))
+    }
   }
 
   @Test

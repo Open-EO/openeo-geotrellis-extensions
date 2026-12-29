@@ -7,7 +7,7 @@ import geotrellis.raster._
 import geotrellis.vector.Extent
 import org.slf4j.LoggerFactory
 import ucar.ma2.{InvalidRangeException, Range, Section}
-import ucar.nc2.Variable
+import ucar.nc2.{NetcdfFile, Variable}
 import ucar.nc2.dataset.NetcdfDatasets
 
 import java.io.IOException
@@ -82,7 +82,10 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
       val requestedBands = if (bands.isEmpty) (0 until bandCount) else bands
       validateBandIndices(requestedBands)
 
-      val tiles = requestedBands.map(band => readBand(intersection, band))
+      val tiles = withDataset { dataset =>
+        val variable = requiredVariable(dataset, variableName)
+        requestedBands.iterator.map(band => readBand(variable, intersection, band)).toVector
+      }
       Raster(MultibandTile(tiles), gridExtent.extentFor(intersection))
     }
   }
@@ -111,38 +114,25 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
     }
   }
 
-  private def readBand(bounds: GridBounds[Long], bandIndex: Int): Tile = {
-    withDataset { dataset =>
-      val variable = requiredVariable(dataset, variableName)
-      val section = buildSection(bounds, bandIndex)
-      val values = try {
-        val raw = variable.read(section)
-        if (baseMetadata.rank == 3) raw.reduce(0) else raw
-      } catch {
-        case e: InvalidRangeException =>
-          throw new IOException(s"Invalid read bounds $bounds for $sourcePath", e)
-      }
-
-      val width = bounds.width.toInt
-      val height = bounds.height.toInt
-      val data = Array.ofDim[Double](width * height)
-      val index = values.getIndex
-      val noDataValue = baseMetadata.noDataValue
-
-      var row = 0
-      while (row < height) {
-        var col = 0
-        while (col < width) {
-          val value = values.getDouble(index.set(row, col))
-          data(row * width + col) =
-            if (noDataValue.exists(nd => java.lang.Double.compare(nd, value) == 0)) Double.NaN else value
-          col += 1
-        }
-        row += 1
-      }
-
-      DoubleArrayTile(data, width, height).convert(cellType)
+  private def readBand(variable: Variable, bounds: GridBounds[Long], bandIndex: Int): Tile = {
+    val section = buildSection(bounds, bandIndex)
+    val values = try variable.read(section) catch {
+      case e: InvalidRangeException =>
+        throw new IOException(s"Invalid read bounds $bounds for $sourcePath", e)
     }
+
+    // The section contains one plane, in row-major order. Decode straight into the
+    // requested cell type instead of allocating and converting an intermediate DoubleArrayTile.
+    val tile = ArrayTile.alloc(cellType, bounds.width.toInt, bounds.height.toInt)
+    val input = values.getIndexIterator
+    val noData = baseMetadata.noDataValue.getOrElse(Double.NaN)
+    var i = 0
+    while (input.hasNext) {
+      val value = input.getDoubleNext
+      tile.updateDouble(i, if (java.lang.Double.compare(noData, value) == 0) Double.NaN else value)
+      i += 1
+    }
+    tile
   }
 
   private def buildSection(bounds: GridBounds[Long], bandIndex: Int): Section = {
@@ -213,7 +203,7 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
     }
   }
 
-  private def resolveCrs(dataset: ucar.nc2.dataset.NetcdfDataset, variable: Variable): CRS = {
+  private def resolveCrs(dataset: NetcdfFile, variable: Variable): CRS = {
     val mappedVariableName = Option(variable.findAttributeString("grid_mapping", null))
     val mappedVariable = mappedVariableName.flatMap(name => Option(dataset.findVariable(name)))
     val wkt = mappedVariable.flatMap(v =>
@@ -230,7 +220,7 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
     }
   }
 
-  private def readCoordinateVariable(dataset: ucar.nc2.dataset.NetcdfDataset, name: String): Array[Double] = {
+  private def readCoordinateVariable(dataset: NetcdfFile, name: String): Array[Double] = {
     val variable = requiredVariable(dataset, name)
     val values = variable.read()
     val index = values.getIndex
@@ -252,16 +242,15 @@ case class NetCDFRasterSource(path: String, variableName: String, override val t
     }.headOption
   }
 
-  private def requiredVariable(dataset: ucar.nc2.dataset.NetcdfDataset, name: String): Variable =
+  private def requiredVariable(dataset: NetcdfFile, name: String): Variable =
     Option(dataset.findVariable(name)).getOrElse(
       throw new IllegalArgumentException(s"Variable '$name' not found in $sourcePath")
     )
 
-  private def withDataset[T](f: ucar.nc2.dataset.NetcdfDataset => T): T = {
-    // Open without enhancements: enhanced mode promotes e.g. BYTE+_Unsigned to SHORT, causing
-    // wrong cell type inference (uint16 instead of uint8). With enhance=false we see the raw
-    // data types and handle unsigned / nodata detection ourselves.
-    val dataset = NetcdfDatasets.openDataset(path, false, null)
+  private def withDataset[T](f: NetcdfFile => T): T = {
+    // We handle unsigned cells and NoData ourselves. Even with enhancements off,
+    // NetCDF-Java 5.9.1 VariableDS.convert copies numeric sections through double[].
+    val dataset = NetcdfDatasets.openFile(path, null)
     try {
       f(dataset)
     } finally {

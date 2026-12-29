@@ -1731,9 +1731,10 @@ object LayerFixtures {
       crs,
     )
     val startDate = ZonedDateTime.parse("2017-01-01T00:00:00Z")
-    val temporal = filtered.flatMap(tuple => {
-      (1 to nbDates).map(index => (SpaceTimeKey(tuple._1, TemporalKey( startDate.plusDays(index) )), tuple._2))
-    }).repartition(layoutCols * layoutRows)
+    // Shuffle each spatial tile once, before expanding it into identical copies for every date.
+    val temporal = filtered.repartition(layoutCols * layoutRows).flatMap { case (key, tile) =>
+      (1 to nbDates).iterator.map(index => (SpaceTimeKey(key, TemporalKey(startDate.plusDays(index))), tile))
+    }
     val spatialM = filtered.metadata
     val newBounds = KeyBounds[SpaceTimeKey](SpaceTimeKey(spatialM.bounds.get._1,TemporalKey(0L)),SpaceTimeKey(spatialM.bounds.get._2,TemporalKey(0L)))
     val temporalMetadata = new TileLayerMetadata[SpaceTimeKey](

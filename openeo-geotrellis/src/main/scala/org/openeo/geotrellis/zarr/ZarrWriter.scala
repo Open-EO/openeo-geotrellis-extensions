@@ -7,6 +7,7 @@ import dev.zarr.zarrjava.utils.MultiArrayUtils
 import dev.zarr.zarrjava.v3.{Array => ZArray, DataType => ZDataType}
 import geotrellis.layer.{Boundable, SpaceTimeKey, SpatialComponent, SpatialKey, TileLayerMetadata}
 import geotrellis.raster.crop.Crop.Options
+import geotrellis.raster.{ByteArrayTile, IntArrayTile, ShortArrayTile, UByteArrayTile, UShortArrayTile}
 import geotrellis.raster.{BitCellType, ByteCellType, ByteConstantNoDataCellType, ByteUserDefinedNoDataCellType, CellType, CroppedTile, DoubleArrayTile, DoubleCellType, DoubleConstantNoDataCellType, DoubleUserDefinedNoDataCellType, FloatArrayTile, FloatCellType, FloatConstantNoDataCellType, FloatUserDefinedNoDataCellType, GridBounds, IntCellType, IntConstantNoDataCellType, IntUserDefinedNoDataCellType, MultibandTile, NODATA, ShortCellType, ShortConstantNoDataCellType, ShortUserDefinedNoDataCellType, Tile, UByteCellType, UByteConstantNoDataCellType, UByteUserDefinedNoDataCellType, UShortCellType, UShortConstantNoDataCellType, UShortUserDefinedNoDataCellType, byteNODATA, doubleNODATA, floatNODATA, shortNODATA, ubyteNODATA, ushortNODATA}
 import geotrellis.spark._
 import geotrellis.store.s3.AmazonS3URI
@@ -84,7 +85,8 @@ object ZarrWriter {
     // Tiles are written by key index, so the layout must start at the (cropped) extent used for the coordinates.
     val (gridBounds, croppedExtent, preprocessed) = OutputPreprocessing.preProcess(inputRdd, zarrOptions.cropBounds, retainNoDataTiles = true, alignLayoutToCrop = true)
     val rdd: MultibandTileLayerRDD[K] = ContextRDD(preprocessed, preprocessed.metadata)
-    rdd.persist(StorageLevel.MEMORY_AND_DISK)
+    val temporal = implicitly[ClassTag[K]].runtimeClass == classOf[SpaceTimeKey]
+    if (temporal) rdd.persist(StorageLevel.MEMORY_AND_DISK)
     try {
       val rows = gridBounds.height
       val cols = gridBounds.width
@@ -96,7 +98,7 @@ object ZarrWriter {
       val tileRows = metadata.tileRows
       val tileCols = metadata.tileCols
 
-      val timeAxis = timeAxisOf(rdd.keys.collect())
+      val timeAxis = timeAxisOf(rdd.keys)
       val hasTemp = timeAxis.isDefined
       val shape = timeAxis.map(instants => instants.length +: Array(rows, cols)).getOrElse(Array(rows, cols))
       val (nodeNames, shardShape, _) = writeStoreStructure(path, metadata, zarrOptions, croppedExtent, rows, cols, bandNames, timeAxis, timeAxisInAttributes = false)
@@ -121,7 +123,7 @@ object ZarrWriter {
         assets = Collections.singletonMap("openEO", Asset(normalizeStorePath(path), cellType, MediaType.Zarr)),
         startDatetime = startDatetime, endDatetime = endDatetime)
     } finally {
-      rdd.unpersist(blocking = false)
+      if (temporal) rdd.unpersist(blocking = false)
     }
   }
 
@@ -240,13 +242,11 @@ object ZarrWriter {
       case None =>
         shardRdd.persist(StorageLevel.MEMORY_AND_DISK)
         try {
-          // computes and caches the shard
-          val keys = shardRdd.keys.collect()
-          if (keys.isEmpty) {
+          val timeAxis = timeAxisOf(shardRdd.keys)
+          if (timeAxis.fold(shardRdd.isEmpty())(_.isEmpty)) {
             logger.info(s"Zarr shard ${shard.index} has no data")
             new ZarrShardResult(cellType, bandNames, hasTimeDimension = false, Array.emptyLongArray, initialisedOutput = false, 0L, Array.empty[String])
           } else {
-            val timeAxis = timeAxisOf(keys)
             val hasTemp = timeAxis.isDefined
             val shape = timeAxis.map(instants => instants.length +: Array(plan.rows, plan.cols)).getOrElse(Array(plan.rows, plan.cols))
             val (nodeNames, shardShape, innerChunkShape) = writeStoreStructure(path, metadata, effectiveOptions, plan.outputExtent, plan.rows, plan.cols, bandNames, timeAxis, timeAxisInAttributes = true)
@@ -386,10 +386,15 @@ object ZarrWriter {
     case other => throw new IllegalArgumentException(s"save_result zarr: unsupported key type ${other.getClass}")
   }
 
-  /** Sorted distinct instants of the keys, if they have a time dimension. */
-  private def timeAxisOf[K](keys: Array[K]): Option[Array[Long]] = keys match {
-    case m: Array[SpaceTimeKey] => Some(m.map(_.temporalKey.instant).distinct.sorted)
-    case _ => None
+  /** Send distinct instants per partition to the driver, never every spatial key. */
+  private def timeAxisOf[K: ClassTag](keys: RDD[K]): Option[Array[Long]] = {
+    if (implicitly[ClassTag[K]].runtimeClass != classOf[SpaceTimeKey]) None
+    else {
+      val instants = keys.mapPartitions { partition =>
+        Iterator.single(partition.collect { case key: SpaceTimeKey => key.instant }.toSet)
+      }.fold(Set.empty[Long])(_ ++ _)
+      Some(instants.toArray.sorted)
+    }
   }
 
   /** Names of the data arrays (one per band) of the store. */
@@ -575,19 +580,25 @@ object ZarrWriter {
 
   /** Raw (no-data agnostic), row-major primitive array of a tile's pixel values. */
   private def toRawArray(tile: Tile, zarrType: String): AnyRef = {
-    val raw = tile.toArrayTile().withNoData(None)
-    zarrType match {
-      case "int8" | "uint8" => raw.toArray().map(_.toByte)
-      case "int16" | "uint16" => raw.toArray().map(_.toShort)
-      case "int32" => raw.toArray()
-      case "float32" => raw match {
-        case t: FloatArrayTile => t.array
-        case t => t.toArrayDouble().map(_.toFloat)
-      }
-      case "float64" => raw match {
-        case t: DoubleArrayTile => t.array
-        case t => t.toArrayDouble()
-      }
+    // Bands have already been converted to the output cell type. Preserve the
+    // stored no-data bits and avoid widening integer arrays to Int and back.
+    tile.toArrayTile() match {
+      case t: ByteArrayTile => t.array
+      case t: UByteArrayTile => t.array
+      case t: ShortArrayTile => t.array
+      case t: UShortArrayTile => t.array
+      case t: IntArrayTile => t.array
+      case t: FloatArrayTile => t.array
+      case t: DoubleArrayTile => t.array
+      case t => // Packed bit cells and non-standard ArrayTile implementations.
+        val raw = t.withNoData(None)
+        zarrType match {
+          case "int8" | "uint8" => raw.toArray().map(_.toByte)
+          case "int16" | "uint16" => raw.toArray().map(_.toShort)
+          case "int32" => raw.toArray()
+          case "float32" => raw.toArrayDouble().map(_.toFloat)
+          case "float64" => raw.toArrayDouble()
+        }
     }
   }
 

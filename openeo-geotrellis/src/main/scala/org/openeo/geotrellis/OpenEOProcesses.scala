@@ -2224,18 +2224,22 @@ class OpenEOProcesses extends Serializable {
     val sourceInstants = sourceLabels.map(l => ZonedDateTime.parse(l).toInstant.toEpochMilli)
     val targetInstants = targetLabels.map(l => ZonedDateTime.parse(l).toInstant.toEpochMilli)
 
-    val resultRDD = datacube.map { case (k,v) => {
-      val i = sourceInstants.indexOf(k.instant)
-      if (i < 0) {
-        (k, v)
-      } else {
-        (SpaceTimeKey(k.spatialKey, TemporalKey(targetInstants(i))), v)
+    // Preserve indexOf's first-match behaviour for duplicate source labels.
+    val indices = sourceInstants.zipWithIndex.reverseIterator.toMap
+    val targets = targetInstants.toVector
+    val resultRDD = datacube.map { case (key, tile) =>
+      val updated = indices.get(key.instant) match {
+        case Some(i) => SpaceTimeKey(key.spatialKey, TemporalKey(targets(i)))
+        case None => key
       }
-    }}
-    val timestamps = resultRDD.keys.map(k => k.temporalKey.instant).collect()
+      (updated, tile)
+    }
+    val (first, last) = resultRDD.keys.map(key => (key.instant, key.instant)).reduce {
+      case ((a, b), (c, d)) => (math.min(a, c), math.max(b, d))
+    }
 
-    val minKey: SpaceTimeKey = SpaceTimeKey(datacube.metadata.bounds.get.minKey.spatialKey, TemporalKey(timestamps.min))
-    val maxKey: SpaceTimeKey = SpaceTimeKey(datacube.metadata.bounds.get.maxKey.spatialKey, TemporalKey(timestamps.max))
+    val minKey = SpaceTimeKey(datacube.metadata.bounds.get.minKey.spatialKey, TemporalKey(first))
+    val maxKey = SpaceTimeKey(datacube.metadata.bounds.get.maxKey.spatialKey, TemporalKey(last))
     val newMetadata = datacube.metadata.copy(bounds = Bounds[SpaceTimeKey](minKey, maxKey))
     ContextRDD(resultRDD, newMetadata)
   }
